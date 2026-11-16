@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "web": {
+      "description": "Full Web UI with browser frontend, tools, sandbox, and session persistence",
+      "dsh_profile": "web",
+      "default_port": 3080,
+      "needs_build": true,
+      "needs_docker": false
+    },
+    "headless": {
+      "description": "One-shot CLI runner — answer one task and exit, no server",
+      "dsh_profile": "headless",
+      "default_port": null,
+      "needs_build": true,
+      "needs_docker": false
+    },
+    "sdk": {
+      "description": "JSON-RPC server over stdio for programmatic control via Python SDK",
+      "dsh_profile": "sdk",
+      "default_port": null,
+      "needs_build": true,
+      "needs_docker": false
+    },
+    "sdk-minimal": {
+      "description": "Minimal SDK profile — one bundle, no dsh-base, for benchmarks and tests",
+      "dsh_profile": "sdk-minimal",
+      "default_port": null,
+      "needs_build": true,
+      "needs_docker": false
+    }
+  },
+  "targets": {
+    "mac": {
+      "description": "macOS (arm64 or x64) native",
+      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-arm64.tar.gz",
+      "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
+      "dsh_home": "~/.local/agent-os/dsh-home",
+      "env_exports": [
+        "export DSH_HOME=\"$HOME/.local/agent-os/dsh-home\"",
+        "export PATH=\"$HOME/.local/agent-os/node/bin:$PATH\""
+      ]
+    },
+    "windows-wsl": {
+      "description": "Windows via WSL2 (Ubuntu)",
+      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-x64.tar.xz",
+      "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
+      "dsh_home": "~/.local/agent-os/dsh-home",
+      "env_exports": [
+        "export DSH_HOME=\"$HOME/.local/agent-os/dsh-home\"",
+        "export PATH=\"$HOME/.local/agent-os/node/bin:$PATH\""
+      ]
+    },
+    "cloud-vm": {
+      "description": "Cloud VM (Ubuntu 24.04 LTS, x64)",
+      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-x64.tar.xz",
+      "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
+      "dsh_home": "~/.local/agent-os/dsh-home",
+      "env_exports": [
+        "export DSH_HOME=\"$HOME/.local/agent-os/dsh-home\"",
+        "export PATH=\"$HOME/.local/agent-os/node/bin:$PATH\""
+      ]
+    }
+  },
+  "runtime_requirements": {
+    "node": ">=24.9.0",
+    "pnpm": "11.28.5",
+    "python": ">=3.13",
+    "docker": "optional — enables containerized sandboxing for code execution"
+  },
+  "privacy": {
+    "synthetic": true,
+    "capture_body": false,
+    "note": "Agent OS privacy gateway and policy engine are independent trust boundaries. DSH built-in controls are reference only."
+  }
+}
