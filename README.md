@@ -21,7 +21,7 @@ AgentOS product. Agno is cited only as an external completeness checklist.
 - [PR #15 L0a 产出检查报告（中文，待评审）](docs/reviews/pr15-l0a-verification.zh-CN.md)
 - [PR #26 L04b 评审报告（中文，待评审）](docs/reviews/pr26-l04b-review.zh-CN.md)
 - [PR #28 L02a 评审报告（中文，待评审）](docs/reviews/pr28-l02a-review.zh-CN.md)
-- [PR #31 L02b 执行前预检评审报告（中文，待评审）](docs/reviews/pr31-preflight-review.zh-CN.md)
+- [PR #31 L02b 执行前预检评审报告（中文，已接受）](docs/reviews/pr31-preflight-review.zh-CN.md)
 
 当前 L0b 配置契约可独立校验。本地平台为 macOS arm64 / Python 3.13，CI 目标为
 Ubuntu x86_64 / Python 3.13.0；两者 wheel 哈希均已固定。以下安装仅用于校验工具环境。
@@ -39,6 +39,15 @@ CI 配置位于 `.github/workflows/checks.yml`，与本地执行相同入口。
 
 字段与失败行为见 [本地配置契约](docs/design/local-harness-config.zh-CN.md)。
 事件结构与离线校验见 [上下文事件契约](docs/design/local-harness-events.zh-CN.md)。
+
+L02b 在已完成 wheel 准备的 macOS 14.4.1 上可运行实际沙箱与 Hermes 导入探针：
+
+```sh
+python3 scripts/check_hermes_sandbox.py --import-hermes
+```
+
+[运行边界、前提与验证范围](docs/design/hermes-sandbox-probe.zh-CN.md)。该探针不构造
+Agent、不调用模型；实际会话及上下文采集仍待完成。
 
 ## Vendor harnesses
 

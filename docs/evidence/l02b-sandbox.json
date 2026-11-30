@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-30",
+  "baseline_main": "b78075f5e98cf8d956dce792ede5d784dba0d88b",
+  "harness_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
+  "runner_sha256": "cfb966ead226a01956b248f2ec8897666cf86624457bb5eba80314eda2fc793e",
+  "command": "python3 scripts/check_hermes_sandbox.py --import-hermes",
+  "exit_code": 0,
+  "result": {
+    "fresh_offline_environment": true,
+    "full_L02_passed": false,
+    "hermes_import": {
+      "status": "pass",
+      "symbol": "AIAgent"
+    },
+    "model_calls": 0,
+    "normalized_profile_sha256": "7d77270caa5c08354a4314fe880c429dce7db79466d8a122523ad78f2366a06b",
+    "os_version": "14.4.1",
+    "probe": "hermes-sandbox-v1",
+    "results": {
+      "allowed_tcp": "connected",
+      "blocked_tcp": "denied",
+      "child": "pass",
+      "external_tcp": "denied",
+      "mach": "denied",
+      "outside_read": "denied",
+      "outside_write": "denied",
+      "readonly_read": "pass",
+      "readonly_write": "denied",
+      "symlink_escape": "denied",
+      "udp": "denied",
+      "unix": "denied",
+      "work_write": "pass"
+    },
+    "status": "pass",
+    "support_sha256": "b6bf1c1655cc11946d1e941e3f95bd2b2f8a2e93229778f3d3f251213cfc9562"
+  },
+  "excluded_attempts": [
+    {
+      "stage": "canary_startup",
+      "returncode": -6,
+      "counted_as_pass": false,
+      "resolution": "pinned minimal Apple dyld support and independent syscall bootstrap; private work read permission"
+    }
+  ],
+  "not_covered": [
+    "conversation/tool loop",
+    "context assembly versus wire request",
+    "summary auxiliary call",
+    "real Ollama/model execution",
+    "full production isolation"
+  ]
+}
