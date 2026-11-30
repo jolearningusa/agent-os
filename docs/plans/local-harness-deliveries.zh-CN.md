@@ -299,7 +299,9 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
   mock 采集探针两部分：L02a 已由 PR #28/#29 合并接受；源码忽略文件检查的
   [评审响应](../reviews/pr28-l02a-response.zh-CN.md)及修订已由 PR #30 接受。
   L02b [执行前预检](../design/hermes-probe-preflight.zh-CN.md)的新依赖环境重建与 index
-  防护本机通过待评审；实际 mock 采集尚未执行。
+  防护已由 PR #31/#32 合并接受。
+  [实际沙箱与导入探针](../design/hermes-sandbox-probe.zh-CN.md)本机通过待独立评审；
+  只验证运行边界和类导入，实际 mock 工具循环、上下文匹配及摘要请求仍未执行。
   两个切片沿用同一 L02 验收 ID；仅 L02b 完整通过才关闭 L02，L0b 整体仍未完成。
 - [ ] L1 命令行启动与生命周期。
 - [ ] L2 Ollama 模型连接。
