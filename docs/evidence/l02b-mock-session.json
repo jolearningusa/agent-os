@@ -2,7 +2,7 @@
   "date": "2026-12-01",
   "agent": "agent_1",
   "acceptance": "L02",
-  "acceptance_status": "local-pass-pending-independent-review",
+  "acceptance_status": "accepted-fixture-only-by-agent_2-pr36-pr37",
   "base_commit": "2ecacac020b8f6687ace324473a8f2da7a5d26bc",
   "source_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
   "platform": "macOS 14.4.1 arm64",
@@ -183,7 +183,7 @@
     "summary_parent_origin": "adapter-declared fixed-fixture association, not observed automatic compression causality"
   },
   "evidence_attribution": {
-    "current_entrypoint": "author-run; v3; pending independent review",
+    "current_entrypoint": "author-run; v3; script diff and evidence hashes reviewed in PR 37, entrypoint not re-run by reviewer",
     "previous_peer_review": {
       "pr": 36,
       "source_head": "97478ce2e969bb0523d44691b4a3835d17a46810",
