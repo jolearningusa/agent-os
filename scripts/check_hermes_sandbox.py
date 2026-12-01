@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Run a macOS deny-default canary, then an optional fixed Hermes import smoke test."""
+"""Run a macOS deny-default canary, then a fixed Hermes import or mock conversation probe."""
 
 import argparse
 import ctypes
 import hashlib
+import importlib.util
+import secrets
 import json
 import os
 import platform
@@ -73,6 +75,19 @@ denied('outside_read', lambda: Path(p['outside']).read_text())
 denied('outside_write', lambda: Path(p['outside']).write_text('changed'))
 denied('readonly_write', lambda: Path(p['readonly']).write_text('changed'))
 denied('symlink_escape', lambda: Path(p['work'], 'escape').read_text())
+denied('runtime_write', lambda: Path(p['runtime_canary']).write_text('changed'))
+denied('policy_write', lambda: Path(p['policy']).write_text('changed'))
+libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+pids = (ctypes.c_int * 4096)()
+ctypes.set_errno(0)
+n = libproc.proc_listpids(1, 0, pids, ctypes.sizeof(pids)); list_errno = ctypes.get_errno()
+buffer = ctypes.create_string_buffer(4096)
+ctypes.set_errno(0)
+path_size = libproc.proc_pidpath(p['parent_pid'], buffer, len(buffer)); path_errno = ctypes.get_errno()
+ctypes.set_errno(0)
+name_size = libproc.proc_name(p['parent_pid'], buffer, len(buffer)); name_errno = ctypes.get_errno()
+r['process_metadata'] = 'denied' if n <= 0 and path_size <= 0 and name_size <= 0 and all(
+    code in (errno.EPERM, errno.EACCES) for code in (list_errno, path_errno, name_errno)) else 'inconclusive'
 child = subprocess.run([sys.executable, '-I', '-B', '-c', p['inherit_code']],
                        input=json.dumps(p), text=True, capture_output=True, timeout=5)
 r['child'] = 'pass' if child.returncode == 0 and json.loads(child.stdout) == {
@@ -102,6 +117,8 @@ def policy(read_roots, work, executable, port):
 (deny default)
 (import "/System/Library/Sandbox/Profiles/dyld-support.sb")
 (allow syscall*)
+(deny process-info* (require-not (target self)))
+(allow process-info* (target self))
 (allow file-read-metadata)
 (allow file-read* file-map-executable {reads})
 (allow file-read* (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") (literal "/private/etc/localtime"))
@@ -168,7 +185,9 @@ def approved_service():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--import-hermes', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--import-hermes', action='store_true')
+    modes.add_argument('--mock-session', action='store_true')
     args = parser.parse_args(argv)
     if platform.system() != 'Darwin':
         print('FAIL: actual Seatbelt probe requires macOS', file=sys.stderr)
@@ -181,6 +200,17 @@ def main(argv=None):
         trusted = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'}
         run([sys.executable, '-I', '-B', str(ROOT / 'scripts/probe_dependencies.py'),
              'verify', '--wheel-dir', str(PROBE / 'verified-wheels')], env=trusted, cwd=ROOT, stage='wheel_check')
+        config = json.loads((ROOT / 'configs/local-hermes.json').read_text())
+        if args.mock_session:
+            run([str(ROOT / '.local/harness-lab/config-check-env/bin/python'),
+                 str(ROOT / 'scripts/check_harness_config.py'), str(ROOT / 'configs/local-hermes.json')],
+                env=trusted, cwd=ROOT, stage='config_check')
+            if (config['inference']['mode'] != 'mock' or config['limits']['max_calls'] != 4
+                    or config['inference']['model'] != 'fixture-hermes' or config['inference']['api_path'] != '/v1'
+                    or config['inference']['context_length_tokens'] != 64000
+                    or config['inference']['max_output_tokens'] != 512 or config['limits']['concurrency'] != 1
+                    or config['privacy']['capture_body'] or not config['privacy']['synthetic']):
+                raise ValueError('unsupported mock configuration')
         with tempfile.TemporaryDirectory(prefix='sandbox-run-', dir=PROBE) as folder, \
                 tempfile.TemporaryDirectory(prefix='hermes-canary-') as fixtures:
             work = Path(folder).resolve()
@@ -188,9 +218,11 @@ def main(argv=None):
             source = (PROBE / 'source').resolve()
             python_base = (PROBE / 'python/cpython-3.14.10-macos-aarch64-none').resolve()
             uv = str(PROBE / 'bootstrap/bin/uv')
-            env = {**trusted, 'UV_CACHE_DIR': str(work / 'cache'), 'HOME': str(work),
-                   'HERMES_HOME': str(work / 'home'), 'TMPDIR': str(work), 'LANG': 'en_US.UTF-8'}
-            (work / 'home').mkdir()
+            data = work / 'data'
+            data.mkdir()
+            env = {**trusted, 'UV_CACHE_DIR': str(work / 'cache'), 'HOME': str(data),
+                   'HERMES_HOME': str(data / 'home'), 'TMPDIR': str(data), 'LANG': 'en_US.UTF-8'}
+            (data / 'home').mkdir()
             runtime = work / 'venv'
             run([uv, 'venv', '--offline', '--no-config', '--no-python-downloads',
                  '--python', str(python_base / 'bin/python3.14'), str(runtime)], env=env, cwd=work, stage='create_env')
@@ -209,29 +241,37 @@ def main(argv=None):
             (readonly / 'fixture').write_text('synthetic')
             outside = external / 'outside'
             outside.write_text('synthetic')
-            (work / 'escape').symlink_to(outside)
+            (data / 'escape').symlink_to(outside)
+            runtime_canary = runtime / 'write-canary.txt'
+            runtime_canary.write_text('synthetic')
             with socket.socket() as allowed, socket.socket() as blocked, \
                     socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket(socket.AF_UNIX) as unix:
                 for server in (allowed, blocked):
-                    server.bind(('127.0.0.1', 0)); server.listen(); server.settimeout(0.2)
+                    port = config['inference']['port'] if args.mock_session and server is allowed else 0
+                    server.bind(('127.0.0.1', port)); server.listen(); server.settimeout(0.2)
                 udp.bind(('127.0.0.1', 0)); udp.settimeout(0.2)
                 unix.bind(str(external / 'proxy.sock')); unix.listen(); unix.settimeout(0.2)
                 exe = (runtime / 'bin/python').resolve()
                 roots = ['/System/Library', '/usr/lib', '/private/var/db/dyld',
-                         python_base, runtime, source, readonly]
-                profile = policy(roots, work, exe, allowed.getsockname()[1])
+                         python_base, runtime, source, readonly, ROOT / 'scripts']
+                profile = policy(roots, data, exe, allowed.getsockname()[1])
                 policy_path = work / 'restricted.sb'
                 policy_path.write_text(profile)
                 command = ['/usr/bin/sandbox-exec', '-f', str(policy_path), str(runtime / 'bin/python'), '-I', '-B', '-c']
                 payload = {'allowed_port': allowed.getsockname()[1], 'blocked_port': blocked.getsockname()[1],
                            'udp_port': udp.getsockname()[1], 'unix': str(external / 'proxy.sock'),
                            'service': approved_service(), 'outside': str(outside),
-                           'readonly': str(readonly / 'fixture'), 'work': str(work), 'inherit_code': INHERIT}
-                results = json.loads(run(command + [CANARY], env=env, cwd=work, payload=payload, stage='canary'))
+                           'readonly': str(readonly / 'fixture'), 'work': str(data), 'inherit_code': INHERIT,
+                           'runtime_canary': str(runtime_canary), 'policy': str(policy_path), 'parent_pid': os.getpid()}
+                results = json.loads(run(command + [CANARY], env=env, cwd=data, payload=payload, stage='canary'))
                 expected = {name: 'denied' for name in ['blocked_tcp', 'external_tcp', 'udp', 'unix', 'mach',
-                            'outside_read', 'outside_write', 'readonly_write', 'symlink_escape']}
+                            'outside_read', 'outside_write', 'readonly_write', 'symlink_escape',
+                            'runtime_write', 'policy_write', 'process_metadata']}
                 expected.update(allowed_tcp='connected', readonly_read='pass', work_write='pass', child='pass')
+                if runtime_canary.read_text() != 'synthetic' or policy_path.read_text() != profile:
+                    raise ValueError('runtime or policy changed')
                 if results != expected or outside.read_text() != 'synthetic' or (readonly / 'fixture').read_text() != 'synthetic':
+                    diagnostic('canary_assertions', 0, False, json.dumps(results), '')
                     raise ValueError('canary assertions did not pass')
                 connection, _ = allowed.accept(); connection.close()
                 for server in (blocked, unix):
@@ -247,13 +287,42 @@ def main(argv=None):
                 else:
                     raise ValueError('blocked UDP listener received data')
                 imported = {'status': 'not_requested'}
+                mock_result = {'status': 'not_requested'}
                 if args.import_hermes:
-                    imported = json.loads(run(command + [IMPORT], env=env, cwd=work, payload={'source': str(source)}, stage='hermes_import'))
+                    imported = json.loads(run(command + [IMPORT], env=env, cwd=data, payload={'source': str(source)}, stage='hermes_import'))
+                if args.mock_session:
+                    spec = importlib.util.spec_from_file_location('probe_mock_protocol', ROOT / 'scripts/probe_mock_protocol.py')
+                    protocol = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(protocol)
+                    token = secrets.token_hex(24)
+                    native_config = {'model': {'streaming': False, 'context_length': 64000},
+                                     'auxiliary': {'compression': {
+                                         'provider': 'custom', 'model': config['inference']['model'],
+                                         'base_url': f"http://127.0.0.1:{allowed.getsockname()[1]}/v1",
+                                         'api_key': 'fixture-not-a-secret', 'api_mode': 'chat_completions'}}}
+                    (data / 'home/config.yaml').write_text(json.dumps(native_config))
+                    with protocol.FixtureServer(allowed, token, model=config['inference']['model'],
+                                                max_calls=config['limits']['max_calls']) as server:
+                        worker = (ROOT / 'scripts/hermes_mock_worker.py').read_text()
+                        mock_result = json.loads(run(command + [worker], env=env, cwd=data,
+                            payload={'source': str(source), 'project_scripts': str(ROOT / 'scripts'),
+                                     'port': allowed.getsockname()[1], 'token': token, 'work': str(data)},
+                            timeout=config['limits']['timeout_seconds'], stage='mock_session'))
+                        try:
+                            server.validate(mock_result['calls'])
+                        except ValueError:
+                            diagnostic('receiver_validation', 0, False, json.dumps({
+                                'model_records': len(server.records), 'errors': server.errors,
+                                'client_result': mock_result}), '')
+                            raise
+                    mock_result['receiver_matches'] = True
+                    mock_result['metadata_requests'] = server.metadata_requests
                 normalized = policy([f'/read/{i}' for i in range(len(roots))], '/work', '/python', 1)
-                print(json.dumps({'status': 'pass', 'probe': 'hermes-sandbox-v1', 'results': results,
-                                  'hermes_import': imported, 'fresh_offline_environment': True,
+                print(json.dumps({'status': 'pass', 'probe': 'hermes-sandbox-v2', 'results': results,
+                                  'hermes_import': imported, 'mock_session': mock_result, 'fresh_offline_environment': True,
                                   'normalized_profile_sha256': hashlib.sha256(normalized.encode()).hexdigest(),
-                                  'model_calls': 0, 'full_L02_passed': False, 'os_version': platform.mac_ver()[0],
+                                  'model_calls': len(mock_result.get('calls', [])), 'real_model_calls': 0,
+                                  'full_L02_passed': mock_result.get('receiver_matches', False), 'os_version': platform.mac_ver()[0],
                                   'support_sha256': SUPPORT_SHA256}, sort_keys=True))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:

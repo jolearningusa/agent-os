@@ -2,7 +2,7 @@
 
 日期：2026-11-15。状态：PR #10、#12、#13 已合并，本文是实施基线草案；L0a 评审记录
 确认前不视为最终接受。L0a 已由 PR #15 评审合并接受。L0b 配置和事件契约已由 PR #17/#20 合并，
-文档检查脚本及本地统一入口由 PR #24/#25 合并，L04b 远端失败/恢复验证已由 PR #26/#27 合并接受；L02 正在准备，其余功能验收待执行。
+文档检查脚本及本地统一入口由 PR #24/#25 合并，L04b 远端失败/恢复验证已由 PR #26/#27 合并接受；L02 固定 mock 会话本机通过待独立评审，其余功能验收待执行。
 
 改进建议的处理与理由见 [最终修订决策](../reviews/hermes-plan-final-decisions.zh-CN.md)。
 
@@ -300,8 +300,11 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
   [评审响应](../reviews/pr28-l02a-response.zh-CN.md)及修订已由 PR #30 接受。
   L02b [执行前预检](../design/hermes-probe-preflight.zh-CN.md)的新依赖环境重建与 index
   防护已由 PR #31/#32 合并接受。
-  [实际沙箱与导入探针](../design/hermes-sandbox-probe.zh-CN.md)本机通过待独立评审；
-  只验证运行边界和类导入，实际 mock 工具循环、上下文匹配及摘要请求仍未执行。
+  [实际沙箱与导入探针](../design/hermes-sandbox-probe.zh-CN.md)已由 PR #33/#34 合并接受；
+  [评审响应](../reviews/pr33-sandbox-response.zh-CN.md)收紧进程 metadata 与运行时写入。
+  [真实 mock 会话](../design/hermes-mock-session.zh-CN.md)本机通过：真实工具执行 1 次、
+  主请求 2 次、summary 辅助请求 1 次，来源/prepared/wire/接收端匹配；
+  [内容无关证据](../evidence/l02b-mock-session.json)待独立评审，尚未关闭 L0b。
   两个切片沿用同一 L02 验收 ID；仅 L02b 完整通过才关闭 L02，L0b 整体仍未完成。
 - [ ] L1 命令行启动与生命周期。
 - [ ] L2 Ollama 模型连接。
@@ -309,8 +312,8 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
 - [ ] L4 本地 Context Inspector。
 - [ ] L5 Hermes 实验基线与回归验证。
 
-fork、固定 commit、平台、模型与保留策略已在 L0a ADR 固定。待验证项为 L02 mock
-采集能力、完整隔离和后续真实模型性能；模型与功能尚未因运行时安装而视为通过。
+fork、固定 commit、平台、模型与保留策略已在 L0a ADR 固定。待接受项为 L02 mock
+采集证据；完整隔离和后续真实模型性能仍待验证；模型与功能尚未因运行时安装而视为通过。
 
 ## 调研依据
 
