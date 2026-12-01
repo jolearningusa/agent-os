@@ -3,22 +3,22 @@
   "agent": "agent_1",
   "acceptance": "L02",
   "acceptance_status": "local-pass-pending-independent-review",
-  "base_commit": "dc5f424e396c785ef037429fcaccb53aceb21eca",
+  "base_commit": "2ecacac020b8f6687ace324473a8f2da7a5d26bc",
   "source_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
   "platform": "macOS 14.4.1 arm64",
   "python": "3.14.10",
   "command": "python3 scripts/check_hermes_sandbox.py --mock-session",
   "exit_code": 0,
   "sha256": {
-    "scripts/check_hermes_sandbox.py": "c0adbdaa58781961423336e118a1b84fe17f26f7cee409a03b02a1c38318d82f",
+    "scripts/check_hermes_sandbox.py": "9530893fbe072725740c5f45631b2a409fd9e0710636fb04c743631a6ed6b5f8",
     "scripts/hermes_mock_worker.py": "bb64f8ca2f6cb3e121048444d61be717ed6bbf7db7791a48c87096a955900d3f",
     "scripts/probe_mock_protocol.py": "f5e19e377b7bb097814cf4d249dc63d376d3d516e056d83583b0bc73eab838d9",
     "configs/local-hermes.json": "023d4f052c4e2c0f20764211a80435116569c7628f0ba215a6a77059bb4807e5",
     "harness.lock.json": "0517ac2064ed936208007a70ecca4bbdf9ca469b944f735ebb5c055e748b56b2"
   },
   "result": {
+    "fixture_checks_passed": true,
     "fresh_offline_environment": true,
-    "full_L02_passed": true,
     "hermes_import": {
       "status": "not_requested"
     },
@@ -52,10 +52,10 @@
             "user"
           ],
           "parent_call_id": null,
-          "prepared_hash": "db5343f357a523623edd5d967c6966b4217097fdebc5a6f4be65f0fd399f3ec2",
+          "prepared_hash": "9ab81eec3e25227aeeb3bc75b90257ff3c7992de85f220fd7a9bdf44aca91125",
           "session_id": "probe-session",
           "turn_id": "probe-turn",
-          "wire_hash": "db5343f357a523623edd5d967c6966b4217097fdebc5a6f4be65f0fd399f3ec2"
+          "wire_hash": "9ab81eec3e25227aeeb3bc75b90257ff3c7992de85f220fd7a9bdf44aca91125"
         },
         {
           "call_id": "call-2",
@@ -83,10 +83,10 @@
             "tool"
           ],
           "parent_call_id": null,
-          "prepared_hash": "d3c690472f635e9f3ab364f5539e5ce906c853d925fe5f0ac9004610d59b276d",
+          "prepared_hash": "7e82d426767e3f6049c612ae566467605adb7d2a9543a25bc166d47b34708bef",
           "session_id": "probe-session",
           "turn_id": "probe-turn",
-          "wire_hash": "d3c690472f635e9f3ab364f5539e5ce906c853d925fe5f0ac9004610d59b276d"
+          "wire_hash": "7e82d426767e3f6049c612ae566467605adb7d2a9543a25bc166d47b34708bef"
         },
         {
           "call_id": "call-3",
@@ -114,7 +114,7 @@
           "kind": "context"
         },
         {
-          "hash": "c80be68e90336c07ddac7c8c7fbe2af2c1773ae9b3ab32cd09ce5cc154c21ade",
+          "hash": "81182ccbcdca717be10ac4009e155c6fc7e163333a4daf74b6ba8b152abe893c",
           "kind": "volatile"
         },
         {
@@ -137,7 +137,7 @@
     "model_calls": 3,
     "normalized_profile_sha256": "56bb20c96375fadf92fd35c5cb8d6bd38d9b47a9733674fb4f0edcd628edb3da",
     "os_version": "14.4.1",
-    "probe": "hermes-sandbox-v2",
+    "probe": "hermes-sandbox-v3",
     "real_model_calls": 0,
     "results": {
       "allowed_tcp": "connected",
@@ -166,5 +166,28 @@
     "Metadata-only feasibility records; not the L3 persistent event collector.",
     "Marker scan covers this fixture, not arbitrary encodings or generic DLP.",
     "Fixed OS and support rule; L23/L36 production and Ollama isolation remain open."
-  ]
+  ],
+  "observation_coverage": {
+    "request_equality": "complete prepared JSON == wire JSON == receiver JSON",
+    "source_assertions": [
+      "system stable/context/volatile concatenation",
+      "fixture tool schema",
+      "synthetic user prompt",
+      "actual tool result",
+      "generated summary prompt"
+    ],
+    "not_source_verified": [
+      "individual history message content and order",
+      "all model/generation parameter origins"
+    ],
+    "summary_parent_origin": "adapter-declared fixed-fixture association, not observed automatic compression causality"
+  },
+  "evidence_attribution": {
+    "current_entrypoint": "author-run; v3; pending independent review",
+    "previous_peer_review": {
+      "pr": 36,
+      "source_head": "97478ce2e969bb0523d44691b4a3835d17a46810",
+      "scope": "peer replay using existing environment; no offline environment rebuild"
+    }
+  }
 }

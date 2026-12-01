@@ -318,11 +318,11 @@ def main(argv=None):
                     mock_result['receiver_matches'] = True
                     mock_result['metadata_requests'] = server.metadata_requests
                 normalized = policy([f'/read/{i}' for i in range(len(roots))], '/work', '/python', 1)
-                print(json.dumps({'status': 'pass', 'probe': 'hermes-sandbox-v2', 'results': results,
+                print(json.dumps({'status': 'pass', 'probe': 'hermes-sandbox-v3', 'results': results,
                                   'hermes_import': imported, 'mock_session': mock_result, 'fresh_offline_environment': True,
                                   'normalized_profile_sha256': hashlib.sha256(normalized.encode()).hexdigest(),
                                   'model_calls': len(mock_result.get('calls', [])), 'real_model_calls': 0,
-                                  'full_L02_passed': mock_result.get('receiver_matches', False), 'os_version': platform.mac_ver()[0],
+                                  'fixture_checks_passed': mock_result.get('receiver_matches', False), 'os_version': platform.mac_ver()[0],
                                   'support_sha256': SUPPORT_SHA256}, sort_keys=True))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError, KeyError) as exc:

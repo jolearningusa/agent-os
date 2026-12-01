@@ -34,11 +34,15 @@ proof_id，返回固定合成结果，无文件/网络/系统查询。真实 Her
 1. 捕获 build_system_prompt_parts 的 stable/context/volatile 组成，确认真实合成顺序。
 2. 在 SDK create 前捕获最终参数，排除纯 transport 参数并合并 extra_body。
 3. 在 httpx 发送边界捕获实际 JSON body；父进程独立捕获 HTTP 接收 body。
-4. 同一 session/call 关联：预发送参数、实际 wire、接收端逐字段一致，来源分块/工具
-   schema/合成用户输入/真实工具结果能在请求中核对。
+4. 同一 session/call 的预发送 JSON、wire JSON、接收 JSON 做完整对象相等比较；
+   来源核对仅覆盖 system 的 stable/context/volatile 拼接、最终 fixture 工具 schema、
+   合成用户提示、真实工具结果、summary prompt。未核对 16 条历史消息的逐条内容与顺序，
+   也未对 model/max_tokens 等全部参数逐项追踪来源；这部分由 L3/L30 承接。
 5. 首个响应要求 fixture 工具，第二个响应给固定答案，断言工具恰好执行一次。
 6. 显式调用固定 Hermes 的真实 summary 入口，捕获生成的摘要 prompt 与辅助请求；
    没有实际辅助请求或摘要失败就不通过，不用静态摘要冒充模型路径。
+   summary 的 parent_call_id=call-2 是适配层为该固定场景声明的关联，不是从 Hermes
+   自动压缩事件推导；L3/L31 再验证自动触发、重试及并发关联。
 
 原始正文只在两个进程的内存中用于核对，capture_body=false；不写入源码、证据或
 普通日志。输出仅含调用标识、角色/来源类别、计数、哈希和断言状态。mock usage 为
@@ -50,6 +54,15 @@ Hermes 的 INFO 日志也可能包含正文，因此在导入 harness 前安装�
 fixture 回归证据，不是对任意内容或编码的通用 DLP 保证。源代码不得自我修改。真实 Ollama、流式行为、完整压缩回放仍按后续验收执行。
 
 ## 验证与退出条件
+
+探针只输出 `fixture_checks_passed` 这一运行事实字段，不再输出 `full_L02_passed`；
+未运行 mock 时该字段为 false。JSON 消费者需使用新字段名；实验入口未承诺稳定 API。
+验收结论单独保存在证据 `acceptance_status` 与评审记录中，脚本不宣布里程碑完成。
+历史证据保留原始字段，不回写历史运行；当前证据在脚本修改后重新实际运行产生。
+
+Hermes 仍会在私有 data 下创建 SOUL.md、工具发现缓存、配置备份及日志；“正文扫描
+通过”不表示无文件写入。当前整个临时目录随运行清理；正式生命周期在 L1/L12–L14
+维护产物清单，session 正文、缓存及查看器派生数据的保留/删除在 L3/L34 验证。
 
 无网络单元测试覆盖协议认证、超量/非法请求、工具越权、接收内容变更、关联缺失和
 正文不持久化；本机实际入口在固定 sandbox 下执行并留内容无关证据。只有真实
