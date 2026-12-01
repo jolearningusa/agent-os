@@ -23,7 +23,7 @@ AgentOS product. Agno is cited only as an external completeness checklist.
 - [PR #28 L02a 评审报告（中文，待评审）](docs/reviews/pr28-l02a-review.zh-CN.md)
 - [PR #31 L02b 执行前预检评审报告（中文，已接受）](docs/reviews/pr31-preflight-review.zh-CN.md)
 - [PR #33 L02b 沙箱探针评审报告（中文，已接受）](docs/reviews/pr33-sandbox-review.zh-CN.md)
-- [PR #35 L02b mock 会话评审报告（中文，待评审）](docs/reviews/pr35-mock-session-review.zh-CN.md)
+- [PR #35 L02b mock 会话评审报告（中文，已接受）](docs/reviews/pr35-mock-session-review.zh-CN.md)
 
 当前 L0b 配置契约可独立校验。本地平台为 macOS arm64 / Python 3.13，CI 目标为
 Ubuntu x86_64 / Python 3.13.0；两者 wheel 哈希均已固定。以下安装仅用于校验工具环境。
@@ -57,7 +57,8 @@ python3 scripts/check_hermes_sandbox.py --mock-session
 
 [会话设计与验证](docs/design/hermes-mock-session.zh-CN.md)：构造真实 Hermes Agent、
 执行 fixture 工具、调用真实 summary 辅助路径，检查三次请求的来源/发送/接收一致；
-输出仅含哈希与元数据。[本机证据](docs/evidence/l02b-mock-session.json)待独立评审。
+输出仅含哈希与元数据；`fixture_checks_passed` 只代表本机检查事实，验收另行记录。
+[本机证据](docs/evidence/l02b-mock-session.json)已按新字段重跑，等待本次改动的独立复核。
 当前不是正式 harness 启动器或查看器，也不包含 Ollama/真实模型质量验证。
 
 ## Vendor harnesses

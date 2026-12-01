@@ -49,7 +49,7 @@ python3 scripts/check_hermes_sandbox.py --import-hermes
 ```
 
 预期退出 0、status=pass、16 项 canary 断言匹配（新增进程信息、runtime/规则写入拒绝）、hermes_import.status=pass，且
-model_calls=0 / full_L02_passed=false。已有 wheel 目录混入 .DS_Store 等文件时仍失败：
+model_calls=0 / fixture_checks_passed=false（历史 v1 证据字段为 full_L02_passed）。已有 wheel 目录混入 .DS_Store 等文件时仍失败：
 由用户识别后移除无关文件，再重跑；脚本不自动删除、忽略或放宽白名单。
 
 ```sh

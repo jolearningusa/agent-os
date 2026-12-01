@@ -80,7 +80,9 @@ L36 的文件/工具隔离子项仍可在实际沙箱单独验证，不能随网
 
 - L00 固定非法配置 fixture 覆盖模型缺失、无效端口和未固定源码，均拒绝并报告字段。
 - L02 在固定 Hermes commit 上执行一次含工具循环的 mock 会话。接收端保存请求，
-  采集端保存组装来源和最终请求，逐字段断言一致，并关联同一 session/call。
+  在内存保存组装来源与最终请求，完整比较 prepared/wire/接收 JSON，并关联同一 session/call。
+  来源核对覆盖 system 分块拼接、fixture 工具 schema、用户提示、工具结果及 summary prompt；
+  不代表历史消息的逐条内容/顺序或 model/max_tokens 等全部参数来源已核对，完整来源追踪由 L3 承接。
   强制触发摘要路径，验证辅助请求被采集；不可触发时记录阻塞，禁止宣称全覆盖。
 - L04 `make check` 与 CI 执行同一无网络命令，覆盖当时已存在的组件；通过故意破坏
   fixture 证明 CI 会失败，修复后通过。
@@ -303,9 +305,12 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
   [实际沙箱与导入探针](../design/hermes-sandbox-probe.zh-CN.md)已由 PR #33/#34 合并接受；
   [评审响应](../reviews/pr33-sandbox-response.zh-CN.md)收紧进程 metadata 与运行时写入。
   [真实 mock 会话](../design/hermes-mock-session.zh-CN.md)本机通过：真实工具执行 1 次、
-  主请求 2 次、summary 辅助请求 1 次，来源/prepared/wire/接收端匹配；
-  [内容无关证据](../evidence/l02b-mock-session.json)待独立评审，尚未关闭 L0b。
-  两个切片沿用同一 L02 验收 ID；仅 L02b 完整通过才关闭 L02，L0b 整体仍未完成。
+  主请求 2 次、summary 辅助请求 1 次，已列来源核对及 prepared/wire/接收端完整请求匹配；
+  [PR #36 评审](../reviews/pr35-mock-session-review.zh-CN.md)已接受原固定 fixture 证据；
+  [评审响应](../reviews/pr35-mock-session-response.zh-CN.md)明确来源覆盖与门禁字段，
+  [更新后的内容无关证据](../evidence/l02b-mock-session.json)待本次独立复核。
+  L0b 保持未关闭，进入 L1 前仍需用户在里程碑边界确认。
+  两个切片沿用同一 L02 验收 ID；本地探针布尔值不决定 L02 或 L0b 的评审接受状态。
 - [ ] L1 命令行启动与生命周期。
 - [ ] L2 Ollama 模型连接。
 - [ ] L3 每次调用的上下文采集。
