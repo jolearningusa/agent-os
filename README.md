@@ -39,6 +39,16 @@ python3 -m venv .local/harness-lab/config-check-env
 CI 配置位于 `.github/workflows/checks.yml`，与本地执行相同入口。
 依赖准备后，统一本地检查入口为 `make check`，命令内容见 [文档检查契约](docs/design/document-checks.zh-CN.md)。
 
+L1 首个 CLI 切片可检查已有本地输入（不下载、不安装、不启动）：
+
+```sh
+./scripts/harness doctor --config configs/local-hermes.json
+```
+
+输出为单条 JSON；`scope=offline-input-audit` 表示配置、固定平台、源码及离线 wheels
+通过检查，不能据此认定运行时或模型已就绪。缺失配置检查 venv 时先完成上面的准备。
+完整范围与后续步骤见 [doctor 设计](docs/design/local-harness-doctor.zh-CN.md)。
+
 字段与失败行为见 [本地配置契约](docs/design/local-harness-config.zh-CN.md)。
 事件结构与离线校验见 [上下文事件契约](docs/design/local-harness-events.zh-CN.md)。
 
