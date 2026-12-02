@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-01",
+  "agent": "agent_1",
+  "base_commit": "7f64d76fe0a603cc9e126505bf88a691652224ab",
+  "scope": "L1 doctor offline-input-audit only; L10-L14 remain open",
+  "platform": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "os_version": "14.4.1"
+  },
+  "sha256": {
+    "scripts/harness": "ea063126f5294f796900f13b200db8ed2e55d06884ffdc9618da8227e0c61069",
+    "scripts/harness_cli.py": "fde0019be42a4d92897731280394384ca72de8a8f16b0f990b1f522d87ba2081",
+    "scripts/check_harness_config.py": "f5d542afd453ed08f4dc7bba5589b52f9780a290f6df701bb45c111d423271b9",
+    "scripts/check_probe_runtime.py": "2ed7816edf83f9c4ab9e0d330a88e121d60ee9793983044a76e6f15f6b0e9671",
+    "scripts/probe_dependencies.py": "5267921fb35d0e58962f7b76ebdf5919b45ba0a42dbdb33bff0c2d083fcfffac",
+    "scripts/check_hermes_sandbox.py": "97c155c4b7f65ac2581514df494766ab52ab21f007c8b2f5fb0efe89447e0528",
+    "configs/local-hermes.json": "023d4f052c4e2c0f20764211a80435116569c7628f0ba215a6a77059bb4807e5",
+    "harness.lock.json": "0517ac2064ed936208007a70ecca4bbdf9ca469b944f735ebb5c055e748b56b2"
+  },
+  "commands": [
+    {
+      "command": "./scripts/harness doctor --config configs/local-hermes.json",
+      "exit_code": 0,
+      "result": {
+        "checks": [
+          {
+            "name": "config",
+            "status": "pass"
+          },
+          {
+            "name": "platform",
+            "status": "pass"
+          },
+          {
+            "name": "source",
+            "status": "pass"
+          },
+          {
+            "name": "wheels",
+            "status": "pass"
+          }
+        ],
+        "command": "doctor",
+        "config_sha256": "07ec0a58f5dfc5b7ac4e0e06304fc5703300b3d4b6e7f67dc9b3b7f1024c2ac0",
+        "model_calls": 0,
+        "runtime_started": false,
+        "schema_version": 1,
+        "scope": "offline-input-audit",
+        "source_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
+        "source_files_verified": 6,
+        "status": "pass",
+        "wheels_verified": 66
+      }
+    },
+    {
+      "command": "./scripts/harness doctor",
+      "cwd": "outside repository temporary directory",
+      "exit_code": 0,
+      "same_result": true
+    },
+    {
+      "command": "./scripts/harness doctor --config <invalid synthetic config>",
+      "exit_code": 1,
+      "result": {
+        "checks": [
+          {
+            "code": "config_check_failed",
+            "name": "config",
+            "status": "fail"
+          }
+        ],
+        "command": "doctor",
+        "model_calls": 0,
+        "runtime_started": false,
+        "schema_version": 1,
+        "scope": "offline-input-audit",
+        "status": "fail"
+      }
+    }
+  ],
+  "observations": {
+    "probe_root_entries_unchanged": true,
+    "source_index_hash_unchanged": true,
+    "runtime_started": false,
+    "model_calls": 0
+  },
+  "limitations": [
+    "No installation, runtime package verification or sandbox canary was executed.",
+    "No port, Ollama, model weights or service health was tested.",
+    "Entry/index checks are bounded observations, not a filesystem write trace."
+  ]
+}
