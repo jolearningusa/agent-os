@@ -314,9 +314,11 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
   两个切片沿用同一 L02 验收 ID；本地探针布尔值不决定 L02 或 L0b 的评审接受状态。
   2026-12-01 用户在里程碑边界确认关闭 L0b 并进入 L1；实施进度见下。
 - [ ] L1 命令行启动与生命周期。
-  首切片 [只读 doctor CLI](../design/local-harness-doctor.zh-CN.md)已实现待独立评审；
+  首切片 [只读 doctor CLI](../design/local-harness-doctor.zh-CN.md)已由 PR #40 评审合并；
   仅审核已有配置、固定平台、源码与 wheels，不安装或启动，L10–L14 仍未整体通过。
-  后续顺序为固定工具链与安装 → 启动/健康检查 → 停止/恢复与实例隔离。
+  [已有缓存的离线实例安装](../design/local-harness-install.zh-CN.md)已实现待独立评审，
+  每次重新校验输入，创建新 venv、配置与 receipt，不执行 Agent；完整空机器 bootstrap 仍待实现。
+  后续顺序为启动/健康检查 → 停止/恢复与实例隔离，并补齐工具链 bootstrap 的完整复现。
 - [ ] L2 Ollama 模型连接。
 - [ ] L3 每次调用的上下文采集。
 - [ ] L4 本地 Context Inspector。

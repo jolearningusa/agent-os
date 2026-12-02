@@ -4,7 +4,11 @@ export PATH
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 1
 check_python="$repo_root/.local/harness-lab/config-check-env/bin/python"
 if [ ! -x "$check_python" ]; then
-    printf '%s\n' '{"schema_version":1,"command":"doctor","status":"fail","scope":"offline-input-audit","checks":[{"name":"bootstrap","status":"fail","code":"config_env_missing"}],"runtime_started":false,"model_calls":0}'
+    case "$1" in
+        install) command=install; scope=offline-install ;;
+        *) command=doctor; scope=offline-input-audit ;;
+    esac
+    printf '{"schema_version":1,"command":"%s","status":"fail","scope":"%s","checks":[{"name":"bootstrap","status":"fail","code":"config_env_missing"}],"runtime_started":false,"model_calls":0}\n' "$command" "$scope"
     exit 1
 fi
 exec /usr/bin/env -i PATH="$PATH" GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$check_python" -I -B "$repo_root/scripts/harness_cli.py" "$@"

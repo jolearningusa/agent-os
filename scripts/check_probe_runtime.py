@@ -57,6 +57,8 @@ def audit_source(source, lock):
     def git(*args):
         return subprocess.check_output(
             ['git', '-c', 'core.fsmonitor=false', '-C', str(source), *args],
+            env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'GIT_OPTIONAL_LOCKS': '0',
+                 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'},
             text=True, stderr=subprocess.DEVNULL, timeout=10).strip()
     if git('rev-parse', 'HEAD') != lock['commit']:
         return ['source commit differs or source worktree is dirty']

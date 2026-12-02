@@ -16,7 +16,8 @@
 GIT_CONFIG_NOSYSTEM=1 与 GIT_CONFIG_GLOBAL=/dev/null 禁用系统/用户 Git 配置。
 缺少该环境或检查依赖时输出固定 bootstrap 错误，不自动安装。
 配置参数相对调用者目录解析；不指定时使用仓库内的默认配置。未知命令或参数只报
-固定错误码，不回显输入。暂不提供 install/up/status/down；错误调用不会启动探针。
+固定错误码，不回显输入。安装另见[离线安装](local-harness-install.zh-CN.md)，
+暂不提供 up/status/down；错误调用不会启动探针。
 
 检查顺序如下，任一步失败即停止，后续步骤不标记通过：
 
@@ -50,6 +51,8 @@ scope 固定为 offline-input-audit，表示输入审核，不是 runtime_ready 
 本机分别运行合法与非法配置命令，检查退出码、单条 JSON 与无写入/无模型标记。
 Linux CI 跑可移植测试，不把 Linux 的真实平台不匹配冒充通过。
 本机结果与代码 hash 见 [doctor 证据](../evidence/l1-doctor.json)。
+该记录对应 PR #40 head；后续安装将 Git 环境约束移入审核函数自身，保留历史结果，
+新增运行另行留证，不把旧 hash 冒称为修改后脚本的当前 hash。
 
 L1 后续按顺序分别交付：固定源码/工具链与安装、启动/健康检查、停止/恢复与实例隔离。
 安装切片复用锁定 artifact 并从空环境验证；运行切片重新执行原生 canary。
