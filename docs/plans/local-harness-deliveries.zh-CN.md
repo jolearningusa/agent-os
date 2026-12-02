@@ -291,7 +291,7 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
 
 - [x] L0a 决策与复现清单，[ADR 0001](../adr/0001-hermes-local-lab.zh-CN.md)
   及平台 canary 证据已由 PR #15 合并接受。
-- [ ] L0b 配置、检查与采集可行性探针。
+- [x] L0b 配置、检查与采集可行性探针。
   L00 配置契约由 PR #17 合并，见 [设计与运行方式](../design/local-harness-config.zh-CN.md)。
   L05 事件契约及正反例由 PR #20 合并，见 [事件契约](../design/local-harness-events.zh-CN.md)。
   L06 脚本及失败用例由 PR #24 合并，见 [文档检查契约](../design/document-checks.zh-CN.md)。
@@ -308,9 +308,11 @@ L3 的 4–7 人日覆盖压缩关联、采集完整性、隔离与清理，不�
   主请求 2 次、summary 辅助请求 1 次，已列来源核对及 prepared/wire/接收端完整请求匹配；
   [PR #36 评审](../reviews/pr35-mock-session-review.zh-CN.md)已接受原固定 fixture 证据；
   [评审响应](../reviews/pr35-mock-session-response.zh-CN.md)明确来源覆盖与门禁字段，
-  [更新后的内容无关证据](../evidence/l02b-mock-session.json)待本次独立复核。
-  L0b 保持未关闭，进入 L1 前仍需用户在里程碑边界确认。
+  更新后的[内容无关证据](../evidence/l02b-mock-session.json)已由 PR #37 评审接受。
+  L02 仅限固定合成 fixture 的本机通过：历史消息逐条来源、全部参数来源、自动压缩触发与
+  真实模型路径的隔离（L23/L36）仍开放，分别由 L3、L2 及后续里程碑承接。
   两个切片沿用同一 L02 验收 ID；本地探针布尔值不决定 L02 或 L0b 的评审接受状态。
+  2026-12-01 用户在里程碑边界确认关闭 L0b 并进入 L1；L1 的实现尚未开始。
 - [ ] L1 命令行启动与生命周期。
 - [ ] L2 Ollama 模型连接。
 - [ ] L3 每次调用的上下文采集。
