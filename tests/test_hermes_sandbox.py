@@ -20,6 +20,29 @@ spec.loader.exec_module(probe)
 
 
 class SandboxTests(unittest.TestCase):
+    def test_json_report_matches_accepted_native_v3_contract(self):
+        evidence = json.loads((ROOT / 'docs/evidence/l02b-mock-session.json').read_text())
+        expected = evidence['result']
+        report = probe.build_report(expected['results'], expected['hermes_import'], expected['mock_session'],
+                                    expected['normalized_profile_sha256'], expected['os_version'])
+        decoded = json.loads(json.dumps(report, sort_keys=True))
+        self.assertEqual(decoded, expected)
+        self.assertIs(decoded['fixture_checks_passed'], True)
+        self.assertNotIn('full_L02_passed', decoded)
+        self.assertNotIn('acceptance_status', decoded)
+
+    def test_json_report_does_not_promote_import_or_unmatched_mock_to_pass(self):
+        for imported, mock in [({'status': 'not_requested'}, {'status': 'not_requested'}),
+                               ({'status': 'pass', 'symbol': 'AIAgent'}, {'status': 'not_requested'}),
+                               ({'status': 'not_requested'}, {'receiver_matches': False, 'calls': []})]:
+            with self.subTest(imported=imported, mock=mock):
+                decoded = json.loads(json.dumps(probe.build_report({}, imported, mock, 'synthetic-hash', 'synthetic-os')))
+                self.assertIs(decoded['fixture_checks_passed'], False)
+                self.assertEqual(decoded['model_calls'], 0)
+                self.assertEqual(decoded['real_model_calls'], 0)
+                self.assertNotIn('full_L02_passed', decoded)
+                self.assertNotIn('acceptance_status', decoded)
+
     def test_profile_preserves_explicit_boundaries(self):
         policy = probe.policy(['/runtime', '/source'], '/work', '/python', 18080)
         self.assertIn('(deny default)', policy)
