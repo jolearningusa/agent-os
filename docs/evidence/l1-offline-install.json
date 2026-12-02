@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-01",
+  "agent": "agent_1",
+  "base_commit": "a54ad8c17dfe6a5a70cf15c88d05e51debdaefad",
+  "scope": "L1 cached offline installation only; no Agent or model startup",
+  "command": "./scripts/harness install --instance l1-install-final --config configs/local-hermes.json",
+  "exit_code": 0,
+  "result": {
+    "command": "install",
+    "config_sha256": "07ec0a58f5dfc5b7ac4e0e06304fc5703300b3d4b6e7f67dc9b3b7f1024c2ac0",
+    "instance_id": "l1-install-final",
+    "model_calls": 0,
+    "packages": 66,
+    "runtime_started": false,
+    "schema_version": 1,
+    "scope": "offline-install",
+    "source_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
+    "state": "installed",
+    "status": "pass"
+  },
+  "repeat": {
+    "exit_code": 1,
+    "result": {
+      "code": "instance_failed",
+      "command": "install",
+      "model_calls": 0,
+      "runtime_started": false,
+      "schema_version": 1,
+      "scope": "offline-install",
+      "stage": "instance",
+      "status": "fail"
+    },
+    "existing_config_requirements_receipt_and_pyvenv_unchanged": true
+  },
+  "receipt": {
+    "config_file_sha256": "c1ba82a77ded0fd3c33cd3c6cc33f577031549a2162527b78b79e4119c09f8c3",
+    "config_sha256": "07ec0a58f5dfc5b7ac4e0e06304fc5703300b3d4b6e7f67dc9b3b7f1024c2ac0",
+    "instance_id": "l1-install-final",
+    "packages": 66,
+    "python_version": "3.14.10",
+    "runtime_audit": {
+      "expected_python": "3.14.10",
+      "mode": "installed-runtime",
+      "packages": 66,
+      "registry_only": true,
+      "result": "pass",
+      "source_clean": true,
+      "source_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
+      "target_platform": {
+        "machine": "arm64",
+        "system": "Darwin"
+      },
+      "verified_source_hashes": 6
+    },
+    "schema_version": 1,
+    "source_commit": "557254faa24ef5d86f67595c4c64dc61644d0f68",
+    "source_ref": "probe/source",
+    "state": "installed",
+    "toolchain_origin": "existing-approved-l02-local-tools",
+    "uv_version": "0.13.8"
+  },
+  "permissions": {
+    "instance_directory": "0700",
+    "config_requirements_receipt": "0600"
+  },
+  "sha256": {
+    "scripts/harness": "6d42a6e09211baae05bb60e58bc90d413fe3c8524e369157d871811a11ed5518",
+    "scripts/harness_cli.py": "551dee4096ff295a4a60f299c7bb45e54608f7fec3091ebb2ab79d531329b42d",
+    "scripts/harness_install.py": "e8dd98968c189bde419e025d886bec77e474c373b566f4cdb338f3149ac36159",
+    "scripts/check_probe_runtime.py": "01a153bae6d9aa1c5a24a273218c666e5928e473c217e37dbe33012125a168ca",
+    "scripts/check_harness_config.py": "f5d542afd453ed08f4dc7bba5589b52f9780a290f6df701bb45c111d423271b9",
+    "scripts/probe_dependencies.py": "5267921fb35d0e58962f7b76ebdf5919b45ba0a42dbdb33bff0c2d083fcfffac",
+    "configs/local-hermes.json": "023d4f052c4e2c0f20764211a80435116569c7628f0ba215a6a77059bb4807e5",
+    "harness.lock.json": "0517ac2064ed936208007a70ecca4bbdf9ca469b944f735ebb5c055e748b56b2",
+    "configs/probe-runtime-macos-arm64.json": "41986ebd57a6da8718ad354bdc03a92bd39f1ec0c456e871781e66d983f9dd2a"
+  },
+  "limitations": [
+    "Existing approved local toolchain reused; original bootstrap archives not rehashed.",
+    "Source remains referenced from probe/source; startup must re-audit it.",
+    "No fresh-machine bootstrap, service health, sandbox canary, Agent or Ollama test.",
+    "Unit process substitutes and synthetic artifact tampering are separate from this real 66-package installation."
+  ]
+}

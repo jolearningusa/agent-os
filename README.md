@@ -49,6 +49,16 @@ L1 首个 CLI 切片可检查已有本地输入（不下载、不安装、不启
 通过检查，不能据此认定运行时或模型已就绪。缺失配置检查 venv 时先完成上面的准备。
 完整范围与后续步骤见 [doctor 设计](docs/design/local-harness-doctor.zh-CN.md)。
 
+已有 L02a 工具与锁定 wheels 时，可离线安装一个全新实例：
+
+```sh
+./scripts/harness install --instance lab-a --config configs/local-hermes.json
+```
+
+安装到私有 `.local/harness-lab/lab-a/`，已有实例会被拒绝。成功仅表示环境已安装，
+尚未启动 Agent；工具缓存缺失时不会自动下载。前提、失败清理与限制见
+[离线安装设计](docs/design/local-harness-install.zh-CN.md)。
+
 字段与失败行为见 [本地配置契约](docs/design/local-harness-config.zh-CN.md)。
 事件结构与离线校验见 [上下文事件契约](docs/design/local-harness-events.zh-CN.md)。
 

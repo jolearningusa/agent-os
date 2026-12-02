@@ -1,10 +1,11 @@
-"""Read-only project CLI. Does not install or execute a harness or model."""
+"""Project CLI: read-only input audit or offline environment installation; no Agent startup."""
 
 import argparse
 import hashlib
 import json
 import os
 import platform
+import signal
 import sys
 import tomllib
 from pathlib import Path
@@ -13,9 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 
-def report():
-    return {'schema_version': 1, 'command': 'doctor', 'status': 'fail',
-            'scope': 'offline-input-audit', 'checks': [], 'runtime_started': False, 'model_calls': 0}
+def report(command='doctor'):
+    return {'schema_version': 1, 'command': command, 'status': 'fail',
+            'scope': 'offline-install' if command == 'install' else 'offline-input-audit',
+            'checks': [], 'runtime_started': False, 'model_calls': 0}
 
 
 try:
@@ -24,7 +26,7 @@ try:
     from check_probe_runtime import audit_source
     from probe_dependencies import verify, wheel_index
 except (ImportError, SystemExit):
-    failure = report()
+    failure = report('install' if len(sys.argv) > 1 and sys.argv[1] == 'install' else 'doctor')
     failure['checks'].append({'name': 'bootstrap', 'status': 'fail', 'code': 'config_dependencies_missing'})
     print(json.dumps(failure, sort_keys=True))
     raise SystemExit(1)
@@ -76,18 +78,33 @@ def doctor(config_path):
 
 def main(argv=None):
     parser = Parser(description=__doc__)
-    parser.add_argument('command', choices=['doctor'])
-    parser.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
+    commands = parser.add_subparsers(dest='command', required=True, parser_class=Parser)
+    for name in ['doctor', 'install']:
+        command = commands.add_parser(name)
+        command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
+        if name == 'install':
+            command.add_argument('--instance', required=True)
     try:
         args = parser.parse_args(argv)
     except ValueError:
         result = report()
         result['checks'].append({'name': 'arguments', 'status': 'fail', 'code': 'invalid_arguments'})
     else:
-        result = doctor(args.config)
+        try:
+            if args.command == 'doctor':
+                result = doctor(args.config)
+            else:
+                from harness_install import install
+                result = install(args.config, args.instance, doctor)
+        except KeyboardInterrupt:
+            result = report(args.command)
+            result.update(code='interrupted', interrupted=True)
     print(json.dumps(result, sort_keys=True))
-    return 0 if result['status'] == 'pass' else 1
+    return 130 if result.get('interrupted') else (0 if result['status'] == 'pass' else 1)
 
 
 if __name__ == '__main__':
+    def interrupted(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupted)
     raise SystemExit(main())
