@@ -90,6 +90,13 @@ class ProbeRuntimeTests(unittest.TestCase):
             lock = {'commit': git('rev-parse', 'HEAD'), 'source_files_sha256': {
                 'uv.lock': hashlib.sha256(b'locked').hexdigest()}}
             self.assertEqual(checker.audit_source(source, lock), [])
+            with patch.dict(os.environ, {'GIT_DIR': '/nonexistent-synthetic',
+                                         'GIT_WORK_TREE': '/nonexistent-synthetic',
+                                         'GIT_INDEX_FILE': '/nonexistent-synthetic'}):
+                self.assertEqual(checker.audit_source(source, lock), [])
+                (source / 'tracked.py').write_bytes(b'changed; never executed')
+                self.assertTrue(checker.audit_source(source, lock))
+                (source / 'tracked.py').write_bytes(b'original')
             for name in ['ignored.pyc', 'ignored.py', 'hidden/extra.pth', 'untracked.py']:
                 with self.subTest(name=name):
                     path = source / name
