@@ -20,6 +20,21 @@ spec.loader.exec_module(cli)
 
 
 class HarnessCLITests(unittest.TestCase):
+    def test_install_argument_failure_identifies_command_without_echo(self):
+        result = subprocess.run(
+            [sys.executable, '-I', '-B', str(ROOT / 'scripts/harness_cli.py'),
+             'install', '--config', 'private-sentinel'],
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, '')
+        self.assertNotIn('private-sentinel', result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['command'], 'install')
+        self.assertEqual(report['scope'], 'offline-install')
+        self.assertEqual(report['checks'][-1]['code'], 'invalid_arguments')
+        self.assertIs(report['runtime_started'], False)
+
     @contextlib.contextmanager
     def inputs(self):
         with tempfile.TemporaryDirectory(prefix='harness doctor ') as folder:

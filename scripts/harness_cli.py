@@ -77,6 +77,7 @@ def doctor(config_path):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = Parser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True, parser_class=Parser)
     for name in ['doctor', 'install']:
@@ -87,7 +88,7 @@ def main(argv=None):
     try:
         args = parser.parse_args(argv)
     except ValueError:
-        result = report()
+        result = report('install' if argv[:1] == ['install'] else 'doctor')
         result['checks'].append({'name': 'arguments', 'status': 'fail', 'code': 'invalid_arguments'})
     else:
         try:
