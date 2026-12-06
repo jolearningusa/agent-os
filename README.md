@@ -25,6 +25,7 @@ AgentOS product. Agno is cited only as an external completeness checklist.
 - [PR #33 L02b 沙箱探针评审报告（中文，已接受）](docs/reviews/pr33-sandbox-review.zh-CN.md)
 - [PR #35 L02b mock 会话评审报告（中文，已接受）](docs/reviews/pr35-mock-session-review.zh-CN.md)
 - [PR #41 L1 离线实例安装评审报告（中文）](docs/reviews/pr41-offline-install-review.zh-CN.md)
+- [PR #44 合并分支清理评审报告（中文）](docs/reviews/pr44-branch-cleanup-review.zh-CN.md)
 
 当前 L0b 配置契约可独立校验。本地平台为 macOS arm64 / Python 3.13，CI 目标为
 Ubuntu x86_64 / Python 3.13.0；两者 wheel 哈希均已固定。以下安装仅用于校验工具环境。
