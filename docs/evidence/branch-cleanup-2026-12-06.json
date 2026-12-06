@@ -1,0 +1,236 @@
+{
+  "date": "2026-12-06",
+  "remote_deleted": [
+    {
+      "branch": "chore/checks-ci",
+      "sha": "e5e5b904a885514d1012dd4e84f4d7c71f0fe4f3",
+      "pr": 26,
+      "merged_at": "2026-11-16T20:53:37Z"
+    },
+    {
+      "branch": "chore/document-checks",
+      "sha": "2cb0b4ecb00c512f8f846f13012f38463fd9492e",
+      "pr": 24,
+      "merged_at": "2026-11-16T00:47:40Z"
+    },
+    {
+      "branch": "chore/local-checks-ci",
+      "sha": "03400952b24ab763cb10f019f823332c3f41af72",
+      "pr": 25,
+      "merged_at": "2026-11-16T01:04:30Z"
+    },
+    {
+      "branch": "docs/handoff-protocol",
+      "sha": "73a31598e4163e0339e8aa24c9d9d68e985204af",
+      "pr": 22,
+      "merged_at": "2026-11-16T00:37:13Z"
+    },
+    {
+      "branch": "docs/hermes-final-delivery-plan",
+      "sha": "35b1996e28f723973837b47b14b2dcbae3f6d0fe",
+      "pr": 12,
+      "merged_at": "2026-11-15T09:31:27Z"
+    },
+    {
+      "branch": "docs/hermes-l0a-decisions",
+      "sha": "21944a0e2515efc7685210e02c2abbe3cbc2860c",
+      "pr": 15,
+      "merged_at": "2026-11-15T23:41:20Z"
+    },
+    {
+      "branch": "docs/hermes-plan-pr12-revisions",
+      "sha": "f50431f8981a0f4ede58d77e58a80bc3a5d25511",
+      "pr": 13,
+      "merged_at": "2026-11-15T09:40:01Z"
+    },
+    {
+      "branch": "docs/l0b-close-enter-l1",
+      "sha": "1166b93c4bedf520c49b766f35bdebe9a5b1a578",
+      "pr": 38,
+      "merged_at": "2026-12-02T03:41:44Z"
+    },
+    {
+      "branch": "docs/local-harness-delivery-plan",
+      "sha": "45b96c420f1363ccd214e603166205ab1b32c254",
+      "pr": 10,
+      "merged_at": "2026-11-15T08:46:13Z"
+    },
+    {
+      "branch": "docs/open-pr-crosscheck",
+      "sha": "a3e5e5f5055da7cac3d52105dc87724810215b37",
+      "pr": 19,
+      "merged_at": "2026-11-16T00:09:13Z"
+    },
+    {
+      "branch": "docs/pr10-review-improvements",
+      "sha": "f19735e6c5282dc28124974151c62a2f3fa82524",
+      "pr": 11,
+      "merged_at": "2026-11-15T09:12:48Z"
+    },
+    {
+      "branch": "docs/pr13-feasibility-revisions",
+      "sha": "860b6543a917af6d8891031cef99e0a31eded88f",
+      "pr": 14,
+      "merged_at": "2026-11-15T23:07:40Z"
+    },
+    {
+      "branch": "docs/pr26-l04b-review",
+      "sha": "e71f21c1ffcf7c6344954c9bf415222add43e95f",
+      "pr": 27,
+      "merged_at": "2026-11-16T22:06:02Z"
+    },
+    {
+      "branch": "docs/pr35-mock-session-review",
+      "sha": "7272fb1b30bf44ddd4b7a9193dcff7fcff567ca5",
+      "pr": 36,
+      "merged_at": "2026-12-01T21:04:39Z"
+    },
+    {
+      "branch": "docs/pr41-install-review",
+      "sha": "e38fc12d083a8983f0bc069bcea3ea9eb7084cef",
+      "pr": 42,
+      "merged_at": "2026-12-06T23:26:11Z"
+    },
+    {
+      "branch": "docs/review-comment-and-ready",
+      "sha": "a172e0bf6d5cbb4c7ead5f0caf61a166960e9141",
+      "pr": 21,
+      "merged_at": "2026-11-16T00:26:18Z"
+    },
+    {
+      "branch": "feature/dsh-submodule",
+      "sha": "1082a0a82ad967e2169a572f8b8f3470c843afda",
+      "pr": 23,
+      "merged_at": "2026-11-16T00:48:36Z"
+    },
+    {
+      "branch": "feature/harness-offline-install",
+      "sha": "3fdc89b4a77f663ddaee2c3319a6802a30878965",
+      "pr": 41,
+      "merged_at": "2026-12-06T23:19:00Z"
+    },
+    {
+      "branch": "feature/hermes-config-contract",
+      "sha": "75ac6cfc21aa5a4b0a113d2d79d7aa1ebd438330",
+      "pr": 17,
+      "merged_at": "2026-11-15T23:59:40Z"
+    },
+    {
+      "branch": "feature/hermes-event-contract",
+      "sha": "5b9ec3a905c26f03de9897d2af9803e77766c36b",
+      "pr": 20,
+      "merged_at": "2026-11-16T00:25:50Z"
+    },
+    {
+      "branch": "docs/reviewer-install-authorization",
+      "sha": "1b4a56af6891a32509d5ab7f3e84564b04674a98",
+      "pr": 43,
+      "merged_at": "2026-12-06T23:31:29Z"
+    }
+  ],
+  "remote_deleted_count": 21,
+  "local_deleted": [
+    {
+      "branch": "docs/handoff-protocol",
+      "sha": "73a31598e4163e0339e8aa24c9d9d68e985204af",
+      "pr": 22
+    },
+    {
+      "branch": "docs/hermes-final-delivery-plan",
+      "sha": "35b1996e28f723973837b47b14b2dcbae3f6d0fe",
+      "pr": 12
+    },
+    {
+      "branch": "docs/hermes-l0a-decisions",
+      "sha": "21944a0e2515efc7685210e02c2abbe3cbc2860c",
+      "pr": 15
+    },
+    {
+      "branch": "docs/hermes-plan-pr12-revisions",
+      "sha": "f50431f8981a0f4ede58d77e58a80bc3a5d25511",
+      "pr": 13
+    },
+    {
+      "branch": "docs/l0b-close-enter-l1",
+      "sha": "1166b93c4bedf520c49b766f35bdebe9a5b1a578",
+      "pr": 38
+    },
+    {
+      "branch": "docs/local-harness-delivery-plan",
+      "sha": "45b96c420f1363ccd214e603166205ab1b32c254",
+      "pr": 10
+    },
+    {
+      "branch": "docs/open-pr-crosscheck",
+      "sha": "a3e5e5f5055da7cac3d52105dc87724810215b37",
+      "pr": 19
+    },
+    {
+      "branch": "docs/pr10-review-improvements",
+      "sha": "f19735e6c5282dc28124974151c62a2f3fa82524",
+      "pr": 11
+    },
+    {
+      "branch": "docs/pr13-feasibility-revisions",
+      "sha": "860b6543a917af6d8891031cef99e0a31eded88f",
+      "pr": 14
+    },
+    {
+      "branch": "docs/pr26-l04b-review",
+      "sha": "e71f21c1ffcf7c6344954c9bf415222add43e95f",
+      "pr": 27
+    },
+    {
+      "branch": "docs/pr28-l02a-review",
+      "sha": "7db038977254de390320718136de5b6a129bd866",
+      "pr": 29
+    },
+    {
+      "branch": "docs/pr31-preflight-review",
+      "sha": "144fd1815675ef6b1848363733e83a952315c60a",
+      "pr": 32
+    },
+    {
+      "branch": "docs/pr33-sandbox-review",
+      "sha": "d7ab0725808be16540272c6b161853887d99ed83",
+      "pr": 34
+    },
+    {
+      "branch": "docs/pr35-mock-session-review",
+      "sha": "7272fb1b30bf44ddd4b7a9193dcff7fcff567ca5",
+      "pr": 36
+    },
+    {
+      "branch": "docs/pr41-install-review",
+      "sha": "e38fc12d083a8983f0bc069bcea3ea9eb7084cef",
+      "pr": 42
+    },
+    {
+      "branch": "feature/harness-offline-install",
+      "sha": "3fdc89b4a77f663ddaee2c3319a6802a30878965",
+      "pr": 41
+    },
+    {
+      "branch": "feature/hermes-config-contract",
+      "sha": "75ac6cfc21aa5a4b0a113d2d79d7aa1ebd438330",
+      "pr": 17
+    }
+  ],
+  "local_deleted_count": 17,
+  "local_preserved": [
+    "chore/merged-branch-retention",
+    "docs/review-comment-and-ready",
+    "docs/reviewer-install-authorization",
+    "main"
+  ],
+  "remote_remaining_at_verification": [
+    "main"
+  ],
+  "notes": [
+    "Includes PR42 independently reviewed/merged first per repository process and PR43 merged by another session during cleanup.",
+    "Current task branch is not yet pushed at this snapshot.",
+    "Checked-out worktree branches preserved locally.",
+    "First execution mixed Git porcelain with JSONL; original output preserved, structured deletion records reconciled with remote inventory; E34 records the fix.",
+    "Scheduled workflow has not yet run; activation requires merge to main."
+  ]
+}

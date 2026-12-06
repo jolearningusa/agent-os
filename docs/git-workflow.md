@@ -12,7 +12,7 @@ release 分支。本页与 [开发工作流](development-workflow.md) 及
    `refactor/*`、`test/*`、`docs/*` 或 `chore/*`。明确指定分支名的 agent 会话
    使用指定名称。
 2. 分支尽量在一至两个工作日内合并。大任务拆成兼容的小 PR 或使用显式功能开关；
-   一次一个意图，设计变更先于实现。这个时限是交付目标，超时不会触发删除。
+   一次一个意图，设计变更先于实现。这个时限是交付目标；未合并分支不会因超时而删除。
 3. 每次 push 前确认该分支 PR 状态。若已经合并，不在合并历史上继续提交或推送；
    保存未交付工作，从更新后的 `main` 建立新的短期分支，只迁移剩余变更。
    若未合并，fetch 最新 `origin/main` 并 rebase，运行所有相关本地检查。
@@ -39,6 +39,30 @@ release 分支。本页与 [开发工作流](development-workflow.md) 及
 PR 使用，或找不到对应合并记录时，保留分支并核实归属。禁止删除 `main`。
 
 操作步骤和本地清理命令见 [仓库使用手册](repository-manual.zh-CN.md#评审合并与清理)。
+
+## 按时间回收已合并分支
+
+用户 2026-12-06 授权清理已有多余分支并新增时间工作流。
+`.github/workflows/branch-cleanup.yml` 每天 UTC 03:17 执行；仅在 main 上运行，
+自动删除合并已满 7 天的主题分支。时间从 PR 的 merged_at 计算，不看提交作者时间。
+手动 workflow_dispatch 默认 dry-run；脚本自身也默认仅预览，显式 --delete 才执行。
+
+删除必须同时满足：非 main/默认/受保护分支、最近一次本仓库同名分支 PR 已合并到 main、
+当前 SHA 等于合并时 head、没有任何开放 PR 使用该名称、合并提交仍在 main 历史。
+删除前再次读取 PR、分支与开放 PR；使用 Git force-with-lease 的预期 SHA 条件删除，
+分支发生变化即失败，不强推提交。新建开放 PR 与删除无法跨 GitHub/Git 做原子事务，
+因此仍禁止复用已合并分支；需要继续工作应新建分支。
+
+未知归属、关闭未合并、fork PR、后续提交、受保护分支均保留。失败即停止，输出 JSON
+审计结果。仅授予 contents:write 与 pull-requests:read，无 PR 事件或外部代码触发。
+本地分支不由 Actions 删除；清理时保留所有已挂载 worktree 的分支。
+GitHub 的合并后即时自动删除是另一个开关；本工作流不修改该设置，也不补设合并方式。
+
+工作流合并到 main 后才会被调度，本次 PR 的 CI 单测不等同于已在 Actions 中完成删除。
+回滚 revert 工作流与脚本；误删分支可用审计中的 head SHA 重建，PR/提交记录保留。
+本次已执行清理的分支与恢复 SHA 见[清理记录](evidence/branch-cleanup-2026-12-06.json)。
+条件删除依据 [Git 的精确 SHA lease 语义](https://git-scm.com/docs/git-push)，
+即时删除开关另见 [GitHub 官方说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches)。
 
 ## 本地检查与当前仓库状态
 
