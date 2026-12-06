@@ -73,6 +73,19 @@ def write_receipt(destination, value):
     temporary.replace(destination / 'install-receipt.json')
 
 
+def verify_install_files(destination, python, receipt):
+    """Check the venv target and recorded file bytes before spawning the runtime."""
+    if (destination / 'venv/bin/python').resolve(strict=True) != python.resolve(strict=True):
+        raise ValueError('interpreter_target_changed')
+    for key, path in (
+        ('python_executable_sha256', python),
+        ('requirements_file_sha256', destination / 'requirements.txt'),
+        ('config_file_sha256', destination / 'effective-config.json'),
+    ):
+        if receipt.get(key) != digest(path):
+            raise ValueError('install_file_changed_or_unrecorded')
+
+
 def install(config_path, instance_id, preflight):
     result = {'schema_version': 1, 'command': 'install', 'scope': 'offline-install',
               'status': 'fail', 'runtime_started': False, 'model_calls': 0}
@@ -104,6 +117,7 @@ def install(config_path, instance_id, preflight):
         env = clean_env()
         if checked_run([str(uv), '--version'], env=env, cwd=ROOT).split()[:2] != ['uv', manifest['uv']['version']]:
             raise ValueError('uv_version')
+        python_sha256 = digest(python)
         runtime = json.loads(checked_run([str(python), '-I', '-B', '-c',
             'import json,platform; print(json.dumps({"version":platform.python_version(),"system":platform.system(),"machine":platform.machine()}))'],
             env=env, cwd=ROOT))
@@ -122,6 +136,8 @@ def install(config_path, instance_id, preflight):
                    'source_commit': lock['commit'], 'source_ref': 'probe/source',
                    'config_sha256': canonical_hash(config),
                    'config_file_sha256': digest(destination / 'effective-config.json'),
+                   'requirements_file_sha256': digest(requirement_file),
+                   'python_executable_sha256': python_sha256,
                    'toolchain_origin': 'existing-approved-l02-local-tools',
                    'uv_version': manifest['uv']['version'], 'python_version': manifest['python']['version']}
         write_receipt(destination, receipt)
@@ -136,6 +152,7 @@ def install(config_path, instance_id, preflight):
                      '--no-deps', '--require-hashes', '--only-binary=:all:', '--python', str(venv / 'bin/python'),
                      '--find-links', str(wheels), '-r', str(requirement_file)], env=env, cwd=destination)
         stage = 'audit'
+        verify_install_files(destination, python, receipt)
         audit = json.loads(checked_run([str(venv / 'bin/python'), '-I', '-B',
                           str(ROOT / 'scripts/check_probe_runtime.py')], env=env, cwd=destination))
         if (audit.get('result') != 'pass' or audit.get('mode') != 'installed-runtime'
