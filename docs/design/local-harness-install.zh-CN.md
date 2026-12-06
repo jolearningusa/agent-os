@@ -9,6 +9,9 @@
 
 ## 输入与信任前提
 
+显式调用 `install` 时，参数解析失败的 JSON 仍使用 `command=install` 和
+`scope=offline-install`，并以退出码 1 和 `invalid_arguments` 报告错误。
+
 通过实例参数/目录校验后，每次新安装重新执行 doctor；随后重新核对配置的规范化 hash、源码锁及 wheel 实际 hash，
 不信任缓存的 pass。复用 L02a 已批准并安装到 probe 的 uv 0.13.8、managed Python
 3.14.10 与 66 个已锁定 wheels；本命令没有下载功能，缺失即失败。
