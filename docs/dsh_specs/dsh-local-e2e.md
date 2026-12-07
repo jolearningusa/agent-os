@@ -186,7 +186,7 @@ otherwise.
 
 ## Rollout and rollback
 
-1. This spec (Draft) and the specs directory.
+1. This spec (Draft) and the `docs/dsh_specs/` directory.
 2. `prepare` and `up`/`status`/`down` with mock mode and AC-1, AC-5, AC-6.
    Starts after the open lifecycle PR that owns `scripts/harness_cli.py`
    merges, so files do not overlap.
@@ -196,7 +196,7 @@ otherwise.
 Rollback: `down --purge`, then revert the PR. No persistent Agent OS data is
 created outside `.local/`.
 
-## Relation to existing plans and designs
+## Relation to Hermes plans and designs
 
 - **Plan.** The Hermes plan
   ([local-harness-deliveries](../plans/local-harness-deliveries.zh-CN.md))
@@ -211,8 +211,8 @@ created outside `.local/`.
   Agent OS page that later embeds or proxies DSH must meet L43.
 - **Design.** This spec supersedes the one-line L-dsh-3 follow-up in the
   [DSH submodule design](../design/dsh-submodule.zh-CN.md); that document keeps
-  the submodule rationale. No separate design document is planned unless
-  review asks for one.
+  the submodule rationale. DSH work is specified in `docs/dsh_specs/`, so no
+  separate design or plan document is created for it.
 
 ## Open questions
 
