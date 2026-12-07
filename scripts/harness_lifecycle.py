@@ -4,7 +4,6 @@ import fcntl
 import http.client
 import json
 import os
-import select
 import socket
 import subprocess
 import sys
@@ -55,20 +54,17 @@ def serve(instance, launch_id, port, lock_fd):
             next_state = instance / 'lifecycle.next.json'
             next_state.write_text(json.dumps(state))
             next_state.replace(instance / STATE)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
             while True:
-                readable, _, _ = select.select([control, server], [], [])
-                if control in readable:
-                    client, _ = control.accept()
-                    with client:
-                        client.settimeout(1)
-                        try:
-                            with client.makefile('rb') as stream:
-                                if stream.read(32) == launch_id.encode():
-                                    return
-                        except OSError:
-                            pass
-                if server in readable:
-                    server.handle_request()
+                client, _ = control.accept()
+                with client:
+                    client.settimeout(1)
+                    try:
+                        with client.makefile('rb') as stream:
+                            if stream.read(32) == launch_id.encode():
+                                return
+                    except OSError:
+                        pass
         finally:
             (instance / STATE).unlink(missing_ok=True)
             (instance / CONTROL).unlink(missing_ok=True)

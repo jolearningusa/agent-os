@@ -4,6 +4,7 @@ import json
 import socket
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -39,6 +40,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.call('down')['state'], 'stopped')
         self.assertEqual(self.call('status')['state'], 'stopped')
         self.assertTrue((self.instance / 'install-receipt.json').exists())
+
+    def test_partial_http_request_does_not_block_down(self):
+        self.assertEqual(self.call('up')['status'], 'pass')
+        state = service.read_state(self.instance)
+        with socket.create_connection(('127.0.0.1', state['port']), timeout=1) as client:
+            client.sendall(b'GET /health HTTP/1.1\r\nX-Partial: ')
+            stop = threading.Event()
+
+            def drip():
+                while not stop.wait(0.1):
+                    try:
+                        client.sendall(b'x')
+                    except OSError:
+                        return
+
+            thread = threading.Thread(target=drip)
+            thread.start()
+            try:
+                self.assertEqual(self.call('down')['state'], 'stopped')
+            finally:
+                stop.set()
+                thread.join()
 
     def test_occupied_port_preserves_listener_and_allows_retry(self):
         with socket.socket() as occupied:
