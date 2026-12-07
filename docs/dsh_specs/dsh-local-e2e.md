@@ -1,6 +1,6 @@
 # DSH local end-to-end test environment
 
-Status: Draft · Owner: unassigned · Related:
+Status: Draft (slice 2 implemented) · Owner: unassigned · Related:
 [DSH submodule design](../design/dsh-submodule.zh-CN.md) (follow-up L-dsh-3),
 [development workflow](../development-workflow.md)
 
@@ -40,9 +40,11 @@ Non-goals for this slice:
 | Item | Requirement | Source |
 |---|---|---|
 | Submodule | `vendor/dsh` at the commit in `dsh.lock.json` | `git submodule update --init vendor/dsh` |
+| Python | 3.11+ standard library only | Runs `scripts/dsh_e2e.py`; no Agent OS venv needed |
 | Node.js | `>=24.9.0` | `dsh.lock.json` `upstream_runtime` |
 | pnpm | Version from DSH `package.json` `packageManager`, via Corepack | DSH lockfile |
 | Browser | Chromium from the Playwright version already in DSH `pnpm-lock.yaml` | No new Agent OS dependency |
+| Network (prepare only) | npm registry and `cdn.sheetjs.com` (DSH pins `xlsx` from that CDN) | DSH lockfile |
 | Disk | Private run root under `.local/harness-lab/dsh-e2e/` (gitignored) | This spec |
 
 ## User flow
@@ -52,8 +54,14 @@ prepare ──> up ──> chat in browser (manual)  ──> down
                 └─> smoke (automated browser) ─┘
 ```
 
-1. `prepare` verifies the submodule commit and lock hashes, then installs and
-   builds DSH. This is the only step that needs the package registry.
+1. `prepare` verifies the submodule commit and lock hashes, then runs
+   `pnpm install --frozen-lockfile` and `pnpm run build:artifacts` in `vendor/dsh`
+   with `CI=true`. DSH's postinstall git-hook installer refuses to run inside
+   a submodule checkout, and `CI=true` is its supported skip. This is the
+   only step that needs the network. Output goes to
+   `.local/harness-lab/dsh-e2e/prepare.log`. `build:artifacts` emits every
+   runtime artifact but skips DSH's aggregate type checks, which need more
+   memory than a typical laptop build should use.
 2. `up` creates a run directory, starts the mock model server, starts
    `dsh --profile web` against it, waits for both to be healthy, and prints
    the Web UI URL.
@@ -68,33 +76,46 @@ prepare ──> up ──> chat in browser (manual)  ──> down
 
 ### Commands
 
-Added as subcommands of the existing `./scripts/harness` CLI:
+Entry point `./scripts/dsh-e2e` (implementation `scripts/dsh_e2e.py`). It is
+standalone so it does not touch `scripts/harness_cli.py`, which the open
+lifecycle PR owns; it may later become `./scripts/harness dsh-e2e`.
 
 ```sh
-./scripts/harness dsh-e2e prepare
-./scripts/harness dsh-e2e up [--run <id>] [--port <n>] [--model-mode mock|real]
-./scripts/harness dsh-e2e status [--run <id>]
-./scripts/harness dsh-e2e smoke [--run <id>] [--scenario <name>...]
-./scripts/harness dsh-e2e down [--run <id>] [--purge]
+./scripts/dsh-e2e prepare [--skip-install]
+./scripts/dsh-e2e up [--run <id>] [--port <n>] [--model-mode mock|real]
+./scripts/dsh-e2e status [--run <id>]
+./scripts/dsh-e2e smoke [--run <id>]
+./scripts/dsh-e2e down [--run <id>] [--purge]
 ```
 
-- Each command prints exactly one JSON object on stdout, matching the
-  existing `doctor` output style; diagnostics go to stderr.
-- `--port` defaults to `0` (OS-assigned). An occupied explicit port fails.
+- `--run` defaults to `default`; ids are lowercase letters, digits and `-`.
+- Each command prints exactly one JSON object on stdout with `status`
+  `pass` or `fail`, and a `code` and `stage` on failure. Process output goes
+  to log files in the run directory, never to stdout.
+- `--port` defaults to a free port chosen at start. An occupied explicit port fails.
 - A second `up` for a running run returns the existing status; a concurrent
-  `up` for the same run fails, matching the lifecycle locking in the open
-  local-harness lifecycle work.
+  `up` for the same run fails (`start_in_progress`).
+- `down` signals a recorded process group only if that PID still has the
+  start time recorded at `up`, so a reused PID is never signalled.
 - `down` keeps the run directory unless `--purge` is given.
 
 ### Processes
 
 | Process | Command (inside `vendor/dsh`) | Bind |
 |---|---|---|
-| Mock model | `pnpm run mock:llm --port 0 --api-key mock-key --sequence <script> --repeat-last` | `127.0.0.1` |
-| DSH web | `pnpm dsh --profile web --host 127.0.0.1 --port <n> --no-open` | `127.0.0.1` |
+| Mock model | `node --import tsx packages/test-support/llm-mock-server/src/bin.ts --host 127.0.0.1 --port <m> --api-key mock-key --sequence success --repeat-last` | `127.0.0.1` |
+| DSH web | `node apps/cli/lib/bin.js --profile web --host 127.0.0.1 --port <n> --no-open`, run from `workspace/` | `127.0.0.1` |
 
-The mock server prints a JSONL `ready` record with its `/v1` base URL; `up`
-passes it to DSH as `DEEPSEEK_BASE_URL` with `DEEPSEEK_API_KEY=mock-key`.
+DSH prints its access URL, `http://127.0.0.1:<n>/?token=<per-run token>`, at
+startup. `up` waits for that line, then reports the URL in its JSON output and
+stores it in `state.json` (mode 0600). The token grants access to this run's
+Web UI only; it is never written to evidence, and `down` and `status` for a
+stopped run omit it.
+
+DSH web runs the built CLI with `workspace/` as its working directory, so the
+agent's tools start there rather than in `vendor/dsh`. `up` passes the mock
+URL to DSH as `DEEPSEEK_BASE_URL=http://127.0.0.1:<m>/v1` with
+`DEEPSEEK_API_KEY=mock-key`.
 `mock-key` is a fixed synthetic value, not a secret.
 
 ### Run directory
@@ -104,8 +125,9 @@ passes it to DSH as `DEEPSEEK_BASE_URL` with `DEEPSEEK_API_KEY=mock-key`.
   home/        DSH_HOME for this run only (profiles, sessions, settings)
   workspace/   working directory given to DSH; the only place tools may write
   logs/        mock JSONL records and process stderr
-  state.json   run id, PIDs, ports, DSH commit, start time
+  state.json   run id, PIDs and start times, ports, DSH commit, ~/.dsh fingerprint
   evidence.json  smoke results (content-free)
+  last-state.json  state of the last stopped run (after down without --purge)
 ```
 
 `DSH_HOME` always points into the run directory, so a run never reads or
@@ -130,7 +152,7 @@ proof.
 
 | ID | Scenario | Mock script | Pass condition |
 |---|---|---|---|
-| AC-1 | UI reachable | none | `GET /` on the printed URL returns 200; a request with a foreign `Host` header to `/api` is rejected. |
+| AC-1 | UI reachable and fenced | none | `GET /` without the access token is rejected (401); the printed token URL is accepted and sets a session cookie; `GET /` with that cookie returns 200; `/api/` with a foreign `Host` header is rejected (403). |
 | AC-2 | Chat round trip | `success` | Message sent through the chat box; the fixed success text renders; the mock logged exactly one request; one session file exists under `home/`. |
 | AC-3 | Tool execution | `tool_call_success` (tool `write`, synthetic path and content), then `success` | The file exists in `workspace/` with byte-exact content; every pre-existing file in `workspace/` is byte-identical; nothing outside `workspace/` changed. |
 | AC-4 | Provider fault recovery | `partial_disconnect`, then `success` | The final answer renders; the discarded partial text is not in the final message; the mock logged two requests. |
@@ -165,33 +187,35 @@ through the UI and records that it did. It never switches the run to a
 | Port in use | `up` fails; no partial run is left running. |
 | `real` mode without a key | `up` fails before starting processes. |
 | Smoke scenario fails | Exit code non-zero; evidence records the failing stage; processes are left for inspection until `down`. |
-| Stale `state.json` from a crash | `status` reports `stale`; `up` reclaims it only after confirming the recorded ports are closed. |
+| Stale `state.json` from a crash | `status` reports `stale` when only part of the run is alive; `up` refuses until `down`. If nothing recorded is alive or listening, `status` reports `stopped` and `up` starts fresh. |
 
 ## Verification
 
 ```sh
 git submodule update --init vendor/dsh
-./scripts/harness dsh-e2e prepare
-./scripts/harness dsh-e2e up --run local-check
-./scripts/harness dsh-e2e smoke --run local-check
-./scripts/harness dsh-e2e down --run local-check
+./scripts/dsh-e2e prepare
+./scripts/dsh-e2e up --run local-check
+./scripts/dsh-e2e smoke --run local-check
+./scripts/dsh-e2e down --run local-check
 make check
 ```
 
 Unit tests cover argument parsing, run-directory permissions, state handling,
 lock contention, port conflict, and cleanup on failed start using fake child
-processes. One integration test runs the real mock server and DSH web profile
-where Node and built artifacts are available, and skips with a stated reason
-otherwise.
+processes (`tests/test_dsh_e2e.py`, no Node needed). The real DSH run above
+is the integration check; it needs Node and a completed `prepare`.
+
+`smoke` in this slice checks AC-1 and AC-6 over HTTP and the filesystem, and
+`down` checks AC-5. AC-2 to AC-4 need the browser driver from slice 3.
 
 ## Rollout and rollback
 
 1. This spec (Draft) and the `docs/dsh_specs/` directory.
-2. `prepare` and `up`/`status`/`down` with mock mode and AC-1, AC-5, AC-6.
-   Starts after the open lifecycle PR that owns `scripts/harness_cli.py`
-   merges, so files do not overlap.
-3. Browser `smoke` with AC-2 to AC-4 and evidence output.
-4. `real` mode.
+2. Implemented: standalone `./scripts/dsh-e2e` with `prepare`, `up`,
+   `status`, `smoke` (AC-1, AC-6), `down` (AC-5), mock and `real` modes.
+3. Browser `smoke` with AC-2 to AC-4.
+4. Optional: fold into `./scripts/harness dsh-e2e` after the lifecycle PR
+   merges.
 
 Rollback: `down --purge`, then revert the PR. No persistent Agent OS data is
 created outside `.local/`.
@@ -202,8 +226,8 @@ created outside `.local/`.
   ([local-harness-deliveries](../plans/local-harness-deliveries.zh-CN.md))
   orders the Hermes track L0a → L5 and does not cover DSH. This environment
   is a separate DSH track with its own slices (see "Rollout"). It shares
-  `scripts/harness_cli.py` with that plan's L1 work, so it is scheduled after
-  the open lifecycle PR, never in parallel with it.
+  nothing with that plan's L1 work: it uses its own entry point and does not
+  modify `scripts/harness_cli.py`.
 - **Plan criteria not claimed here.** L10–L14 are Hermes instance criteria and
   L43 is the security bar for the Agent OS Context Inspector page. The DSH Web
   UI is a vendor page, not that viewer, so this spec does not claim L43; it
