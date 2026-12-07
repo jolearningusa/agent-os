@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -144,6 +145,21 @@ class LifecycleTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), before)
             finally:
                 invoke('down')
+
+    def test_stopping_state_is_distinct_until_owner_releases_lock(self):
+        service.publish_state(self.instance, {'launch_id': uuid.uuid4().hex,
+                                              'port': 1, 'phase': 'stopping'})
+        with (self.instance / service.LOCK).open('wb') as owner:
+            self.assertTrue(service.acquire(owner.fileno()))
+            observed = self.call('status')
+            self.assertEqual((observed['status'], observed['state']), ('pass', 'stopping'))
+            self.assertIs(observed['service_running'], False)
+            retry = self.call('up')
+            self.assertEqual(retry['checks'][0]['code'], 'instance_stopping')
+            self.preflight.assert_not_called()
+        self.assertEqual(self.call('status')['state'], 'stopped')
+        self.assertEqual(self.call('down')['status'], 'pass')
+        self.assertFalse((self.instance / service.STATE).exists())
 
     def test_stale_state_does_not_control_other_instance(self):
         with tempfile.TemporaryDirectory() as directory:
