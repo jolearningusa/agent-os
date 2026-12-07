@@ -112,9 +112,21 @@ def acquire(fd):
     return True
 
 
+def starting(result, *, observe=False):
+    result.update(state='starting', service_running=False)
+    if observe:
+        result['status'] = 'pass'
+    else:
+        result['checks'].append({'name': 'lifecycle', 'status': 'fail', 'code': 'instance_starting'})
+    return result
+
+
 def start(instance, fd, preflight, result, port):
     if not acquire(fd):
-        return query(instance, result)
+        try:
+            return query(instance, result)
+        except FileNotFoundError:
+            return starting(result)
     for name in [STATE, CONTROL, 'lifecycle.next.json']:
         (instance / name).unlink(missing_ok=True)
     checked = preflight()
@@ -151,7 +163,10 @@ def start(instance, fd, preflight, result, port):
 
 def stop(instance, fd, result):
     if not acquire(fd):
-        state = read_state(instance)
+        try:
+            state = read_state(instance)
+        except FileNotFoundError:
+            return starting(result)
         # Relative socket path avoids macOS sockaddr_un length limits.
         previous = Path.cwd()
         try:
@@ -181,7 +196,10 @@ def lifecycle(instance, command, preflight, result, port=0):
                 if acquire(fd):
                     result.update(status='pass', service_running=False, state='stopped')
                     return result
-                return query(instance, result)
+                try:
+                    return query(instance, result)
+                except FileNotFoundError:
+                    return starting(result, observe=True)
             if command == 'up':
                 return start(instance, fd, preflight, result, port)
             return stop(instance, fd, result)
