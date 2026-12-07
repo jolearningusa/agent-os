@@ -5,6 +5,9 @@
 - Product and architecture direction:
   `docs/research/agent-os-landscape.md` until superseded by accepted design
   documents.
+- Feature specifications: `docs/specs/` (index in `docs/specs/README.md`).
+  Each working feature has a spec there or is listed in that index with its
+  design document.
 - Repository usage: `docs/repository-manual.zh-CN.md`.
 - Development and pull-request process: `docs/development-workflow.md`.
 - Executable checks: repository-root build configuration and CI workflows as
@@ -48,6 +51,9 @@ remain releasable.
    at independently verifiable boundaries.
 4. For behavior, contract, architecture, privacy, or persistent-data changes,
    update the relevant design and engineering documentation before code.
+   A new feature, command, test environment, or contract starts with a spec
+   in `docs/specs/` and an index entry; keep the spec's status and acceptance
+   criteria current in the PR that changes the feature.
 5. Add tests at the lowest useful layer, including failure, authorization,
    privacy, retry, and rollback paths relevant to the change.
 6. Use targeted checks during development. Run all repository checks locally before pushing. Do not skip, mute, or
