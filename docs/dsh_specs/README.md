@@ -1,0 +1,52 @@
+# DeepSeek Harness (DSH) specs
+
+All DSH-related work in Agent OS is specified here: the `vendor/dsh`
+submodule, `dsh.lock.json` and its schema, DSH runtime and test environments,
+DSH adapters, and any script or CLI command that builds, runs, or checks DSH.
+
+For DSH work this directory replaces `docs/design/` and `docs/plans/`. Each
+spec holds the behavior, boundaries, acceptance criteria, rollout slices, and
+rationale for its feature. Non-DSH work keeps using `docs/design/` and
+`docs/plans/` unchanged; the two systems exist side by side.
+
+## Rules
+
+1. Write or update the DSH spec before the code, in the same PR or an earlier
+   one.
+2. One feature per file, named `dsh-<feature>.md`.
+3. Each spec has a status line: `Draft`, `Accepted`, `Implemented`, or
+   `Superseded by <link>`. Move to `Implemented` only in the PR that makes its
+   acceptance criteria pass.
+4. Acceptance criteria use spec-local IDs (`AC-1`, `AC-2`, …). Plan-wide
+   `L`/`V` IDs belong to `docs/plans/` and are not defined here.
+5. Add every spec to the index below in the same PR.
+6. No secrets, real credentials, or real personal data.
+
+The existing [DSH submodule design](../design/dsh-submodule.zh-CN.md) predates
+this directory and stays where it is. Later changes to the submodule or lock
+are specified here and link to it.
+
+## Spec template
+
+```markdown
+# <Feature name>
+
+Status: Draft · Owner: <agent or person> · Related: <links>
+
+## Purpose
+## Scope and non-goals
+## User flow
+## Interfaces (commands, APIs, files, events)
+## Boundaries: security, privacy, data
+## Failure modes
+## Acceptance criteria (AC-1 …)
+## Verification (exact commands)
+## Rollout and rollback
+## Open questions
+```
+
+## Index
+
+| Spec | Status |
+|---|---|
+| [DSH local end-to-end test environment](dsh-local-e2e.md) | Draft |
