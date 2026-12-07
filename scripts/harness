@@ -7,6 +7,7 @@ if [ ! -x "$check_python" ]; then
     case "$1" in
         install) command=install; scope=offline-install ;;
         startup-check) command=startup-check; scope=synthetic-startup-check ;;
+        up|status|down) command=$1; scope=synthetic-lifecycle ;;
         *) command=doctor; scope=offline-input-audit ;;
     esac
     printf '{"schema_version":1,"command":"%s","status":"fail","scope":"%s","checks":[{"name":"bootstrap","status":"fail","code":"config_env_missing"}],"runtime_started":false,"model_calls":0}\n' "$command" "$scope"

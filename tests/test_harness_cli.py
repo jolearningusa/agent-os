@@ -110,7 +110,7 @@ class HarnessCLITests(unittest.TestCase):
 
     def test_actual_cli_rejects_unknown_command_without_echo(self):
         result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'scripts/harness_cli.py'),
-                                 'up', '--private-sentinel'], text=True, capture_output=True, timeout=10)
+                                 'unknown-command', '--private-sentinel'], text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(json.loads(result.stdout)['checks'][-1]['code'], 'invalid_arguments')
         self.assertEqual(result.stderr, '')

@@ -195,6 +195,13 @@ def build_report(results, imported, mock_result, profile_sha256, os_version):
     }
 
 
+def bind_probe_listener(server, port):
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(('127.0.0.1', port))
+    server.listen()
+    server.settimeout(0.2)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -260,7 +267,7 @@ def main(argv=None):
                     socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket(socket.AF_UNIX) as unix:
                 for server in (allowed, blocked):
                     port = config['inference']['port'] if args.mock_session and server is allowed else 0
-                    server.bind(('127.0.0.1', port)); server.listen(); server.settimeout(0.2)
+                    bind_probe_listener(server, port)
                 udp.bind(('127.0.0.1', 0)); udp.settimeout(0.2)
                 unix.bind(str(external / 'proxy.sock')); unix.listen(); unix.settimeout(0.2)
                 exe = (runtime / 'bin/python').resolve()

@@ -61,6 +61,10 @@ L1 首个 CLI 切片可检查已有本地输入（不下载、不安装、不启
 尚未启动 Agent；工具缓存缺失时不会自动下载。前提、失败清理与限制见
 [离线安装设计](docs/design/local-harness-install.zh-CN.md)。
 
+安装后，可用 `./scripts/harness up --instance lab-a` 执行合成启动验证并启动本地健康服务，
+再用同一实例 ID 执行 `status` 和 `down`。范围和回滚方式见
+[本地服务生命周期](docs/design/local-harness-lifecycle.zh-CN.md)。
+
 字段与失败行为见 [本地配置契约](docs/design/local-harness-config.zh-CN.md)。
 事件结构与离线校验见 [上下文事件契约](docs/design/local-harness-events.zh-CN.md)。
 
