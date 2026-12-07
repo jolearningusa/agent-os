@@ -60,23 +60,31 @@ rewrite shared history.
 
 ## One task, one PR
 
-Each PR should express one cohesive product or engineering intent. Avoid
-combining unrelated fixes, cleanup, dependency updates, and feature work.
+Each PR delivers one verifiable outcome. Keep design, implementation, tests,
+and related fixes together. Use small commits so reviewers can follow each
+step. Resolve routine findings in the original PR. Record an owner and target
+slice when deferring a nonblocking finding. Changes involving execution,
+authorization, privacy, persistent data, or high-severity findings still
+require a formal review report.
 
-When a request contains multiple dependent tasks:
+Separate dependent outcomes into successive PRs from updated main. Independent
+tasks may proceed in parallel from verified main when their files, contracts,
+and migration order are disjoint. Check open PRs for ownership or dependencies
+before branching. This scheduling rule takes precedence over older serial
+instructions in the collaboration guide.
 
-1. implement the first task;
-2. open its Draft PR and make CI green;
-3. merge it;
-4. update local `main`;
-5. create the next branch from the new `main`.
+Run targeted checks during development and the full local gate before pushing.
+Once CI passes and the existing ready conditions are met, publish the handoff
+with the checked-in helper. Supply the reviewed head SHA and a file with the
+validation results and review scope.
 
-Independent work may proceed in parallel only when explicitly requested and
-when the branches do not share an unstable contract or migration sequence.
+```sh
+./scripts/handoff-pr 123 <head-sha> agent_2 /path/to/handoff.md
+```
 
-Each concurrent session owns its files. Do not edit files owned by another
-open PR. If overlap cannot be avoided, wait for that PR to merge and rebase.
-Never stack dependent PRs on unmerged branches.
+The helper checks the PR head and CI, marks ready, and publishes the existing
+review label and handoff comment. The other agent still reviews and merges
+under the existing authorization.
 
 ## Design before implementation
 

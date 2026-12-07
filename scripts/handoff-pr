@@ -1,0 +1,30 @@
+#!/bin/sh
+# Publish an existing cross-agent review handoff after checks pass.
+set -eu
+[ "$#" -eq 4 ] || { echo "usage: handoff-pr PR HEAD agent_1|agent_2 BODY_FILE" >&2; exit 2; }
+pr=$1
+head=$2
+reviewer=$3
+body=$4
+case "$pr" in ''|*[!0-9]*) exit 2 ;; esac
+case "$reviewer" in agent_1) author=agent_2 ;; agent_2) author=agent_1 ;; *) exit 2 ;; esac
+[ -s "$body" ] || exit 2
+
+verify_head() {
+    actual=$(gh pr view "$pr" --json state,headRefOid --jq '.state + " " + .headRefOid')
+    [ "$actual" = "OPEN $head" ] || { echo "PR is closed or head changed" >&2; exit 1; }
+}
+
+verify_head
+gh pr checks "$pr"
+verify_head
+if [ "$(gh pr view "$pr" --json isDraft --jq .isDraft)" = true ]; then
+    gh pr ready "$pr"
+fi
+verify_head
+gh pr edit "$pr" --add-label "needs-review:$reviewer" --remove-label "needs-review:$author"
+verify_head
+{
+    printf 'Agent: %s\nHandoff → %s\n\nHead: %s\n\n' "$author" "$reviewer" "$head"
+    cat "$body"
+} | gh pr comment "$pr" --body-file -
