@@ -1,4 +1,4 @@
-"""Project CLI: read-only input audit or offline environment installation; no Agent startup."""
+"""Manage synthetic local harness instances and check Ollama model readiness."""
 
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 
 COMMAND_SCOPES = {'install': 'offline-install', 'startup-check': 'synthetic-startup-check',
-                  'doctor': 'offline-input-audit',
+                  'doctor': 'offline-input-audit', 'model-check': 'ollama-model-inventory',
                   **dict.fromkeys(('up', 'status', 'down'), 'synthetic-lifecycle')}
 
 
@@ -89,7 +89,9 @@ def main(argv=None):
         command = commands.add_parser(name)
         if name in ('doctor', 'install'):
             command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
-        if name != 'doctor':
+        if name == 'model-check':
+            command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes-ollama.json')
+        if name not in ('doctor', 'model-check'):
             command.add_argument('--instance', required=True)
         if name == 'up':
             command.add_argument('--port', type=int, choices=range(65536), metavar='0-65535', default=0)
@@ -102,6 +104,9 @@ def main(argv=None):
         try:
             if args.command == 'doctor':
                 result = doctor(args.config)
+            elif args.command == 'model-check':
+                from harness_model_check import model_check
+                result = model_check(args.config, ROOT / 'harness.lock.json', report(args.command))
             elif args.command == 'install':
                 from harness_install import install
                 result = install(args.config, args.instance, doctor)
