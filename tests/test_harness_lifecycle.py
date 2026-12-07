@@ -1,0 +1,84 @@
+"""Exercise real local listener and control sockets without Hermes dependencies."""
+
+import json
+import socket
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import harness_lifecycle as service
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.instance = Path(folder.name)
+        (self.instance / 'install-receipt.json').write_text(
+            json.dumps({'source_commit': 'synthetic', 'config_sha256': 'synthetic'})
+        )
+        self.preflight = Mock(return_value={'status': 'pass'})
+        self.addCleanup(self.call, 'down')
+
+    def call(self, command, port=0):
+        return service.lifecycle(self.instance, command, self.preflight,
+                                 {'status': 'fail', 'checks': []}, port)
+
+    def test_start_query_stop_and_repeat(self):
+        started = self.call('up')
+        self.assertEqual(started['status'], 'pass')
+        self.assertEqual(self.call('status')['address'], started['address'])
+        self.assertEqual(self.call('up')['pid'], started['pid'])
+        self.preflight.assert_called_once()
+        state = service.read_state(self.instance)
+        self.assertEqual(self.call('down')['state'], 'stopped')
+        self.assertFalse(service.healthy(state))
+        self.assertEqual(self.call('down')['state'], 'stopped')
+        self.assertEqual(self.call('status')['state'], 'stopped')
+        self.assertTrue((self.instance / 'install-receipt.json').exists())
+
+    def test_occupied_port_preserves_listener_and_allows_retry(self):
+        with socket.socket() as occupied:
+            occupied.bind(('127.0.0.1', 0))
+            occupied.listen()
+            port = occupied.getsockname()[1]
+            self.assertEqual(self.call('up', port)['status'], 'fail')
+            self.assertFalse((self.instance / service.STATE).exists())
+            with socket.create_connection(('127.0.0.1', port), timeout=1):
+                occupied.accept()[0].close()
+        self.assertEqual(self.call('up')['status'], 'pass')
+
+    def test_failed_preflight_publishes_no_service(self):
+        self.preflight.return_value = {'status': 'fail', 'checks': [{'name': 'install_integrity'}]}
+        failed = self.call('up')
+        self.assertEqual(failed['checks'][0]['name'], 'install_integrity')
+        self.assertEqual(self.call('status')['state'], 'stopped')
+
+    def test_in_progress_start_cannot_be_overtaken(self):
+        with (self.instance / service.LOCK).open('wb') as owner:
+            self.assertTrue(service.acquire(owner.fileno()))
+            self.assertEqual(self.call('up')['status'], 'fail')
+            self.preflight.assert_not_called()
+        self.assertEqual(self.call('up')['status'], 'pass')
+
+    def test_stale_state_does_not_control_other_instance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            other = Path(directory)
+            (other / 'install-receipt.json').write_bytes(
+                (self.instance / 'install-receipt.json').read_bytes()
+            )
+
+            def invoke(command):
+                return service.lifecycle(other, command, self.preflight, {'status': 'fail', 'checks': []})
+
+            try:
+                self.assertEqual(invoke('up')['status'], 'pass')
+                (self.instance / service.STATE).write_bytes((other / service.STATE).read_bytes())
+                self.assertEqual(self.call('status')['state'], 'stopped')
+                self.assertEqual(self.call('down')['state'], 'stopped')
+                self.assertEqual(invoke('status')['state'], 'healthy')
+            finally:
+                invoke('down')
