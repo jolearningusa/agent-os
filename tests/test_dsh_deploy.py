@@ -121,7 +121,10 @@ class LockContractTests(unittest.TestCase):
 
     def test_every_hashed_source_file_exists_in_the_submodule(self):
         submodule = ROOT / self.lock['submodule_path']
-        if not submodule.exists():
+        # The checkout may omit submodules (CI does not initialize them). An
+        # empty vendor directory is indistinguishable from a missing one here,
+        # so probe for a marker file instead of the directory itself.
+        if not (submodule / 'package.json').is_file():
             self.skipTest('DSH submodule not initialized in this checkout')
         for name in self.lock['source_files_sha256']:
             self.assertTrue((submodule / name).is_file(), name)
