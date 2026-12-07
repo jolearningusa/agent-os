@@ -35,10 +35,10 @@ description: 自动评审本仓库 PR 的 diff：首次全量评审、后续只�
 2. 生成评审计划（只读）：
 
    ```bash
-   python3 scripts/diff_review_state.py plan --repo jolearningusa/agent-os --merged-hours 72 </dev/null
+   python3 scripts/diff_review_state.py plan --repo jolearningusa/agent-os </dev/null
    ```
 
-   输出每个候选 PR（开放 PR + 72 小时内合并的 PR）的 `mode`：
+   输出每个开放 PR（含 Draft）的 `mode`。**已合并或已关闭的 PR 不评审**：
 
    | mode | 含义 | 评审范围 |
    | --- | --- | --- |
@@ -50,17 +50,15 @@ description: 自动评审本仓库 PR 的 diff：首次全量评审、后续只�
    状态记录在已发表评论中的隐藏标记里（只认当前 `gh api user` 账号写的标记），
    不需要额外的状态文件。
 3. 全部为 `skip` 时，回复一行“没有需要评审的新变更”，结束（仍可执行第 6 步的定期复盘）。
-4. 每次最多评审 8 个 PR：开放 PR 优先，其次按合并时间由新到旧；其余留给下次运行，
-   并在最终回复中列出。
+4. 每次最多评审 8 个 PR，按编号由新到旧；其余留给下次运行，并在最终回复中列出。
 
 ### 2. 收集上下文（每个 PR）
 
 1. `gh api repos/{repo}/pulls/{n}` 取描述；`gh api repos/{repo}/pulls/{n}/files --paginate`
    取文件列表。
-2. 取 diff：`git fetch origin pull/{n}/head:review/pr-{n}`（已合并的 PR 同样可取），
+2. 取 diff：`git fetch origin pull/{n}/head:review/pr-{n}`，
    然后按 mode 生成：
    - `full` / `rereview`：`git diff $(git merge-base origin/main review/pr-{n})...review/pr-{n}`；
-     对已合并 PR 用 `{base}...{head}`（计划里的 `base`、`head` 字段）。
    - `delta`：`git diff {since}..{head}`，另附 `git log --oneline {since}..{head}`。
    浅克隆缺历史时用 `git fetch --depth=200 origin <sha>` 补齐。
 3. 读 PR 关联的设计文档、计划、验收 ID 和被修改文件的周边代码。
@@ -102,10 +100,10 @@ gh api repos/{repo}/pulls/{n}/reviews --method POST --input review.json </dev/nu
 
 `review.json` 写在会话临时目录（不在仓库内），字段：`commit_id`（= head）、
 `event: "COMMENT"`、`body`、`comments: [{path, line, side: "RIGHT", body}]`。
-若返回 422（行不在 diff 中、PR 已关闭等），去掉 `comments` 重试一次；仍失败则改用
+若返回 422（行不在 diff 中等），去掉 `comments` 重试一次；仍失败则改用
 `gh api repos/{repo}/issues/{n}/comments -f body=@...` 发普通评论。发表前单独确认
-head 未变（`gh api repos/{repo}/pulls/{n} --jq .head.sha`），变了就放弃本次结果，
-留给下次运行。
+PR 仍为开放且 head 未变（`gh api repos/{repo}/pulls/{n} --jq '[.state,.head.sha]'`），
+已合并、已关闭或 head 变了就放弃本次结果（head 变了留给下次运行）。
 
 正文模板（中文，具体、可核实）：
 
