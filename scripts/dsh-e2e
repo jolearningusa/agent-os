@@ -1,0 +1,5 @@
+#!/bin/sh
+# Local DSH end-to-end environment. Spec: docs/dsh_specs/dsh-local-e2e.md
+# Keeps the caller's PATH so the Node.js and pnpm toolchain can be found.
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 1
+exec python3 -B "$repo_root/scripts/dsh_e2e.py" "$@"
