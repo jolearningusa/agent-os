@@ -5,20 +5,31 @@ spec states what a feature does, its interfaces and boundaries, and how anyone
 can verify it. Read the spec before changing a feature; update it in the same
 PR when behavior changes.
 
-## How specs relate to other documents
+## One owner per fact
 
-| Directory | Purpose |
-|---|---|
-| `docs/specs/` | Behavior contract for one feature: scope, interfaces, acceptance criteria, verification commands, status. |
-| `docs/design/` | Rationale and engineering detail behind a decision. A spec may link one. |
-| `docs/plans/` | Milestones, slicing, and acceptance IDs across features. |
-| `docs/reviews/` | Review reports and responses for specific PRs. |
-| `docs/evidence/` | Machine-readable verification results. |
+Specs, designs, and plans must not restate each other. Each kind of fact has
+exactly one home; the other documents link to it.
+
+| Fact | Owner | Others |
+|---|---|---|
+| What the feature does: scope, interfaces, boundaries, failure behavior, acceptance criteria, verification commands | Spec (`docs/specs/`) | Link the spec |
+| Why: alternatives, trade-offs, threat analysis, engineering internals | Design (`docs/design/`), only when the spec's short rationale is not enough | Link the design |
+| When and in what order: milestones, PR slicing, dependencies across features | Plan (`docs/plans/`) | Link the plan |
+| Review findings and verification results | `docs/reviews/`, `docs/evidence/` | Link them |
+
+Order of work for a new feature: spec, then a design document if needed, then
+code. A plan milestone that covers the feature lists the spec's criteria by
+reference (`dsh-local-e2e.md` AC-2) instead of copying them.
+
+Acceptance IDs: plan-wide `L`/`V` IDs stay defined only in `docs/plans/`, as
+`scripts/check_docs.py` enforces. Spec criteria use spec-local `AC-n` IDs. If
+a plan ID and a spec criterion describe the same check, the spec says which
+plan ID it satisfies; the check is not written twice.
 
 Features delivered before this directory existed are specified by their design
 documents, listed below. They stay where they are so existing links keep
-working. When one of those features changes materially, add a spec here and
-link the design document from it.
+working. When one of those features changes materially, move its behavior
+contract into a spec and trim the design document to rationale.
 
 ## Rules
 
@@ -62,17 +73,20 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 
 ### Features specified by design documents
 
-| Feature | Design document | Status |
+Review status (draft, accepted) is whatever each design document states; this
+index only records whether code for the feature is on `main`.
+
+| Feature | Design document | Code on `main` |
 |---|---|---|
-| Local harness configuration contract | [local-harness-config](../design/local-harness-config.zh-CN.md) | Implemented |
-| Context event contract | [local-harness-events](../design/local-harness-events.zh-CN.md) | Implemented |
-| Repository document checks | [document-checks](../design/document-checks.zh-CN.md) | Implemented |
-| Hermes probe preflight | [hermes-probe-preflight](../design/hermes-probe-preflight.zh-CN.md) | Implemented |
-| Hermes probe runtime | [hermes-probe-runtime](../design/hermes-probe-runtime.zh-CN.md) | Implemented |
-| Hermes sandbox probe | [hermes-sandbox-probe](../design/hermes-sandbox-probe.zh-CN.md) | Implemented |
-| Hermes mock session | [hermes-mock-session](../design/hermes-mock-session.zh-CN.md) | Implemented |
-| `harness doctor` | [local-harness-doctor](../design/local-harness-doctor.zh-CN.md) | Implemented |
-| `harness install` | [local-harness-install](../design/local-harness-install.zh-CN.md) | Implemented |
-| Startup check | [local-harness-startup-check](../design/local-harness-startup-check.zh-CN.md) | Implemented |
-| DSH submodule and lock | [dsh-submodule](../design/dsh-submodule.zh-CN.md) | Implemented (source reference only) |
-| Medical agent | [medical-agent](../design/medical-agent.zh-CN.md) | Design under review |
+| Local harness configuration contract | [local-harness-config](../design/local-harness-config.zh-CN.md) | Yes |
+| Context event contract | [local-harness-events](../design/local-harness-events.zh-CN.md) | Yes |
+| Repository document checks | [document-checks](../design/document-checks.zh-CN.md) | Yes |
+| Hermes probe preflight | [hermes-probe-preflight](../design/hermes-probe-preflight.zh-CN.md) | Yes |
+| Hermes probe runtime | [hermes-probe-runtime](../design/hermes-probe-runtime.zh-CN.md) | Yes |
+| Hermes sandbox probe | [hermes-sandbox-probe](../design/hermes-sandbox-probe.zh-CN.md) | Yes |
+| Hermes mock session | [hermes-mock-session](../design/hermes-mock-session.zh-CN.md) | Yes |
+| `harness doctor` | [local-harness-doctor](../design/local-harness-doctor.zh-CN.md) | Yes |
+| `harness install` | [local-harness-install](../design/local-harness-install.zh-CN.md) | Yes |
+| Startup check | [local-harness-startup-check](../design/local-harness-startup-check.zh-CN.md) | Yes |
+| DSH submodule and lock | [dsh-submodule](../design/dsh-submodule.zh-CN.md) | Source reference only |
+| Medical agent | [medical-agent](../design/medical-agent.zh-CN.md) | No (design only) |

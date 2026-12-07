@@ -52,8 +52,10 @@ remain releasable.
 4. For behavior, contract, architecture, privacy, or persistent-data changes,
    update the relevant design and engineering documentation before code.
    A new feature, command, test environment, or contract starts with a spec
-   in `docs/specs/` and an index entry; keep the spec's status and acceptance
-   criteria current in the PR that changes the feature.
+   in `docs/specs/` and an index entry, then a design document only if the
+   rationale needs one. Specs own behavior and acceptance, designs own
+   rationale, plans own order; link rather than restate (see
+   `docs/specs/README.md`).
 5. Add tests at the lowest useful layer, including failure, authorization,
    privacy, retry, and rollback paths relevant to the change.
 6. Use targeted checks during development. Run all repository checks locally before pushing. Do not skip, mute, or

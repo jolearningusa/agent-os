@@ -196,6 +196,24 @@ otherwise.
 Rollback: `down --purge`, then revert the PR. No persistent Agent OS data is
 created outside `.local/`.
 
+## Relation to existing plans and designs
+
+- **Plan.** The Hermes plan
+  ([local-harness-deliveries](../plans/local-harness-deliveries.zh-CN.md))
+  orders the Hermes track L0a → L5 and does not cover DSH. This environment
+  is a separate DSH track with its own slices (see "Rollout"). It shares
+  `scripts/harness_cli.py` with that plan's L1 work, so it is scheduled after
+  the open lifecycle PR, never in parallel with it.
+- **Plan criteria not claimed here.** L10–L14 are Hermes instance criteria and
+  L43 is the security bar for the Agent OS Context Inspector page. The DSH Web
+  UI is a vendor page, not that viewer, so this spec does not claim L43; it
+  only checks loopback binding and the `/api` Host fence (AC-1, AC-6). Any
+  Agent OS page that later embeds or proxies DSH must meet L43.
+- **Design.** This spec supersedes the one-line L-dsh-3 follow-up in the
+  [DSH submodule design](../design/dsh-submodule.zh-CN.md); that document keeps
+  the submodule rationale. No separate design document is planned unless
+  review asks for one.
+
 ## Open questions
 
 1. **Chat-activated environments.** Should a later slice let a user start or
