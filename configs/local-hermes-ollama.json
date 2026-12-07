@@ -7,7 +7,7 @@
     "host": "127.0.0.1",
     "port": 11434,
     "api_path": "/v1",
-    "model": "qwen3.5:0.8b",
+    "model": "qwen3.5:0.8b-mtp-q8_0",
     "context_length_tokens": 64000,
     "max_output_tokens": 512
   },

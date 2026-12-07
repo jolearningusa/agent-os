@@ -53,11 +53,13 @@ sdist/wheel 记录，所列 artifact 均带 SHA-256。完整 Node Inspector UI �
 20.13.1 已存在，但低于所选上游运行时要求，L0b 在独立环境安装 Python 3.14；
 系统解释器保持现状。uv 与 Ollama 当前缺失。
 
-真实模型 smoke preset 选择 `qwen3.5:0.8b`，manifest SHA-256 为
+真实模型 smoke preset 选择显式 GGUF 标签 `qwen3.5:0.8b-mtp-q8_0`，manifest SHA-256 为
 `de63045f29755d4721c09d54c9b45c2dadb644f4fd7d604d4cac90d96049971c`。
 注册表清单列出的 config/layer 合计 1,322,069,277 字节，尚未下载权重。模型来源页
 提供 Apache 2.0 许可入口，L2 下载后核对本地 manifest、blob digest 和许可。
-标签发生变动时拒绝静默替换，改用新的显式版本决策。[模型来源](https://ollama.com/library/qwen3.5:0.8b)
+最初使用通用标签 `qwen3.5:0.8b`。Ollama 在 macOS arm64 上会为该标签选择 MLX
+变体，其运行时 digest 与原清单不符。显式标签保留原 SHA-256；就绪检查仍要求
+服务返回的名称和完整 digest 均匹配。[模型来源](https://ollama.com/library/qwen3.5:0.8b-mtp-q8_0)
 
 模型选择依据为当前 8 GiB 机器的低权重体积。配置真实上下文 64,000、输出最多 512，
 单并发、最多 4 次调用、每次超时 120 秒。固定 Hermes 源码的

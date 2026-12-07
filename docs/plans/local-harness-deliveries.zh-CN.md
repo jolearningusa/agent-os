@@ -176,8 +176,15 @@ digest 不匹配均失败。连接和读操作有固定超时，响应正文上�
 
 本地验收依据退出码和 JSON 检查结果。测试使用模拟响应覆盖匹配、缺失、版本不符、
 连接失败与异常响应。真实验收需要运行本地 Ollama 并预先提供与锁一致的模型；
-通过时 `runtime_started=false`、`model_calls=0`。服务清单只提供服务自身声明的
+使用 `ollama pull qwen3.5:0.8b-mtp-q8_0` 显式准备锁定变体。通过时
+`runtime_started=false`、`model_calls=0`。服务清单只提供服务自身声明的
 模型身份，上下文容量、推理和 L23 隔离仍需单独验收。
+
+2026-12-07 在 macOS arm64、Ollama 0.40.21 验证：显式标签的 registry manifest
+SHA-256 与锁一致，真实 `model-check` 通过。随后直接调用 Ollama `/api/chat`，
+使用合成算术问题、2,048 上下文和 32 输出上限，得到预期答案；
+`done_reason=stop`，输入 26 token、输出 2 token。此结果仅确认 Ollama 基线，
+Hermes 单轮转发、64,000 上下文及 L23 隔离均待验收。
 
 验收 L20–L25：
 
