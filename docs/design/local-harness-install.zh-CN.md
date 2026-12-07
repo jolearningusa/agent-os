@@ -32,7 +32,11 @@ extras、依赖解析和 Python 下载。源码继续引用固定 probe/source �
 创建中写 installing receipt，依次创建新 venv、离线按精确哈希安装、执行已有
 installed-runtime 审核；全部通过才原子替换为 installed receipt。
 installed 仅表示依赖环境安装完成；runtime_started=false、model_calls=0。
-receipt 保存固定 commit、规范化配置 hash、配置文件 hash、包数和工具版本，不记录正文。
+receipt 保存固定 commit、规范化配置与文件 hash、requirements 文件 hash、
+共享 Python 可执行文件 SHA-256、包数和工具版本。安装结束前复核这些文件及 venv
+解释器指向。未来启动入口复用同一校验函数，并从受信工具链配置确定预期解释器路径。
+旧 receipt 缺少新字段时校验失败。可用新实例 ID 重新安装，旧实例保留。
+可执行文件哈希用于发现本地漂移，覆盖范围为文件本身。
 
 现有实例一律拒绝，不覆盖、不自动重装或删除；两次并发争用同 id，只有 mkdir 成功者
 拥有清理权。普通失败、超时、Ctrl-C/SIGTERM 清理本次创建的目录；子命令只终止自身

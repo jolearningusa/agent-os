@@ -58,7 +58,9 @@ class InstallTests(unittest.TestCase):
                 if '-c' in command:
                     return json.dumps({'version': '3.14.10', 'system': 'Darwin', 'machine': 'arm64'})
                 if 'venv' in command:
-                    Path(command[-1]).mkdir()
+                    bin_dir = Path(command[-1]) / 'bin'
+                    bin_dir.mkdir(parents=True)
+                    (bin_dir / 'python').symlink_to(command[command.index('--python') + 1])
                     return ''
                 if 'install' in command:
                     if fail == 'interrupt':
@@ -83,6 +85,13 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(receipt['state'], 'installed')
             self.assertEqual(receipt['packages'], 1)
+            python = (instance / 'venv/bin/python').resolve(strict=True)
+            installer.verify_install_files(instance, python, receipt)
+            for field in ['python_executable_sha256', 'requirements_file_sha256']:
+                legacy = dict(receipt)
+                del legacy[field]
+                with self.assertRaises(ValueError):
+                    installer.verify_install_files(instance, python, legacy)
             self.assertEqual(stat.S_IMODE(instance.stat().st_mode), 0o700)
             for name in ['effective-config.json', 'requirements.txt', 'install-receipt.json']:
                 self.assertEqual(stat.S_IMODE((instance / name).stat().st_mode), 0o600)
@@ -93,6 +102,9 @@ class InstallTests(unittest.TestCase):
             self.assertIn('--hash=sha256:', (instance / 'requirements.txt').read_text())
             self.assertTrue(all('OPENAI_API_KEY' not in env and 'HTTP_PROXY' not in env for _, env in calls))
             self.assertIs(json.loads(output.getvalue())['runtime_started'], False)
+            (instance / 'requirements.txt').write_text('synthetic drift')
+            with self.assertRaises(ValueError):
+                installer.verify_install_files(instance, python, receipt)
             preflight.assert_called_once()
 
     def test_duplicate_instance_is_not_overwritten_or_deleted(self):
