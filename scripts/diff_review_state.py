@@ -10,7 +10,6 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
 
 MARKER = re.compile(
     r'<!-- diff-review:v1 head=(?P<head>[0-9a-f]{40}) mode=(?P<mode>full|delta|rereview)'
@@ -71,33 +70,25 @@ def decide(head, priors, compare_status):
     return {'mode': mode, 'since': latest['head'], 'next_finding': last + 1}
 
 
-def candidates(pulls, now, merged_hours):
-    """Open PRs plus PRs merged within the window, newest first."""
-    window = now - timedelta(hours=merged_hours)
-    chosen = []
-    for pull in pulls:
-        merged = pull.get('merged_at')
-        if pull['state'] == 'open':
-            chosen.append(pull)
-        elif merged and datetime.fromisoformat(merged.replace('Z', '+00:00')) >= window:
-            chosen.append(pull)
-    return sorted(chosen, key=lambda pull: pull['number'], reverse=True)
+def candidates(pulls):
+    """Open PRs only, newest first. Merged or closed PRs are never reviewed."""
+    return sorted((pull for pull in pulls if pull['state'] == 'open'),
+                  key=lambda pull: pull['number'], reverse=True)
 
 
-def plan(repo, trusted, now, merged_hours):
-    pulls = gh(f'repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=50')
+def plan(repo, trusted):
+    pulls = gh(f'repos/{repo}/pulls?state=open&per_page=100', True)
 
     def compare_status(old, new):
         return gh(f'repos/{repo}/compare/{old}...{new}')['status']
 
     result = []
-    for pull in candidates(pulls, now, merged_hours):
+    for pull in candidates(pulls):
         number = pull['number']
         items = gh(f'repos/{repo}/pulls/{number}/reviews?per_page=100', True)
         items += gh(f'repos/{repo}/issues/{number}/comments?per_page=100', True)
         priors = prior_reviews(items, trusted)
         entry = {'number': number, 'title': pull['title'], 'url': pull['html_url'],
-                 'state': 'merged' if pull.get('merged_at') else pull['state'],
                  'draft': pull.get('draft', False), 'head': pull['head']['sha'],
                  'base': pull['base']['sha'], 'base_ref': pull['base']['ref'],
                  'prior_reviews': priors}
@@ -111,7 +102,6 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     p_plan = sub.add_parser('plan', help='print the review plan as JSON')
     p_plan.add_argument('--repo', required=True, help='owner/name')
-    p_plan.add_argument('--merged-hours', type=int, default=72)
     p_plan.add_argument('--trusted', help='account whose markers count (default: gh api user)')
     p_marker = sub.add_parser('marker', help='print the hidden state marker')
     p_marker.add_argument('--head', required=True)
@@ -126,7 +116,7 @@ def main(argv=None):
             return 1
         return 0
     trusted = args.trusted or gh('user')['login']
-    print(json.dumps(plan(args.repo, trusted, datetime.now(timezone.utc), args.merged_hours),
+    print(json.dumps(plan(args.repo, trusted),
                      ensure_ascii=False, indent=2))
     return 0
 

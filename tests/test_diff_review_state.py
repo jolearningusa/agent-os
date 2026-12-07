@@ -2,7 +2,6 @@ import importlib.util
 import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
@@ -10,7 +9,6 @@ spec = importlib.util.spec_from_file_location(
 state = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state)
 A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
-NOW = datetime(2026, 12, 6, 12, tzinfo=timezone.utc)
 
 
 def review(head, mode='full', last=2, login='owner', at='2026-12-01T00:00:00Z', ident=1):
@@ -84,13 +82,12 @@ class DecideTests(unittest.TestCase):
 
 
 class CandidateTests(unittest.TestCase):
-    def test_open_and_recent_merged_only(self):
+    def test_open_only_merged_and_closed_excluded(self):
         pulls = [{'number': 1, 'state': 'open', 'merged_at': None},
-                 {'number': 2, 'state': 'closed', 'merged_at': '2026-12-05T00:00:00Z'},
-                 {'number': 3, 'state': 'closed', 'merged_at': '2026-11-01T00:00:00Z'},
-                 {'number': 4, 'state': 'closed', 'merged_at': None}]
-        self.assertEqual([p['number'] for p in state.candidates(pulls, NOW, 72)], [2, 1])
-        self.assertEqual([p['number'] for p in state.candidates(pulls, NOW, 1)], [1])
+                 {'number': 2, 'state': 'closed', 'merged_at': '2026-12-06T11:00:00Z'},
+                 {'number': 3, 'state': 'closed', 'merged_at': None},
+                 {'number': 5, 'state': 'open', 'merged_at': None, 'draft': True}]
+        self.assertEqual([p['number'] for p in state.candidates(pulls)], [5, 1])
 
 
 if __name__ == '__main__':
