@@ -269,6 +269,24 @@ PR 开始都是 Draft。标记 ready 表示“内容已完成、可以合并评�
 8. **记录 PR 走正常流程。** 小的纯记录 PR 与其他 PR 一样需要 Draft、标签和另一个
    agent 的评审与合并。
 
+## 自动 diff-review
+
+用户于 2026-12-06 要求增加一个定时运行的自动评审方，按
+[diff-review skill](../.claude/skills/diff-review/SKILL.md) 执行，评论首行为
+`Agent: diff-review`。它与 agent_1、agent_2 的关系如下：
+
+- **只评论，不参与交接。** 只发表 COMMENT 类型的评审；不 approve、不合并、不改标签或
+  PR 描述，不写 `Handoff →` 行。它的评论不改变 `needs-review:*` 标签的指向。
+- **发现编号用 DR#。** 与 agent_2 的 F# 区分；同一 PR 内编号跨多次评审顺延。
+- **增量评审。** 首次评审全量 diff；之后只评审新增提交，head 未变不再评审。状态记在
+  评论末尾的隐藏标记中，由 `scripts/diff_review_state.py` 读取，只认当前账号写的标记。
+- **作者如何回应。** DR# 是建议，不是合并门禁。作者在 PR 评论中逐条写明采纳、部分采纳
+  或跳过及理由即可，不要求单独的 response 文件。PR 已合并时仍未处理的“高”严重度
+  DR#，按普通流程另开修复 PR。
+- **经验更新。** diff-review 每周复盘作者回应、漏报和本文的 E# 记录，更新
+  skill 目录下的 `learnings.md`，通过 Draft PR 提交。该 PR 不属于 agent_1 与 agent_2
+  之间的交叉合并授权，需用户授权合并。
+
 ## 硬性禁止
 
 - 不得跳过、静音或削弱检查来让变更通过。
