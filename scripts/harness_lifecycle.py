@@ -4,6 +4,7 @@ import fcntl
 import http.client
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -48,8 +49,9 @@ def serve(instance, launch_id, port, lock_fd):
         control.bind(CONTROL)
         try:
             control.listen(2)
+            stop_token = secrets.token_hex(16)
             receipt = json.loads((instance / 'install-receipt.json').read_text())
-            state = {'launch_id': launch_id, 'port': server.server_port, 'pid': os.getpid(),
+            state = {'launch_id': launch_id, 'stop_token': stop_token, 'port': server.server_port, 'pid': os.getpid(),
                      'source_commit': receipt['source_commit'], 'config_sha256': receipt['config_sha256']}
             next_state = instance / 'lifecycle.next.json'
             next_state.write_text(json.dumps(state))
@@ -61,7 +63,7 @@ def serve(instance, launch_id, port, lock_fd):
                     client.settimeout(1)
                     try:
                         with client.makefile('rb') as stream:
-                            if stream.read(32) == launch_id.encode():
+                            if secrets.compare_digest(stream.read(32), stop_token.encode()):
                                 return
                     except OSError:
                         pass
@@ -157,7 +159,7 @@ def stop(instance, fd, result):
             with socket.socket(socket.AF_UNIX) as client:
                 client.settimeout(1)
                 client.connect(CONTROL)
-                client.sendall(state['launch_id'].encode())
+                client.sendall(uuid.UUID(hex=state['stop_token']).hex.encode())
         finally:
             os.chdir(previous)
         deadline = time.monotonic() + 5

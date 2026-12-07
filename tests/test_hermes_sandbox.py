@@ -7,6 +7,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,21 @@ spec.loader.exec_module(probe)
 
 
 class SandboxTests(unittest.TestCase):
+    def test_probe_can_rebind_after_active_close_without_sharing_listener(self):
+        with socket.socket() as server:
+            probe.bind_probe_listener(server, 0)
+            port = server.getsockname()[1]
+            with socket.socket() as competing:
+                with self.assertRaises(OSError) as occupied:
+                    probe.bind_probe_listener(competing, port)
+                self.assertEqual(occupied.exception.errno, errno.EADDRINUSE)
+            with socket.create_connection(('127.0.0.1', port), timeout=1) as client:
+                connection, _ = server.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b'')
+        with socket.socket() as restarted:
+            probe.bind_probe_listener(restarted, port)
+
     def test_json_report_matches_accepted_native_v3_contract(self):
         evidence = json.loads((ROOT / 'docs/evidence/l02b-mock-session.json').read_text())
         expected = evidence['result']

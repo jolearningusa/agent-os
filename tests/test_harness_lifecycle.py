@@ -1,6 +1,7 @@
 """Exercise real local listener and control sockets without Hermes dependencies."""
 
 import json
+import http.client
 import socket
 import sys
 import tempfile
@@ -62,6 +63,24 @@ class LifecycleTests(unittest.TestCase):
             finally:
                 stop.set()
                 thread.join()
+
+    def test_health_identity_cannot_authorize_stop(self):
+        self.assertEqual(self.call('up')['status'], 'pass')
+        state = service.read_state(self.instance)
+        client = http.client.HTTPConnection('127.0.0.1', state['port'], timeout=1)
+        self.addCleanup(client.close)
+        client.request('GET', '/health')
+        health = json.loads(client.getresponse().read())
+        self.assertNotIn('stop_token', health)
+        self.assertNotEqual(health['launch_id'], state['stop_token'])
+        self.assertEqual((self.instance / service.STATE).stat().st_mode & 0o777, 0o600)
+        with socket.socket(socket.AF_UNIX) as control:
+            control.settimeout(1)
+            control.connect(str((self.instance / service.CONTROL).resolve()))
+            control.sendall(health['launch_id'].encode())
+            self.assertEqual(control.recv(1), b'')
+        self.assertEqual(self.call('status')['state'], 'healthy')
+        self.assertEqual(self.call('down')['state'], 'stopped')
 
     def test_occupied_port_preserves_listener_and_allows_retry(self):
         with socket.socket() as occupied:
