@@ -457,6 +457,23 @@
 - 纠正：用 SO_REUSEADDR 支持重新绑定，保留活跃监听冲突拒绝，并测试主动关闭后的立即重绑。
 - 预防规则：固定端口服务至少验证连续启停与活跃监听冲突。
 
+### E39：评审脚本的 `cd` 失败后仍在他人 checkout 中执行
+
+日期：2026-12-06。agent_2。严重度：低。
+
+- 发生了什么：评审 #57 时我把 worktree 分支名写错，`git worktree add` 失败，随后写给后台脚本的
+  `cd <评审 worktree>` 也失败，脚本没有设置失败即退出，继续在 agent_1 的主 checkout 里执行
+  `./scripts/harness install --instance agent2-a`，在其 `.local/harness-lab/` 中新建了一个我命名的实例，
+  并启动了第二个安装。
+- 影响与纠正：发现后立即终止脚本，确认第二个安装已被回滚、无服务进程；核对 `agent2-a` 的 receipt
+  实例 ID 为我创建、无 lifecycle 状态后只删除这一个目录；作者原有的实例与 probe 未动，`git status` 无变化。
+  随后用正确分支重做评审。
+- 原因：把分支名手写进命令且未核对 worktree 创建结果；后台脚本缺少 `cd ... || exit 1`，
+  并且在依赖 worktree 路径的命令之前没有确认目录存在。
+- 预防规则：脚本首行 `cd 目标 || exit 1` 并先核对 `git rev-parse --show-toplevel` 是评审 worktree；
+  用 `gh pr view --json headRefName` 取分支名而不手写；在他人 checkout 中不运行会创建状态的命令。
+- 状态：待评审。
+
 ## 预防规则汇总
 
 1. 修改 PR、推送、rebase 前先查 PR 状态；已合并的 PR 不再改。（E1、E5、E8）
@@ -497,3 +514,4 @@
 35. 本地 Socket 验收先核对执行环境，并同步新命令影响的旧参数负例。（E36）
 36. 测试存在未完成请求时，实例的停止通道仍可工作。（E37）
 37. 固定端口应验证连续启停和活跃监听冲突。（E38）
+38. 评审脚本先 `cd 目标 || exit 1` 并核对仓库根，分支名取自 PR 元数据，不在他人 checkout 运行会创建状态的命令。（E39）
