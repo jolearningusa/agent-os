@@ -9,7 +9,7 @@ import threading
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import harness_lifecycle as service
@@ -89,7 +89,7 @@ class LifecycleTests(unittest.TestCase):
             occupied.listen()
             port = occupied.getsockname()[1]
             self.assertEqual(self.call('up', port)['status'], 'fail')
-            self.assertFalse((self.instance / service.STATE).exists())
+            self.assertEqual(service.read_state(self.instance), {'phase': 'stopped'})
             with socket.create_connection(('127.0.0.1', port), timeout=1):
                 occupied.accept()[0].close()
         self.assertEqual(self.call('up')['status'], 'pass')
@@ -159,7 +159,21 @@ class LifecycleTests(unittest.TestCase):
             self.preflight.assert_not_called()
         self.assertEqual(self.call('status')['state'], 'stopped')
         self.assertEqual(self.call('down')['status'], 'pass')
-        self.assertFalse((self.instance / service.STATE).exists())
+        self.assertEqual(service.read_state(self.instance), {'phase': 'stopped'})
+
+    def test_health_failure_rereads_concurrent_stop_state(self):
+        with (self.instance / service.LOCK).open('wb') as owner:
+            self.assertTrue(service.acquire(owner.fileno()))
+            state = {'launch_id': uuid.uuid4().hex, 'port': 1}
+            service.publish_state(self.instance, state)
+
+            def closes_during_request(_):
+                service.publish_state(self.instance, {**state, 'phase': 'stopping'})
+                return False
+
+            with patch.object(service, 'healthy', side_effect=closes_during_request):
+                observed = self.call('status')
+            self.assertEqual((observed['status'], observed['state']), ('pass', 'stopping'))
 
     def test_stale_state_does_not_control_other_instance(self):
         with tempfile.TemporaryDirectory() as directory:

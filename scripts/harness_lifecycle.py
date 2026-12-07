@@ -8,6 +8,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -42,9 +43,14 @@ class HealthServer(HTTPServer):
 
 
 def publish_state(instance, state):
-    next_state = instance / 'lifecycle.next.json'
-    next_state.write_text(json.dumps(state))
-    next_state.replace(instance / STATE)
+    with tempfile.NamedTemporaryFile(mode='w', dir=instance, prefix='.lifecycle-', delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(state, stream)
+            stream.close()
+            temporary.replace(instance / STATE)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def serve(instance, launch_id, port, lock_fd):
@@ -79,6 +85,8 @@ def serve(instance, launch_id, port, lock_fd):
 
 def read_state(instance):
     state = json.loads((instance / STATE).read_text())
+    if state in ({'phase': 'starting'}, {'phase': 'stopped'}):
+        return state
     if (type(state['port']) is not int or not 1 <= state['port'] <= 65535
             or uuid.UUID(state['launch_id']).hex != state['launch_id']):
         raise ValueError('invalid_lifecycle_state')
@@ -101,11 +109,14 @@ def healthy(state):
 
 def query(instance, result, launch_id=None, *, observe=False):
     state = read_state(instance)
-    if launch_id is not None and state['launch_id'] != launch_id:
+    if launch_id is not None and state.get('launch_id') != launch_id:
         raise ValueError('unhealthy_instance')
-    if state.get('phase') == 'stopping':
-        return transition(result, 'stopping', observe=observe)
+    if state.get('phase') in ('starting', 'stopping', 'stopped'):
+        return transition(result, state['phase'], observe=observe)
     if not healthy(state):
+        latest = read_state(instance)
+        if latest.get('phase') in ('stopping', 'stopped'):
+            return transition(result, latest['phase'], observe=observe)
         raise ValueError('unhealthy_instance')
     result.update(status='pass', service_running=True, state='healthy', pid=state['pid'],
                   source_commit=state['source_commit'], config_sha256=state['config_sha256'],
@@ -136,8 +147,9 @@ def start(instance, fd, preflight, result, port):
             return query(instance, result)
         except FileNotFoundError:
             return transition(result, 'starting')
-    for name in [STATE, CONTROL, 'lifecycle.next.json']:
+    for name in [CONTROL, 'lifecycle.next.json']:
         (instance / name).unlink(missing_ok=True)
+    publish_state(instance, {'phase': 'starting'})
     checked = preflight()
     if checked['status'] != 'pass':
         result['checks'] = checked['checks']
@@ -166,8 +178,9 @@ def start(instance, fd, preflight, result, port):
             if child.poll() is None:
                 child.kill()
             child.wait()
-            for name in [STATE, CONTROL, 'lifecycle.next.json']:
+            for name in [CONTROL, 'lifecycle.next.json']:
                 (instance / name).unlink(missing_ok=True)
+            publish_state(instance, {'phase': 'stopped'})
 
 
 def stop(instance, fd, result):
@@ -177,7 +190,9 @@ def stop(instance, fd, result):
         except FileNotFoundError:
             return transition(result, 'starting')
         # Relative socket path avoids macOS sockaddr_un length limits.
-        if state.get('phase') != 'stopping':
+        if state.get('phase') == 'starting':
+            return transition(result, 'starting')
+        if state.get('phase') not in ('stopping', 'stopped'):
             previous = Path.cwd()
             try:
                 os.chdir(instance)
@@ -192,7 +207,8 @@ def stop(instance, fd, result):
             if time.monotonic() >= deadline:
                 raise ValueError('shutdown_timeout')
             time.sleep(0.05)
-    for name in [STATE, CONTROL, 'lifecycle.next.json']:
+    publish_state(instance, {'phase': 'stopped'})
+    for name in [CONTROL, 'lifecycle.next.json']:
         (instance / name).unlink(missing_ok=True)
     result.update(status='pass', service_running=False, state='stopped')
     return result
@@ -210,6 +226,10 @@ def lifecycle(instance, command, preflight, result, port=0):
                     return query(instance, result, observe=True)
                 except FileNotFoundError:
                     return transition(result, 'starting', observe=True)
+                except ValueError:
+                    if acquire(fd):
+                        return transition(result, 'stopped', observe=True)
+                    raise
             if command == 'up':
                 return start(instance, fd, preflight, result, port)
             return stop(instance, fd, result)

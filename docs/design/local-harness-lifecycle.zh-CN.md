@@ -29,8 +29,9 @@ down 通过实例目录内的 Unix socket 向持有锁的进程发送独立的�
 
 停止请求通过校验后，服务在持锁期间原子发布 `stopping`，再关闭监听。
 `status` 返回 `pass/stopping`，`service_running=false`。并发 `up` 返回
-`instance_stopping`，并发 `down` 等待锁释放后完成清理。状态文件由取得锁的
-控制命令回收，避免服务退出过程中把状态缺失误判为 `starting`。
+`instance_stopping`，并发 `down` 等待锁释放后完成清理。取得锁的控制命令保留
+不含凭据的 `stopped` 标记并清理控制 socket。下一次 up 原子替换为 `starting`。
+健康查询失败时重新读取阶段，并复核锁，区分退出竞态与服务仍在运行但不可达。
 调用方应同时检查 `state=healthy` 和 `service_running=true` 来确认服务就绪。
 
 恢复验证使用两个已安装实例。停止并重新启动 A 时，B 的健康端点与启动身份保持
