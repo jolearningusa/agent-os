@@ -104,7 +104,7 @@ class ConfigContractTests(unittest.TestCase):
 
     def test_ollama_must_match_approved_model_and_endpoint(self):
         self.config['inference'].update(mode='ollama', port=11434, model=self.lock['model']['name'])
-        for field, value in [('model', 'different-model'), ('port', 18080), ('max_output_tokens', 128)]:
+        for field, value in [('model', 'qwen3.5:0.8b'), ('port', 18080), ('max_output_tokens', 128)]:
             config = copy.deepcopy(self.config)
             config['inference'][field] = value
             with self.subTest(field=field):

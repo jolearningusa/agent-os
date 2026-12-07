@@ -18,7 +18,7 @@
   },
   "patches": [],
   "model": {
-    "name": "qwen3.5:0.8b",
+    "name": "qwen3.5:0.8b-mtp-q8_0",
     "manifest_sha256": "de63045f29755d4721c09d54c9b45c2dadb644f4fd7d604d4cac90d96049971c",
     "context_length_tokens": 64000,
     "max_output_tokens": 512
