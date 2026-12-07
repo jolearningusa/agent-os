@@ -17,9 +17,36 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import harness_cli as cli
 import harness_install as installer
+import harness_startup as startup
 
 
 class InstallTests(unittest.TestCase):
+    def test_startup_checks_installed_files_before_running_probe(self):
+        with self.inputs() as (root, _, _, preflight):
+            config_path = root / 'config.json'
+            self.assertEqual(installer.install(config_path, 'lab-a', preflight)['status'], 'pass')
+            (root / 'configs/local-hermes.json').write_bytes(config_path.read_bytes())
+            preflight.return_value['source_commit'] = json.loads((root / 'harness.lock.json').read_text())['commit']
+
+            def probe(args):
+                self.assertEqual(args, ['--mock-session'])
+                print(json.dumps({'fixture_checks_passed': True, 'real_model_calls': 0, 'model_calls': 3}))
+                return 0
+
+            with patch.object(startup, 'ROOT', root), patch.object(cli, 'doctor', preflight), \
+                    patch.object(startup, 'probe', side_effect=probe) as run:
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main(['startup-check', '--instance', 'lab-a']), 0)
+                self.assertEqual(json.loads(output.getvalue())['mock_requests'], 3)
+                run.assert_called_once()
+                interpreter = root / '.local/harness-lab/lab-a/venv/bin/python'
+                interpreter.unlink()
+                interpreter.symlink_to(config_path)
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main(['startup-check', '--instance', 'lab-a']), 1)
+                self.assertEqual(json.loads(output.getvalue())['checks'][-1]['name'], 'install_integrity')
+                run.assert_called_once()
+
     @contextlib.contextmanager
     def inputs(self, fail=None):
         with tempfile.TemporaryDirectory(prefix='install fixture ') as folder:

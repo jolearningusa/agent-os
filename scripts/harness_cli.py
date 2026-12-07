@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 def report(command='doctor'):
     return {'schema_version': 1, 'command': command, 'status': 'fail',
-            'scope': 'offline-install' if command == 'install' else 'offline-input-audit',
+            'scope': {'install': 'offline-install', 'startup-check': 'synthetic-startup-check',
+                      'doctor': 'offline-input-audit'}[command],
             'checks': [], 'runtime_started': False, 'model_calls': 0}
 
 
@@ -26,7 +27,7 @@ try:
     from check_probe_runtime import audit_source
     from probe_dependencies import verify, wheel_index
 except (ImportError, SystemExit):
-    failure = report('install' if len(sys.argv) > 1 and sys.argv[1] == 'install' else 'doctor')
+    failure = report(sys.argv[1] if sys.argv[1:2] in (['install'], ['startup-check']) else 'doctor')
     failure['checks'].append({'name': 'bootstrap', 'status': 'fail', 'code': 'config_dependencies_missing'})
     print(json.dumps(failure, sort_keys=True))
     raise SystemExit(1)
@@ -80,23 +81,27 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = Parser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True, parser_class=Parser)
-    for name in ['doctor', 'install']:
+    for name in ['doctor', 'install', 'startup-check']:
         command = commands.add_parser(name)
-        command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
-        if name == 'install':
+        if name != 'startup-check':
+            command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
+        if name != 'doctor':
             command.add_argument('--instance', required=True)
     try:
         args = parser.parse_args(argv)
     except ValueError:
-        result = report('install' if argv[:1] == ['install'] else 'doctor')
+        result = report(argv[0] if argv[:1] in (['install'], ['startup-check']) else 'doctor')
         result['checks'].append({'name': 'arguments', 'status': 'fail', 'code': 'invalid_arguments'})
     else:
         try:
             if args.command == 'doctor':
                 result = doctor(args.config)
-            else:
+            elif args.command == 'install':
                 from harness_install import install
                 result = install(args.config, args.instance, doctor)
+            else:
+                from harness_startup import startup_check
+                result = startup_check(args.instance, doctor, report(args.command))
         except KeyboardInterrupt:
             result = report(args.command)
             result.update(code='interrupted', interrupted=True)
