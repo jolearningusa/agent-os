@@ -5,7 +5,10 @@
 
 ## 执行顺序与边界
 
-接受本 ADR 后执行 L0b 的 mock 采集探针，随后按 L1–L5 交付。
+接受本 ADR 后执行 L0b 的 mock 采集探针。2026-12-06 用户将近期目标调整为
+本地 Hermes 网页对话；后续按[交付计划](../plans/local-harness-deliveries.zh-CN.md)
+先完成 L1、聊天所需 L2 接入与安全门禁和 C1，再补齐 L2 与 L3–L5。
+C1 不提前关闭任何原验收项；L4 仍为只读上下文查看器。
 医疗 M0–M9 的临床、权限、预算与发布验收仍独立执行。Hermes 在实验中承担运行与
 上下文研究功能，项目自有配置、事件和业务接口作为后续集成边界。
 
@@ -34,7 +37,8 @@ git -C .local/harness-lab/source checkout --detach 557254faa24ef5d86f67595c4c64d
 
 Python 依赖使用上游 `uv.lock`，安装采用 Python 3.14、`uv sync --frozen --no-dev`，
 先使用核心依赖，工具或 UI extras 按实际需要逐项审核。锁文件包含 356 个包、3587 个
-sdist/wheel 记录，所列 artifact 均带 SHA-256。Node UI 延后至 L4，采用上游 Node 26
+sdist/wheel 记录，所列 artifact 均带 SHA-256。完整 Node Inspector UI 延后至 L4；C1 优先采用无新增前端工具链的最小页面，
+新增依赖须另行锁定并审计。若使用上游 Node UI，采用上游 Node 26
 和 `npm ci`；1376 个 resolved package 均有 integrity。L0b 安装前固定 uv 与 Python
 下载产物的版本/校验值，L4 对 Node 同样处理。锁文件语法和哈希已检查，实际安装、
 平台 wheel 可用性和生命周期脚本审计在对应安装 PR 验证；禁止隐式重写锁文件。
