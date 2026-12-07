@@ -44,7 +44,7 @@ def canonical_hash(config):
                                     ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
-def instance_path(instance_id):
+def instance_path(instance_id, *, existing=False):
     if (not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', instance_id)
             or instance_id in {'probe', 'config-check-env'}):
         raise ValueError('invalid_instance')
@@ -54,6 +54,11 @@ def instance_path(instance_id):
         if parent.is_symlink() or not parent.is_dir() or info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise ValueError('unsafe_parent')
     destination = base / instance_id
+    if existing:
+        info = destination.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('unsafe_instance')
+        return destination
     if destination.exists() or destination.is_symlink():
         raise ValueError('instance_exists')
     return destination
