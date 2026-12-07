@@ -36,19 +36,21 @@ Use trunk-based development. `main` is the only long-lived branch and must
 remain releasable.
 
 1. Fetch `origin/main` and fast-forward a clean local `main`. Before writing a
-   new PR, check open PRs; review and merge another agent's open PR first, per
-   `docs/agent-collaboration.zh-CN.md`. Read `docs/agent-self-improvement.zh-CN.md`
+   new PR, check open PRs for file ownership and dependencies. Prioritize
+   pending reviews that block the task. Read `docs/agent-self-improvement.zh-CN.md`
    first, and record any mistake there before continuing.
 2. Create one short-lived branch from that verified revision, using
    `feature/*`, `fix/*`, `hotfix/*`, `refactor/*`, `test/*`, `docs/*`, or
    `chore/*`. Honor an explicitly assigned session branch name.
 3. Keep one cohesive product or engineering intent per branch and pull
-   request. Split large work with compatible slices or feature flags.
+   request. Group the design, implementation, tests, and related fixes for one
+   verifiable outcome. Use small commits within the PR and split large work
+   at independently verifiable boundaries.
 4. For behavior, contract, architecture, privacy, or persistent-data changes,
    update the relevant design and engineering documentation before code.
 5. Add tests at the lowest useful layer, including failure, authorization,
    privacy, retry, and rollback paths relevant to the change.
-6. Run all repository checks locally before pushing. Do not skip, mute, or
+6. Use targeted checks during development. Run all repository checks locally before pushing. Do not skip, mute, or
    weaken checks to make a change pass.
 7. Before every push, check whether the branch PR has already merged. Never
    push onto merged history; restart remaining work on a fresh branch from
@@ -63,12 +65,17 @@ remain releasable.
 10. After merge, fast-forward local `main` and delete the merged topic branch.
 
 Do not open a second implementation PR for a later dependent task while the
-current PR remains open. Complete tasks sequentially unless the work is truly
-independent and the user explicitly requests parallel delivery.
+current PR remains open. Independent tasks may proceed from current main in
+parallel when files, contracts, and migration order are disjoint. This rule
+controls scheduling where older collaboration instructions require serial
+delivery.
 
 ## Pull requests
 
-- Prefer Draft PRs while work or validation is incomplete.
+- Prefer Draft PRs while work or validation is incomplete. Resolve routine
+  findings in the original PR. Use formal reports for execution, authorization,
+  privacy and persistence boundaries or high-severity findings. Document the
+  owner and target slice for deferred nonblocking findings.
 - Use a clear title and include scope, design decisions, privacy/security
   impact, tests run, operational impact, and rollback notes.
 - Apply labels matching the content, such as `enhancement`, `bug`,
