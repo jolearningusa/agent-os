@@ -94,7 +94,9 @@ def main(argv=None):
         if name in ('model-check', 'model-smoke'):
             command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes-ollama.json')
         if name == 'model-smoke':
-            command.add_argument('--two-turns', action='store_true')
+            modes = command.add_mutually_exclusive_group()
+            modes.add_argument('--two-turns', action='store_true')
+            modes.add_argument('--stream', action='store_true')
         if name not in ('doctor', 'model-check', 'model-smoke'):
             command.add_argument('--instance', required=True)
         if name == 'up':
@@ -117,7 +119,9 @@ def main(argv=None):
                     turns = 2 if args.two_turns else 1
                     if turns == 2:
                         result['scope'] = 'hermes-ollama-two-turns'
-                    smoke = partial(model_smoke, turns=turns)
+                    if args.stream:
+                        result['scope'] = 'hermes-ollama-stream'
+                    smoke = partial(model_smoke, turns=turns, stream=args.stream)
                 result = model_check(args.config, ROOT / 'harness.lock.json', result, smoke=smoke)
             elif args.command == 'install':
                 from harness_install import install

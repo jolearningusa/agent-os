@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import harness_cli as cli
-from hermes_ollama_worker import FOLLOW_UP, OUTPUT_LIMIT, PROMPT, URL, request_allowed, run, usage_counts
+from hermes_ollama_worker import FOLLOW_UP, OUTPUT_LIMIT, PROMPT, URL, request_allowed, run, stream_reply, usage_counts
 
 
 class ModelSmokeTests(unittest.TestCase):
@@ -78,6 +78,27 @@ class ModelSmokeTests(unittest.TestCase):
             report = self.run_cli(1 if calls == 1 else 0, '--two-turns')
             self.assertEqual(report['scope'], 'hermes-ollama-two-turns')
             self.assertEqual(report['checks'][-1]['name'], 'two_turns')
+
+    @patch('harness_model_smoke.sandbox_probe')
+    @patch('harness_model_check.inventory_check', return_value=None)
+    def test_stream_command_selects_single_turn_stream_worker(self, inventory, probe):
+        def worker(_, **kwargs):
+            self.assertTrue(kwargs['ollama_stream'])
+            self.assertEqual(kwargs['ollama_turns'], 1)
+            print(json.dumps({'status': 'pass', 'runtime_started': True,
+                              'model_calls': 1, 'input_tokens': 14, 'output_tokens': 2}))
+            return 0
+
+        probe.side_effect = worker
+        report = self.run_cli(0, '--stream')
+        self.assertEqual(report['scope'], 'hermes-ollama-stream')
+        self.assertEqual(report['checks'][-1], {'name': 'stream', 'status': 'pass'})
+
+    @patch('harness_model_check.inventory_check')
+    def test_stream_and_two_turns_are_mutually_exclusive(self, inventory):
+        report = self.run_cli(1, '--stream', '--two-turns')
+        self.assertEqual(report['checks'][-1]['code'], 'invalid_arguments')
+        inventory.assert_not_called()
 
     def test_wire_policy(self):
         body = {'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
@@ -186,6 +207,34 @@ class ModelSmokeTests(unittest.TestCase):
                         *dispatched[0], {'role': 'assistant', 'content': '4'},
                         {'role': 'user', 'content': FOLLOW_UP},
                     ])
+
+    def test_stream_frames_require_clean_end_and_usage(self):
+        def frame(choices, **fields):
+            return b'data: ' + json.dumps({'choices': choices, **fields}).encode() + b'\n\n'
+
+        first = frame([{'index': 0, 'delta': {'content': '4'}, 'finish_reason': None}])
+        stop = frame([{'index': 0, 'delta': {}, 'finish_reason': 'stop'}])
+        usage = frame([], usage={'prompt_tokens': 12, 'completion_tokens': 2, 'total_tokens': 14})
+        done = b'data: [DONE]\n\n'
+        reply = stream_reply(first + stop + usage + done)
+        self.assertEqual(reply['choices'][0]['message']['content'], '4')
+        self.assertEqual(usage_counts(reply), {'input_tokens': 12, 'output_tokens': 2})
+        for invalid in (first + stop + usage, first + stop + done, first + usage + done,
+                        first + stop + first + usage + done, first + stop + usage + done + first):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                stream_reply(invalid)
+
+    def test_stream_request_requires_usage_and_prevents_fallback(self):
+        body = {'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
+                'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT, 'stream': True,
+                'stream_options': {'include_usage': True}}
+        request = SimpleNamespace(method='POST', url=URL, content=json.dumps(body))
+        self.assertTrue(request_allowed(request, 'fixture', 0, stream=True))
+        self.assertFalse(request_allowed(request, 'fixture', 0))
+        self.assertFalse(request_allowed(request, 'fixture', 1, stream=True))
+        for changes in ({'stream': False}, {'stream_options': {}}, {'stream_options': {'include_usage': False}}):
+            request.content = json.dumps(body | changes)
+            self.assertFalse(request_allowed(request, 'fixture', 0, stream=True))
 
     def test_usage_requires_positive_bounded_consistent_counts(self):
         usage = {'prompt_tokens': 653, 'completion_tokens': 2, 'total_tokens': 655}

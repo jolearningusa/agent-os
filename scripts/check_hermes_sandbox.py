@@ -202,7 +202,7 @@ def bind_probe_listener(server, port):
     server.settimeout(0.2)
 
 
-def main(argv=None, *, ollama_config=None, ollama_turns=1):
+def main(argv=None, *, ollama_config=None, ollama_turns=1, ollama_stream=False):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--import-hermes', action='store_true')
@@ -340,12 +340,12 @@ def main(argv=None, *, ollama_config=None, ollama_turns=1):
                     inference = ollama_config['inference']
                     policy_path.write_text(policy(roots, data, exe, inference['port']))
                     (data / 'home/config.yaml').write_text(json.dumps({
-                        'model': {'streaming': False, 'context_length': inference['context_length_tokens']},
+                        'model': {'streaming': ollama_stream, 'context_length': inference['context_length_tokens']},
                     }))
                     worker = (ROOT / 'scripts/hermes_ollama_worker.py').read_text()
                     observed = run(command + [worker], env=env, cwd=data,
                                    payload={'source': str(source), 'model': inference['model'], 'work': str(data),
-                                            'turns': ollama_turns},
+                                            'turns': ollama_turns, 'stream': ollama_stream},
                                    timeout=ollama_config['limits']['timeout_seconds'], stage='ollama_smoke_worker')
                     print(observed, end='')
                     return 0

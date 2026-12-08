@@ -10,7 +10,8 @@ PROMPT = 'Echo this single character exactly, with no explanation: 4'
 FOLLOW_UP = 'Repeat your previous answer, with no explanation.'
 URL = 'http://127.0.0.1:11434/v1/chat/completions'
 OUTPUT_LIMIT = 32
-FAILURE_CODES = frozenset({'worker_failed', 'answer_mismatch', 'hermes_answer_mismatch', 'usage_invalid', 'completion_incomplete', 'history_mismatch'})
+STREAM_LIMIT = 64 * 1024
+FAILURE_CODES = frozenset({'worker_failed', 'answer_mismatch', 'hermes_answer_mismatch', 'usage_invalid', 'completion_incomplete', 'history_mismatch', 'stream_incomplete', 'stream_callback_mismatch'})
 
 
 def dialogue(messages):
@@ -18,13 +19,15 @@ def dialogue(messages):
             for message in messages if message.get('role') in ('user', 'assistant')]
 
 
-def request_allowed(request, model, sent, expected=None):
+def request_allowed(request, model, sent, expected=None, *, stream=False):
     if request.method != 'POST' or str(request.url) != URL or sent:
         return False
     body = json.loads(request.content)
     expected = [{'role': 'user', 'content': PROMPT}] if expected is None else expected
     messages = body['messages']
-    return (body.get('model') == model and not body.get('stream') and not body.get('tools')
+    return (body.get('model') == model and body.get('stream', False) is stream
+            and (not stream or body.get('stream_options') == {'include_usage': True})
+            and not body.get('tools')
             and body.get('reasoning_effort') == 'none'
             and body.get('max_tokens', body.get('max_completion_tokens')) == OUTPUT_LIMIT
             and all(message.get('role') in ('system', 'developer', 'user', 'assistant') for message in messages)
@@ -41,6 +44,34 @@ def usage_counts(reply):
     return {'input_tokens': prompt, 'output_tokens': completion}
 
 
+def stream_reply(data):
+    """Fold Ollama's SSE data events into the non-stream reply shape."""
+    events = bytes(data).replace(b'\r\n', b'\n').split(b'\n\n')
+    if events[-2:] != [b'data: [DONE]', b'']:
+        raise ValueError('missing stream terminator')
+    content = []
+    finish = None
+    usage = None
+    for event in events[:-2]:
+        if not event.startswith(b'data: ') or b'\n' in event:
+            raise ValueError('unexpected stream frame')
+        chunk = json.loads(event[6:])
+        choices = chunk['choices']
+        if choices:
+            if finish is not None or len(choices) != 1 or choices[0].get('index') != 0:
+                raise ValueError('unexpected stream choice')
+            choice = choices[0]
+            content.append(choice['delta'].get('content') or '')
+            finish = choice.get('finish_reason')
+        if chunk.get('usage') is not None:
+            if usage is not None or finish is None:
+                raise ValueError('unexpected usage frame')
+            usage = chunk['usage']
+    if finish != 'stop' or usage is None:
+        raise ValueError('incomplete stream')
+    return {'choices': [{'message': {'content': ''.join(content)}, 'finish_reason': finish}], 'usage': usage}
+
+
 def run(payload):
     observed = {'status': 'fail', 'code': 'worker_failed', 'model_calls': 0, 'runtime_started': False}
     sys.path.insert(0, payload['source'])
@@ -53,11 +84,14 @@ def run(payload):
             reply = None
             expected = None
             turn_start = 0
+            streaming = payload.get('stream', False)
+            captured = bytearray()
+            deltas = []
 
             def guarded_send(client, request, *args, **kwargs):
                 nonlocal reply
                 if expected is None or not request_allowed(
-                    request, payload['model'], observed['model_calls'] - turn_start, expected,
+                    request, payload['model'], observed['model_calls'] - turn_start, expected, stream=streaming,
                 ):
                     if expected is not None and len(expected) == 3 and str(request.url) == URL:
                         observed['code'] = 'history_mismatch'
@@ -67,8 +101,20 @@ def run(payload):
                 kwargs['follow_redirects'] = False
                 response = send(client, request, *args, **kwargs)
                 response.raise_for_status()
-                response.read()
-                reply = response.json()
+                if streaming:
+                    iterator = response.iter_bytes
+
+                    def observe_bytes(*args, **kwargs):
+                        for chunk in iterator(*args, **kwargs):
+                            if len(captured) + len(chunk) > STREAM_LIMIT:
+                                raise ValueError('stream size exceeded')
+                            captured.extend(chunk)
+                            yield chunk
+
+                    response.iter_bytes = observe_bytes
+                else:
+                    response.read()
+                    reply = response.json()
                 return response
 
             httpx.Client.send = guarded_send
@@ -84,7 +130,7 @@ def run(payload):
                 )
                 observed['runtime_started'] = True
                 try:
-                    agent._disable_streaming = True
+                    agent._disable_streaming = not streaming
                     agent._persist_disabled = True
                     agent.tools = []
                     agent.valid_tool_names = set()
@@ -101,11 +147,18 @@ def run(payload):
                         reply = None
                         result = agent.run_conversation(
                             prompt, system_message='For this connectivity check, output only the requested character.',
-                            conversation_history=history, task_id=f'synthetic-ollama-probe-{index}',
+                            conversation_history=history, stream_callback=deltas.append if streaming else None,
+                            task_id=f'synthetic-ollama-probe-{index}',
                         )
                         expected = None
                         if observed['code'] == 'history_mismatch':
                             return observed
+                        if streaming:
+                            observed['code'] = 'stream_incomplete'
+                            reply = stream_reply(captured)
+                            observed['code'] = 'stream_callback_mismatch'
+                            if ''.join(deltas).strip() != '4':
+                                return observed
                         if observed['model_calls'] != turn_start + 1 or reply['choices'][0]['finish_reason'] != 'stop':
                             observed['code'] = 'completion_incomplete'
                             return observed
