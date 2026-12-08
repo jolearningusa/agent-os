@@ -1,6 +1,7 @@
 """Manage synthetic local harness instances and check Ollama model readiness."""
 
 import argparse
+from functools import partial
 import hashlib
 import json
 import os
@@ -92,6 +93,8 @@ def main(argv=None):
             command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
         if name in ('model-check', 'model-smoke'):
             command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes-ollama.json')
+        if name == 'model-smoke':
+            command.add_argument('--two-turns', action='store_true')
         if name not in ('doctor', 'model-check', 'model-smoke'):
             command.add_argument('--instance', required=True)
         if name == 'up':
@@ -108,8 +111,14 @@ def main(argv=None):
             elif args.command in ('model-check', 'model-smoke'):
                 from harness_model_check import model_check
                 from harness_model_smoke import model_smoke
-                result = model_check(args.config, ROOT / 'harness.lock.json', report(args.command),
-                                     smoke=model_smoke if args.command == 'model-smoke' else None)
+                result = report(args.command)
+                smoke = None
+                if args.command == 'model-smoke':
+                    turns = 2 if args.two_turns else 1
+                    if turns == 2:
+                        result['scope'] = 'hermes-ollama-two-turns'
+                    smoke = partial(model_smoke, turns=turns)
+                result = model_check(args.config, ROOT / 'harness.lock.json', result, smoke=smoke)
             elif args.command == 'install':
                 from harness_install import install
                 result = install(args.config, args.instance, doctor)

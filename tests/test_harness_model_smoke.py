@@ -12,14 +12,14 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import harness_cli as cli
-from hermes_ollama_worker import OUTPUT_LIMIT, PROMPT, URL, request_allowed, run, usage_counts
+from hermes_ollama_worker import FOLLOW_UP, OUTPUT_LIMIT, PROMPT, URL, request_allowed, run, usage_counts
 
 
 class ModelSmokeTests(unittest.TestCase):
-    def run_cli(self, expected_exit):
+    def run_cli(self, expected_exit, *args):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            self.assertEqual(cli.main(['model-smoke']), expected_exit)
+            self.assertEqual(cli.main(['model-smoke', *args]), expected_exit)
         self.assertNotIn('private-sentinel', output.getvalue())
         return json.loads(output.getvalue())
 
@@ -63,6 +63,21 @@ class ModelSmokeTests(unittest.TestCase):
         report = self.run_cli(0)
         self.assertEqual((report['input_tokens'], report['output_tokens']), (653, 2))
         self.assertEqual(report['checks'][-1]['status'], 'pass')
+
+    @patch('harness_model_smoke.sandbox_probe')
+    @patch('harness_model_check.inventory_check', return_value=None)
+    def test_two_turn_command_requires_two_calls(self, inventory, probe):
+        for calls in (1, 2):
+            def worker(_, **kwargs):
+                self.assertEqual(kwargs['ollama_turns'], 2)
+                print(json.dumps({'status': 'pass', 'runtime_started': True,
+                                  'model_calls': calls, 'input_tokens': 80, 'output_tokens': 4}))
+                return 0
+
+            probe.side_effect = worker
+            report = self.run_cli(1 if calls == 1 else 0, '--two-turns')
+            self.assertEqual(report['scope'], 'hermes-ollama-two-turns')
+            self.assertEqual(report['checks'][-1]['name'], 'two_turns')
 
     def test_wire_policy(self):
         body = {'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
@@ -119,6 +134,53 @@ class ModelSmokeTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'pass' if code is None else 'fail')
                 self.assertEqual(result.get('code'), code)
                 self.assertEqual(result['model_calls'], 1)
+
+    def test_two_turn_worker_requires_ordered_history_on_wire(self):
+        for corrupt in (False, True):
+            with self.subTest(corrupt=corrupt):
+                dispatched = []
+
+                class Client:
+                    def send(self, request, **kwargs):
+                        dispatched.append(json.loads(request.content)['messages'])
+                        return SimpleNamespace(
+                            raise_for_status=lambda: None, read=lambda: None,
+                            json=lambda: {'choices': [{'finish_reason': 'stop', 'message': {'content': '4'}}],
+                                          'usage': {'prompt_tokens': 12, 'completion_tokens': 2, 'total_tokens': 14}},
+                        )
+
+                class Agent:
+                    def __init__(self, **kwargs):
+                        pass
+
+                    def run_conversation(self, prompt, *, conversation_history, **kwargs):
+                        messages = [*conversation_history, {'role': 'user', 'content': prompt}]
+                        wire = messages[1:] if corrupt and prompt == FOLLOW_UP else messages
+                        request = SimpleNamespace(method='POST', url=URL, content=json.dumps({
+                            'model': 'fixture', 'messages': wire,
+                            'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT,
+                        }))
+                        Client().send(request)
+                        return {'final_response': '4', 'messages': [*messages, {'role': 'assistant', 'content': '4'}]}
+
+                    def close(self):
+                        pass
+
+                modules = {'httpx': SimpleNamespace(Client=Client),
+                           'run_agent': SimpleNamespace(AIAgent=Agent)}
+                with patch.dict(sys.modules, modules), patch.object(sys, 'path', sys.path.copy()):
+                    result = run({'source': 'fixture', 'model': 'fixture', 'work': 'fixture', 'turns': 2})
+                self.assertEqual(result['model_calls'], len(dispatched))
+                if corrupt:
+                    self.assertEqual(result['code'], 'history_mismatch')
+                    self.assertEqual(len(dispatched), 1)
+                else:
+                    self.assertEqual(result['status'], 'pass')
+                    self.assertEqual(result['output_tokens'], 4)
+                    self.assertEqual(dispatched[1], [
+                        *dispatched[0], {'role': 'assistant', 'content': '4'},
+                        {'role': 'user', 'content': FOLLOW_UP},
+                    ])
 
     def test_usage_requires_positive_bounded_consistent_counts(self):
         usage = {'prompt_tokens': 653, 'completion_tokens': 2, 'total_tokens': 655}
