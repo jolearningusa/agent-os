@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 
 COMMAND_SCOPES = {'install': 'offline-install', 'startup-check': 'synthetic-startup-check',
                   'doctor': 'offline-input-audit', 'model-check': 'ollama-model-inventory',
+                  'model-smoke': 'hermes-ollama-single-turn',
                   **dict.fromkeys(('up', 'status', 'down'), 'synthetic-lifecycle')}
 
 
@@ -89,9 +90,9 @@ def main(argv=None):
         command = commands.add_parser(name)
         if name in ('doctor', 'install'):
             command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes.json')
-        if name == 'model-check':
+        if name in ('model-check', 'model-smoke'):
             command.add_argument('--config', type=Path, default=ROOT / 'configs/local-hermes-ollama.json')
-        if name not in ('doctor', 'model-check'):
+        if name not in ('doctor', 'model-check', 'model-smoke'):
             command.add_argument('--instance', required=True)
         if name == 'up':
             command.add_argument('--port', type=int, choices=range(65536), metavar='0-65535', default=0)
@@ -104,9 +105,11 @@ def main(argv=None):
         try:
             if args.command == 'doctor':
                 result = doctor(args.config)
-            elif args.command == 'model-check':
+            elif args.command in ('model-check', 'model-smoke'):
                 from harness_model_check import model_check
-                result = model_check(args.config, ROOT / 'harness.lock.json', report(args.command))
+                from harness_model_smoke import model_smoke
+                result = model_check(args.config, ROOT / 'harness.lock.json', report(args.command),
+                                     smoke=model_smoke if args.command == 'model-smoke' else None)
             elif args.command == 'install':
                 from harness_install import install
                 result = install(args.config, args.instance, doctor)
@@ -129,6 +132,8 @@ def main(argv=None):
         except KeyboardInterrupt:
             result = report(args.command)
             result.update(code='interrupted', interrupted=True)
+            if args.command == 'model-smoke':
+                result.update(model_calls=None, runtime_started=None)
     print(json.dumps(result, sort_keys=True))
     return 130 if result.get('interrupted') else (0 if result['status'] == 'pass' else 1)
 

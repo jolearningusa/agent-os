@@ -1,0 +1,90 @@
+"""Verify the preflight gate, wire constraints and content-free reporting."""
+
+import contextlib
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+
+import harness_cli as cli
+from hermes_ollama_worker import OUTPUT_LIMIT, PROMPT, URL, request_allowed, usage_counts
+
+
+class ModelSmokeTests(unittest.TestCase):
+    def run_cli(self, expected_exit):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(cli.main(['model-smoke']), expected_exit)
+        self.assertNotIn('private-sentinel', output.getvalue())
+        return json.loads(output.getvalue())
+
+    @patch('harness_model_smoke.sandbox_probe')
+    @patch('harness_model_check.inventory_check', return_value='model_digest_mismatch')
+    def test_inventory_mismatch_skips_worker(self, inventory, probe):
+        report = self.run_cli(1)
+        self.assertEqual(report['checks'][-1]['code'], 'model_digest_mismatch')
+        self.assertEqual(report['model_calls'], 0)
+        probe.assert_not_called()
+
+    @patch('harness_model_smoke.sandbox_probe')
+    @patch('harness_model_check.inventory_check', return_value=None)
+    def test_worker_failure_accounting(self, inventory, probe):
+        def worker(_, **kwargs):
+            print(json.dumps({'status': 'fail', 'model_calls': 1,
+                              'runtime_started': True, 'raw': 'private-sentinel'}))
+            return 0
+
+        probe.side_effect = worker
+        report = self.run_cli(1)
+        self.assertEqual(report['model_calls'], 1)
+        self.assertEqual(report['checks'][-1]['code'], 'single_turn_failed')
+
+        probe.side_effect = None
+        probe.return_value = 1
+        report = self.run_cli(1)
+        self.assertIsNone(report['model_calls'])
+        self.assertEqual(report['checks'][-1]['code'], 'smoke_probe_incomplete')
+
+    @patch('harness_model_smoke.sandbox_probe')
+    @patch('harness_model_check.inventory_check', return_value=None)
+    def test_worker_success_counters(self, inventory, probe):
+        def worker(_, **kwargs):
+            self.assertEqual(kwargs['ollama_config']['inference']['port'], 11434)
+            print(json.dumps({'status': 'pass', 'model_calls': 1, 'runtime_started': True,
+                              'input_tokens': 653, 'output_tokens': 2, 'raw': 'private-sentinel'}))
+            return 0
+
+        probe.side_effect = worker
+        report = self.run_cli(0)
+        self.assertEqual((report['input_tokens'], report['output_tokens']), (653, 2))
+        self.assertEqual(report['checks'][-1]['status'], 'pass')
+
+    def test_wire_policy(self):
+        body = {'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
+                'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT}
+        request = SimpleNamespace(method='POST', url=URL, content=json.dumps(body))
+        self.assertTrue(request_allowed(request, 'fixture', 0))
+        self.assertFalse(request_allowed(request, 'fixture', 1))
+        self.assertFalse(request_allowed(request, 'wrong-model', 0))
+        for field, value in [('stream', True), ('tools', [{'type': 'function'}]),
+                             ('reasoning_effort', 'low'), ('max_tokens', 33),
+                             ('messages', [{'role': 'user', 'content': 'private-sentinel'}])]:
+            with self.subTest(field=field):
+                request.content = json.dumps({**body, field: value})
+                self.assertFalse(request_allowed(request, 'fixture', 0))
+        request.content = json.dumps(body)
+        request.url = 'http://127.0.0.1:11435/v1/chat/completions'
+        self.assertFalse(request_allowed(request, 'fixture', 0))
+
+    def test_usage_requires_positive_bounded_consistent_counts(self):
+        usage = {'prompt_tokens': 653, 'completion_tokens': 2, 'total_tokens': 655}
+        self.assertEqual(usage_counts({'usage': usage}), {'input_tokens': 653, 'output_tokens': 2})
+        for invalid in ({}, {**usage, 'completion_tokens': True}, {**usage, 'total_tokens': 654},
+                        {**usage, 'completion_tokens': 33, 'total_tokens': 686}):
+            with self.subTest(usage=invalid), self.assertRaises(ValueError):
+                usage_counts({'usage': invalid})
