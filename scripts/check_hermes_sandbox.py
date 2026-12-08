@@ -202,7 +202,7 @@ def bind_probe_listener(server, port):
     server.settimeout(0.2)
 
 
-def main(argv=None):
+def main(argv=None, *, ollama_config=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--import-hermes', action='store_true')
@@ -336,6 +336,18 @@ def main(argv=None):
                             raise
                     mock_result['receiver_matches'] = True
                     mock_result['metadata_requests'] = server.metadata_requests
+                if ollama_config is not None:
+                    inference = ollama_config['inference']
+                    policy_path.write_text(policy(roots, data, exe, inference['port']))
+                    (data / 'home/config.yaml').write_text(json.dumps({
+                        'model': {'streaming': False, 'context_length': inference['context_length_tokens']},
+                    }))
+                    worker = (ROOT / 'scripts/hermes_ollama_worker.py').read_text()
+                    observed = run(command + [worker], env=env, cwd=data,
+                                   payload={'source': str(source), 'model': inference['model'], 'work': str(data)},
+                                   timeout=ollama_config['limits']['timeout_seconds'], stage='ollama_smoke_worker')
+                    print(observed, end='')
+                    return 0
                 normalized = policy([f'/read/{i}' for i in range(len(roots))], '/work', '/python', 1)
                 print(json.dumps(build_report(results, imported, mock_result,
                     hashlib.sha256(normalized.encode()).hexdigest(), platform.mac_ver()[0]), sort_keys=True))

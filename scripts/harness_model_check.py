@@ -49,7 +49,7 @@ def inventory_check(inference, locked_model):
     return None
 
 
-def model_check(config_path, lock_path, result):
+def model_check(config_path, lock_path, result, *, smoke=None):
     try:
         config, lock = read_json(config_path), read_json(lock_path)
         valid = not validate(config, lock) and config['inference']['mode'] == 'ollama'
@@ -63,6 +63,8 @@ def model_check(config_path, lock_path, result):
     code = inventory_check(config['inference'], lock['model'])
     if code is None:
         result['checks'].append({'name': 'inventory', 'status': 'pass'})
+        if smoke is not None:
+            return smoke(config, result)
         result['status'] = 'pass'
     else:
         result['checks'].append({'name': 'inventory', 'status': 'fail', 'code': code})

@@ -5,6 +5,7 @@ repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P) || exit 1
 check_python="$repo_root/.local/harness-lab/config-check-env/bin/python"
 if [ ! -x "$check_python" ]; then
     case "$1" in
+        model-smoke) command=model-smoke; scope=hermes-ollama-single-turn ;;
         model-check) command=model-check; scope=ollama-model-inventory ;;
         install) command=install; scope=offline-install ;;
         startup-check) command=startup-check; scope=synthetic-startup-check ;;
