@@ -136,8 +136,9 @@ class ModelSmokeTests(unittest.TestCase):
                 self.assertEqual(result['model_calls'], 1)
 
     def test_two_turn_worker_requires_ordered_history_on_wire(self):
-        for corrupt in (False, True):
-            with self.subTest(corrupt=corrupt):
+        for turns, corrupt, close_failed in ((2, False, False), (2, True, False),
+                                             (1, False, True), (2, False, True)):
+            with self.subTest(turns=turns, corrupt=corrupt, close_failed=close_failed):
                 dispatched = []
 
                 class Client:
@@ -164,16 +165,20 @@ class ModelSmokeTests(unittest.TestCase):
                         return {'final_response': '4', 'messages': [*messages, {'role': 'assistant', 'content': '4'}]}
 
                     def close(self):
-                        pass
+                        if close_failed:
+                            raise OSError('private-sentinel')
 
                 modules = {'httpx': SimpleNamespace(Client=Client),
                            'run_agent': SimpleNamespace(AIAgent=Agent)}
                 with patch.dict(sys.modules, modules), patch.object(sys, 'path', sys.path.copy()):
-                    result = run({'source': 'fixture', 'model': 'fixture', 'work': 'fixture', 'turns': 2})
+                    result = run({'source': 'fixture', 'model': 'fixture', 'work': 'fixture', 'turns': turns})
                 self.assertEqual(result['model_calls'], len(dispatched))
                 if corrupt:
                     self.assertEqual(result['code'], 'history_mismatch')
                     self.assertEqual(len(dispatched), 1)
+                elif close_failed:
+                    self.assertEqual(result, {'status': 'fail', 'code': 'worker_failed',
+                                              'runtime_started': True, 'model_calls': turns})
                 else:
                     self.assertEqual(result['status'], 'pass')
                     self.assertEqual(result['output_tokens'], 4)

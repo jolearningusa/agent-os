@@ -126,12 +126,12 @@ def run(payload):
                             if history != expected_history:
                                 observed['code'] = 'history_mismatch'
                                 return observed
-                    observed.update(totals, status='pass')
-                    del observed['code']
                 finally:
                     agent.close()
             finally:
                 httpx.Client.send = send
+            observed.update(totals, status='pass')
+            del observed['code']
         except Exception:
             # Neither provider payloads nor Hermes exception details are public output.
             pass
