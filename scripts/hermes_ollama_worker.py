@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import re
 import sys
 import uuid
 
@@ -11,6 +12,8 @@ FOLLOW_UP = 'Repeat your previous answer, with no explanation.'
 URL = 'http://127.0.0.1:11434/v1/chat/completions'
 OUTPUT_LIMIT = 32
 STREAM_LIMIT = 64 * 1024
+SSE_DONE = re.compile(rb'data: \[DONE\]\r?\n\r?\n')
+SSE_DONE_MAX_BYTES = len(b'data: [DONE]\r\n\r\n')
 FAILURE_CODES = frozenset({'worker_failed', 'answer_mismatch', 'hermes_answer_mismatch', 'usage_invalid', 'completion_incomplete', 'history_mismatch', 'stream_incomplete', 'stream_callback_mismatch'})
 
 
@@ -42,6 +45,21 @@ def usage_counts(reply):
             or completion > OUTPUT_LIMIT or total != prompt + completion):
         raise ValueError('invalid usage')
     return {'input_tokens': prompt, 'output_tokens': completion}
+
+
+def observe_stream(chunks, captured):
+    iterator = iter(chunks)
+    for chunk in iterator:
+        previous_size = len(captured)
+        if previous_size + len(chunk) > STREAM_LIMIT:
+            raise ValueError('stream size exceeded')
+        captured.extend(chunk)
+        terminal = SSE_DONE.search(captured, max(0, previous_size - SSE_DONE_MAX_BYTES))
+        if terminal is not None:
+            # The SDK stops iterating on [DONE]. Verify HTTP EOF before handing it over.
+            if terminal.end() != len(captured) or any(iterator):
+                raise ValueError('trailing stream bytes')
+        yield chunk
 
 
 def stream_reply(data):
@@ -105,11 +123,11 @@ def run(payload):
                     iterator = response.iter_bytes
 
                     def observe_bytes(*args, **kwargs):
-                        for chunk in iterator(*args, **kwargs):
-                            if len(captured) + len(chunk) > STREAM_LIMIT:
-                                raise ValueError('stream size exceeded')
-                            captured.extend(chunk)
-                            yield chunk
+                        try:
+                            yield from observe_stream(iterator(*args, **kwargs), captured)
+                        except (ValueError, httpx.HTTPError):
+                            observed['code'] = 'stream_incomplete'
+                            raise
 
                     response.iter_bytes = observe_bytes
                 else:
@@ -151,7 +169,7 @@ def run(payload):
                             task_id=f'synthetic-ollama-probe-{index}',
                         )
                         expected = None
-                        if observed['code'] == 'history_mismatch':
+                        if observed['code'] in ('history_mismatch', 'stream_incomplete'):
                             return observed
                         if streaming:
                             observed['code'] = 'stream_incomplete'

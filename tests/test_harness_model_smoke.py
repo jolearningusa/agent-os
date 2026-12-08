@@ -224,6 +224,55 @@ class ModelSmokeTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 stream_reply(invalid)
 
+    def test_worker_checks_stream_eof_across_network_chunks(self):
+        frames = (
+            b'data: {"choices":[{"index":0,"delta":{"content":"4"},"finish_reason":"stop"}]}\n\n'
+            b'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14}}\n\n'
+        )
+        done = b'data: [DONE]\n\n'
+        tail = b'data: private-sentinel\n\n'
+        for chunks, code in (
+            ([frames, done], None),
+            ([frames + done[:5], done[5:]], None),
+            ([frames, done + tail], 'stream_incomplete'),
+            ([frames, done, tail], 'stream_incomplete'),
+        ):
+            with self.subTest(code=code, chunk_lengths=list(map(len, chunks))):
+                class Client:
+                    def send(self, request, **kwargs):
+                        return SimpleNamespace(raise_for_status=lambda: None, iter_bytes=lambda: iter(chunks))
+
+                class Agent:
+                    def __init__(self, **kwargs):
+                        pass
+
+                    def run_conversation(self, prompt, *, stream_callback, **kwargs):
+                        request = SimpleNamespace(method='POST', url=URL, content=json.dumps({
+                            'model': 'fixture', 'messages': [{'role': 'user', 'content': prompt}],
+                            'stream': True, 'stream_options': {'include_usage': True},
+                            'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT,
+                        }))
+                        response = Client().send(request)
+                        consumed = bytearray()
+                        for chunk in response.iter_bytes():
+                            consumed.extend(chunk)
+                            if done in consumed:
+                                break
+                        stream_callback('4')
+                        return {'final_response': '4'}
+
+                    def close(self):
+                        pass
+
+                modules = {'httpx': SimpleNamespace(Client=Client, HTTPError=OSError),
+                           'run_agent': SimpleNamespace(AIAgent=Agent)}
+                with patch.dict(sys.modules, modules), patch.object(sys, 'path', sys.path.copy()):
+                    result = run({'source': 'fixture', 'model': 'fixture', 'work': 'fixture', 'stream': True})
+                self.assertEqual(result['model_calls'], 1)
+                self.assertEqual(result['status'], 'pass' if code is None else 'fail')
+                self.assertEqual(result.get('code'), code)
+                self.assertNotIn('private-sentinel', json.dumps(result))
+
     def test_stream_request_requires_usage_and_prevents_fallback(self):
         body = {'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
                 'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT, 'stream': True,
