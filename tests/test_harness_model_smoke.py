@@ -100,6 +100,21 @@ class ModelSmokeTests(unittest.TestCase):
         self.assertEqual(report['checks'][-1]['code'], 'invalid_arguments')
         inventory.assert_not_called()
 
+    @patch('harness_model_smoke.sandbox_probe')
+    @patch('harness_model_check.inventory_check', return_value=None)
+    def test_tool_command_reports_tool_loop(self, inventory, probe):
+        def worker(_, **kwargs):
+            self.assertTrue(kwargs['ollama_tool'])
+            print(json.dumps({'status': 'pass', 'runtime_started': True,
+                              'model_calls': 2, 'input_tokens': 24, 'output_tokens': 4}))
+            return 0
+
+        probe.side_effect = worker
+        report = self.run_cli(0, '--tool')
+        self.assertEqual(report['scope'], 'hermes-ollama-tool')
+        self.assertEqual(report['checks'][-1], {'name': 'tool_loop', 'status': 'pass'})
+        self.run_cli(1, '--tool', '--stream')
+
     def test_wire_policy(self):
         body = {'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
                 'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT}

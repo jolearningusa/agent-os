@@ -11,13 +11,15 @@ from probe_mock_protocol import strict_json
 from hermes_ollama_worker import FAILURE_CODES, OUTPUT_LIMIT
 
 
-def model_smoke(config, result, *, turns=1, stream=False):
+def model_smoke(config, result, *, turns=1, stream=False, tool=False):
     check_name = 'stream' if stream else ('two_turns' if turns == 2 else 'single_turn')
+    if tool:
+        check_name, turns = 'tool_loop', 2
     result.update(model_calls=None, runtime_started=None)
     previous_mask = os.umask(0o077)
     try:
         with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
-            exit_code = sandbox_probe([], ollama_config=config, ollama_turns=turns, ollama_stream=stream)
+            exit_code = sandbox_probe([], ollama_config=config, ollama_turns=turns, ollama_stream=stream, ollama_tool=tool)
         if exit_code:
             raise ValueError('probe failed')
         observed = strict_json(output.getvalue())
