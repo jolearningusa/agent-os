@@ -81,9 +81,10 @@ def run(payload):
                 httpx.Client.send = send
             if observed['model_calls'] != 1 or reply['choices'][0]['finish_reason'] != 'stop':
                 observed['code'] = 'completion_incomplete'
+            elif (reply['choices'][0]['message'].get('content') or '').strip() != '4':
+                observed['code'] = 'answer_mismatch'
             elif (result.get('final_response') or '').strip() != '4':
-                observed['code'] = ('answer_mismatch' if (reply['choices'][0]['message'].get('content') or '').strip() != '4'
-                                    else 'hermes_answer_mismatch')
+                observed['code'] = 'hermes_answer_mismatch'
             else:
                 observed['code'] = 'usage_invalid'
                 observed.update(usage_counts(reply), status='pass')

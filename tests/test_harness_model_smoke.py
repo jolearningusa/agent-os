@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import harness_cli as cli
-from hermes_ollama_worker import OUTPUT_LIMIT, PROMPT, URL, request_allowed, usage_counts
+from hermes_ollama_worker import OUTPUT_LIMIT, PROMPT, URL, request_allowed, run, usage_counts
 
 
 class ModelSmokeTests(unittest.TestCase):
@@ -80,6 +80,45 @@ class ModelSmokeTests(unittest.TestCase):
         request.content = json.dumps(body)
         request.url = 'http://127.0.0.1:11435/v1/chat/completions'
         self.assertFalse(request_allowed(request, 'fixture', 0))
+
+    def test_worker_requires_both_echoes_to_match(self):
+        request = SimpleNamespace(method='POST', url=URL, content=json.dumps({
+            'model': 'fixture', 'messages': [{'role': 'user', 'content': PROMPT}],
+            'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT,
+        }))
+
+        for raw, final, code in [('5', '4', 'answer_mismatch'),
+                                 ('4', '5', 'hermes_answer_mismatch'),
+                                 ('4', '4', None)]:
+            with self.subTest(raw=raw, final=final):
+                response = SimpleNamespace(
+                    raise_for_status=lambda: None, read=lambda: None,
+                    json=lambda: {'choices': [{'finish_reason': 'stop', 'message': {'content': raw}}],
+                                  'usage': {'prompt_tokens': 12, 'completion_tokens': 2, 'total_tokens': 14}},
+                )
+
+                class Client:
+                    def send(self, request, **kwargs):
+                        return response
+
+                class Agent:
+                    def __init__(self, **kwargs):
+                        pass
+
+                    def run_conversation(self, *args, **kwargs):
+                        Client().send(request)
+                        return {'final_response': final}
+
+                    def close(self):
+                        pass
+
+                modules = {'httpx': SimpleNamespace(Client=Client),
+                           'run_agent': SimpleNamespace(AIAgent=Agent)}
+                with patch.dict(sys.modules, modules), patch.object(sys, 'path', sys.path.copy()):
+                    result = run({'source': 'fixture', 'model': 'fixture', 'work': 'fixture'})
+                self.assertEqual(result['status'], 'pass' if code is None else 'fail')
+                self.assertEqual(result.get('code'), code)
+                self.assertEqual(result['model_calls'], 1)
 
     def test_usage_requires_positive_bounded_consistent_counts(self):
         usage = {'prompt_tokens': 653, 'completion_tokens': 2, 'total_tokens': 655}
