@@ -50,6 +50,7 @@ def tool_loop(agent, client_class, send, model, observed):
     fulfilled = False
     replies = []
     denied = False
+    route_rejected = False
     dispatch_active = False
     dispatch = agent._execute_tool_calls
     previous_send = client_class.send
@@ -63,7 +64,7 @@ def tool_loop(agent, client_class, send, model, observed):
 
     def authorized_dispatch(message, *args, **kwargs):
         nonlocal denied, dispatch_active
-        if denied or dispatch_active:
+        if denied or route_rejected or dispatch_active:
             raise ValueError('tool dispatch denied')
         denied = True
         observed['code'] = 'tool_dispatch_rejected'
@@ -86,10 +87,13 @@ def tool_loop(agent, client_class, send, model, observed):
         return outcome
 
     def guarded_send(client, request, *args, **kwargs):
-        nonlocal call_id, denied
+        nonlocal call_id, denied, route_rejected
         if request.method != 'POST' or str(request.url) != URL:
+            # A route rejection fails the whole probe, even if the caller catches it and continues.
+            route_rejected = True
+            observed['code'] = 'tool_proposal_rejected' if observed['model_calls'] == 0 else 'tool_result_rejected'
             raise RuntimeError('outside synthetic tool route')
-        if denied or dispatch_active:
+        if denied or route_rejected or dispatch_active:
             raise ValueError('tool request denied')
         denied = True
         attempt = observed['model_calls']
@@ -135,6 +139,6 @@ def tool_loop(agent, client_class, send, model, observed):
     finally:
         client_class.send = previous_send
         agent._execute_tool_calls = dispatch
-    if denied or not fulfilled or len(replies) != 2 or (result.get('final_response') or '').strip() != PROOF:
+    if denied or route_rejected or not fulfilled or len(replies) != 2 or (result.get('final_response') or '').strip() != PROOF:
         raise ValueError('tool loop incomplete')
     return {key: sum(reply[key] for reply in replies) for key in replies[0]}

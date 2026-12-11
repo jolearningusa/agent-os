@@ -17,6 +17,7 @@ class ToolLoopTests(unittest.TestCase):
     def test_tool_dispatch_and_wire_result(self):
         for failure, expected_calls, expected_fulfillments in (
             (None, 2, 1), ('proposal', 1, 0), ('dispatch', 1, 0), ('result', 1, 1),
+            ('route', 0, 0), ('route-swallowed', 0, 0), ('late-route', 1, 0),
         ):
             with self.subTest(failure=failure):
                 self.exercise(failure, expected_calls, expected_fulfillments)
@@ -50,14 +51,31 @@ class ToolLoopTests(unittest.TestCase):
                 return result
 
             def run_conversation(self, prompt, **kwargs):
-                def request(messages):
-                    return SimpleNamespace(method='POST', url=URL, content=json.dumps({
+                if failure == 'route-swallowed':
+                    try:
+                        return self.converse()
+                    except (RuntimeError, ValueError):
+                        return {'final_response': PROOF}
+                return self.converse()
+
+            def converse(self):
+                def request(messages, url=URL):
+                    return SimpleNamespace(method='POST', url=url, content=json.dumps({
                         'model': 'fixture', 'tools': MANIFEST, 'messages': messages,
                         'reasoning_effort': 'none', 'max_tokens': OUTPUT_LIMIT,
                     }))
 
+                def rejected_route():
+                    # The caller catches the route rejection and keeps going with legal requests.
+                    with self_test.assertRaises(RuntimeError):
+                        client.send(request([user], url='http://127.0.0.1:9/elsewhere'))
+
                 client = Client()
+                if failure in ('route', 'route-swallowed'):
+                    rejected_route()
                 client.send(request([user]))
+                if failure == 'late-route':
+                    rejected_route()
                 dispatch_call = {**tool_call, 'id': 'wrong'} if failure == 'dispatch' else tool_call
                 self._execute_tool_calls(SimpleNamespace(tool_calls=[
                     SimpleNamespace(id=dispatch_call['id'], type=dispatch_call['type'],
@@ -68,6 +86,7 @@ class ToolLoopTests(unittest.TestCase):
                 client.send(request([user, assistant, tool_result]))
                 return {'final_response': PROOF}
 
+        self_test = self
         observed = {'model_calls': 0}
         original_send = Client.send
         with patch.dict(sys.modules, {'tools.registry': SimpleNamespace(registry=registry)}):
@@ -82,3 +101,7 @@ class ToolLoopTests(unittest.TestCase):
         self.assertEqual(observed['model_calls'], expected_calls)
         self.assertEqual(test_send.call_count, expected_calls)
         self.assertEqual(len(fulfilled), expected_fulfillments)
+        if failure in ('route', 'route-swallowed'):
+            self.assertEqual(observed['code'], 'tool_proposal_rejected')
+        elif failure == 'late-route':
+            self.assertEqual(observed['code'], 'tool_result_rejected')
