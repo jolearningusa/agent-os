@@ -27,12 +27,16 @@ Inspector、多用户、远程访问、医疗功能。它们继续由原 L3–L5
 | Discord / Slack 机器人 | 消息正文经第三方云端；需联网和 bot token；与 L23 网络隔离、CHAT-04 本地配对和 CHAT-05 正文仅内存相矛盾；第三方保留消息不受本项目控制 | 首版不用 |
 | Hermes 自带消息网关（Telegram/Discord/Slack 等） | 同上，且会把上游 Hermes 专属接口变成事实上的公共契约，违反适配层边界 | 首版不用 |
 | Open WebUI / LibreChat 等自托管聊天前端 | 默认直连 Ollama 或 OpenAI 兼容端点，绕过 Hermes 与适配层；自带数据库持久化正文；需要新增 Node/Python 大依赖并完成来源、哈希和安装审计 | 首版不用 |
-| 自建最小页面 + 项目自有接口 | 需自行实现约 3 个静态文件和一组 HTTP 接口；无新增工具链 | **推荐** |
+| 沿用 zhao5 全栈（FastAPI + Vue 3/Vite/TS） | 后端模式可复用；前端需引入 Node 工具链，须先固定来源、版本、哈希并完成安装审计，C1 只有一个聊天页，收益不抵成本 | 后续汇总界面再评估 |
+| 自建页面 + FastAPI 后端（沿用 zhao5 后端模式） | 新增 FastAPI/uvicorn 等 Python 依赖，需按哈希固定并审计；得到 Pydantic 契约与生成的 OpenAPI，便于后续汇总界面和其他 Agent 接入 | **推荐** |
+| 自建页面 + 标准库 HTTP 服务 | 无新增依赖；路由、校验、SSE 需手写，没有生成的接口契约 | 备选 |
 
-推荐自建。理由：C1 的验收核心是安全边界和项目自有接口，而不是界面功能；
-现成产品要么把正文送出本机，要么绕过 Hermes，都需要改造到与自建相当的工作量
-才能通过 CHAT-04/05。自建页面只用标准库服务端和无构建步骤的原生 HTML/JS/CSS，
-符合计划中“优先使用无需新增前端工具链的最小页面”。
+推荐自建页面，后端沿用 zhao5 的 FastAPI 模式。理由：C1 的验收核心是安全边界和
+项目自有接口，而不是界面功能；现成产品要么把正文送出本机，要么绕过 Hermes，都需要
+改造到与自建相当的工作量才能通过 CHAT-04/05。后端使用 FastAPI，请求/响应由 Pydantic
+模型定义，OpenAPI 成为接口契约，与 zhao5 的“路由 → 服务”分层一致；页面仍是无构建
+步骤的原生 HTML/JS/CSS，符合计划中“优先使用无需新增前端工具链的最小页面”。
+汇总多个 Agent 的界面变复杂时，再按 zhao5 引入 Vue 3 + Vite，届时单独评审工具链。
 
 长期看，项目目标是在一个界面汇总所有 Agent 的对话。本文的会话/轮次/事件接口
 与具体运行时无关（见“运行时适配”），后续 DSH 或其他 Agent 可作为新的适配器接入
@@ -42,7 +46,7 @@ Inspector、多用户、远程访问、医疗功能。它们继续由原 L3–L5
 ## 进程与组件
 
 ```text
-浏览器 ──HTTP(loopback)──> 实例服务（harness up 启动，标准库 HTTP）
+浏览器 ──HTTP(loopback)──> 实例服务（harness up 启动，FastAPI + uvicorn）
                               ├─ 静态页面 /, /app.js, /app.css
                               ├─ 鉴权：配对、会话 cookie、CSRF、Host/Origin
                               ├─ 会话存储（仅内存）
@@ -57,6 +61,8 @@ Inspector、多用户、远程访问、医疗功能。它们继续由原 L3–L5
 - 每个轮次由执行器启动一个独立的沙箱 worker 子进程（沿用现有 Seatbelt 运行路径和
   受控请求校验）。worker 从 stdin 读取一次性请求，从 stdout 输出 NDJSON 事件。
   一轮一进程使取消和超时可以直接终止进程组，不依赖 Hermes 内部取消接口。
+- 代码分层沿用 zhao5：路由只做鉴权与 Pydantic 校验，会话、轮次和执行器在服务层，
+  无数据库层。路由不直接操作 worker 进程。
 - 会话历史保存在服务内存，由服务在每轮把历史传给 worker；worker 不保存状态，
   也不写入 Hermes 会话数据库。
 
@@ -205,6 +211,18 @@ queued ──> running ──> completed
 - 防重复：发送后按钮立即禁用直到终态；每次发送生成新的 `client_turn_id`。
 - 服务不可达或返回 401 时，页面显示“服务已停止或会话失效，请重新配对”。
 
+## 依赖
+
+- 新增 `fastapi`、`uvicorn`（不带 `[standard]` extras，仅 h11，不装 uvloop/websockets/
+  watchfiles）及其传递依赖 starlette、pydantic、pydantic-core、anyio、h11 等。
+  写入新的 `requirements-chat.txt`，与现有 requirements 一样固定版本和 macOS arm64 /
+  Linux x86_64 wheel 哈希，以 `--require-hashes --only-binary=:all:` 安装进实例 venv，
+  并纳入 L1 安装审计。具体版本在实现 PR 中经官方 PyPI 元数据核对后固定。
+- 关闭 FastAPI 自带的 `/docs`、`/redoc` 和 `/openapi.json` 路由：Swagger UI 会从外部
+  CDN 加载资源，与 CSP 和离线要求冲突。OpenAPI 由命令导出到仓库，作为接口契约评审，
+  并由测试核对导出文件与代码一致。
+- 不使用 FastAPI 的 CORS 中间件，不启用代理头信任。
+
 ## 数据、日志与清理
 
 - 正文只在服务内存中：会话历史、进行中轮次的增量和事件缓冲。不写磁盘，不提供
@@ -227,7 +245,8 @@ queued ──> running ──> completed
 | CHAT-04 | 真实 socket 负例：无 cookie、错 CSRF、错/缺 Origin、跨站 `Sec-Fetch-Site`、非法 Host、配对码过期/重用/超次；HTML/script 注入 fixture 经浏览器渲染后脚本标记不触发 |
 | CHAT-05 | `down` 后旧 cookie 失效、端点不可达、Ollama 进程不变；重启后页面显示历史丢失提示；日志扫描不含合成正文标记 |
 
-服务端、状态机和鉴权测试用标准库 `unittest` 与真实 loopback socket 完成，不新增依赖。
+服务端、状态机和鉴权测试用 `unittest` 启动真实 uvicorn loopback 服务，以标准库
+`http.client` 发请求，不另引入 httpx 或 pytest。
 注入渲染需要真实浏览器执行页面脚本；使用的浏览器自动化依赖须先固定来源、版本和哈希，
 在“浏览器负例”切片中单独提出，本文不预先引入。
 
@@ -246,6 +265,7 @@ queued ──> running ──> completed
 
 ## 待评审决策
 
+- 后端栈：FastAPI + 原生页面（本文推荐）、zhao5 全栈（加 Vue/Vite）或纯标准库。
 - 聊天接口与健康端点共用实例服务进程（本文推荐），还是另起独立进程。
 - 实例级单路推理直接拒绝（本文推荐），还是引入有界队列。
 - 上表默认限额是否合适，特别是首个增量 120 秒是否覆盖目标机器的模型冷加载。
