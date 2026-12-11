@@ -79,9 +79,11 @@ delivery.
 ## Pull requests
 
 - Prefer Draft PRs while work or validation is incomplete. Resolve routine
-  findings in the original PR. Use formal reports for execution, authorization,
-  privacy and persistence boundaries or high-severity findings. Document the
-  owner and target slice for deferred nonblocking findings.
+  findings in the original PR. Post every review as comments on the PR under
+  review; never open a separate review-report PR or add `docs/reviews/` files
+  for it. Reviews of execution, authorization, privacy and persistence
+  boundaries or high-severity findings use the same full format in the PR
+  comment. Document the owner and target slice for deferred nonblocking findings.
 - Use a clear title and include scope, design decisions, privacy/security
   impact, tests run, operational impact, and rollback notes.
 - Open the description with a plain-language Summary a human can read in a
