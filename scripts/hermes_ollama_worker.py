@@ -14,7 +14,7 @@ OUTPUT_LIMIT = 32
 STREAM_LIMIT = 64 * 1024
 SSE_DONE = re.compile(rb'data: \[DONE\]\r?\n\r?\n')
 SSE_DONE_MAX_BYTES = len(b'data: [DONE]\r\n\r\n')
-FAILURE_CODES = frozenset({'worker_failed', 'answer_mismatch', 'hermes_answer_mismatch', 'usage_invalid', 'completion_incomplete', 'history_mismatch', 'stream_incomplete', 'stream_callback_mismatch'})
+FAILURE_CODES = frozenset({'worker_failed', 'answer_mismatch', 'hermes_answer_mismatch', 'usage_invalid', 'completion_incomplete', 'history_mismatch', 'stream_incomplete', 'stream_callback_mismatch', 'tool_loop_failed', 'tool_proposal_rejected', 'tool_dispatch_rejected', 'tool_result_rejected'})
 
 
 def dialogue(messages):
@@ -92,6 +92,8 @@ def stream_reply(data):
 
 def run(payload):
     observed = {'status': 'fail', 'code': 'worker_failed', 'model_calls': 0, 'runtime_started': False}
+    if payload.get('tool'):
+        sys.path.insert(0, payload['project_scripts'])
     sys.path.insert(0, payload['source'])
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         try:
@@ -140,7 +142,7 @@ def run(payload):
                 agent = AIAgent(
                     base_url=URL.removesuffix('/chat/completions'), api_key='fixture-not-a-secret',
                     provider='openai', api_mode='chat_completions', model=payload['model'],
-                    enabled_toolsets=[], max_iterations=1, max_tokens=OUTPUT_LIMIT,
+                    enabled_toolsets=[], max_iterations=2 if payload.get('tool') else 1, max_tokens=OUTPUT_LIMIT,
                     request_overrides={'temperature': 0, 'extra_body': {'reasoning_effort': 'none'}},
                     quiet_mode=True, skip_memory=True, skip_context_files=True,
                     skip_background_review=True, session_id='synthetic-ollama-probe',
@@ -152,51 +154,57 @@ def run(payload):
                     agent._persist_disabled = True
                     agent.tools = []
                     agent.valid_tool_names = set()
-                    turns = payload.get('turns', 1)
-                    prompts = [PROMPT] if turns == 1 else [
-                        f'Synthetic marker {uuid.uuid4().hex}. {PROMPT}', FOLLOW_UP,
-                    ]
-                    history = []
-                    expected_history = []
-                    totals = {'input_tokens': 0, 'output_tokens': 0}
-                    for index, prompt in enumerate(prompts):
-                        expected = [*expected_history, {'role': 'user', 'content': prompt}]
-                        turn_start = observed['model_calls']
-                        reply = None
-                        result = agent.run_conversation(
-                            prompt, system_message='For this connectivity check, output only the requested character.',
-                            conversation_history=history, stream_callback=deltas.append if streaming else None,
-                            task_id=f'synthetic-ollama-probe-{index}',
-                        )
-                        expected = None
-                        if observed['code'] in ('history_mismatch', 'stream_incomplete'):
-                            return observed
-                        if streaming:
-                            observed['code'] = 'stream_incomplete'
-                            reply = stream_reply(captured)
-                            observed['code'] = 'stream_callback_mismatch'
-                            if ''.join(deltas).strip() != '4':
-                                return observed
-                        if observed['model_calls'] != turn_start + 1 or reply['choices'][0]['finish_reason'] != 'stop':
-                            observed['code'] = 'completion_incomplete'
-                            return observed
-                        if (reply['choices'][0]['message'].get('content') or '').strip() != '4':
-                            observed['code'] = 'answer_mismatch'
-                            return observed
-                        if (result.get('final_response') or '').strip() != '4':
-                            observed['code'] = 'hermes_answer_mismatch'
-                            return observed
-                        observed['code'] = 'usage_invalid'
-                        for key, count in usage_counts(reply).items():
-                            totals[key] += count
+                    if payload.get('tool'):
+                        from hermes_ollama_tool import tool_loop
+                        observed['code'] = 'tool_loop_failed'
+                        totals = tool_loop(agent, httpx.Client, send, payload['model'], observed)
                         observed['code'] = 'worker_failed'
-                        if index + 1 < len(prompts):
-                            history = dialogue(result['messages'])
-                            assistant = {'role': 'assistant', 'content': reply['choices'][0]['message']['content']}
-                            expected_history = [{'role': 'user', 'content': prompt}, assistant]
-                            if history != expected_history:
-                                observed['code'] = 'history_mismatch'
+                    else:
+                        turns = payload.get('turns', 1)
+                        prompts = [PROMPT] if turns == 1 else [
+                            f'Synthetic marker {uuid.uuid4().hex}. {PROMPT}', FOLLOW_UP,
+                        ]
+                        history = []
+                        expected_history = []
+                        totals = {'input_tokens': 0, 'output_tokens': 0}
+                        for index, prompt in enumerate(prompts):
+                            expected = [*expected_history, {'role': 'user', 'content': prompt}]
+                            turn_start = observed['model_calls']
+                            reply = None
+                            result = agent.run_conversation(
+                                prompt, system_message='For this connectivity check, output only the requested character.',
+                                conversation_history=history, stream_callback=deltas.append if streaming else None,
+                                task_id=f'synthetic-ollama-probe-{index}',
+                            )
+                            expected = None
+                            if observed['code'] in ('history_mismatch', 'stream_incomplete'):
                                 return observed
+                            if streaming:
+                                observed['code'] = 'stream_incomplete'
+                                reply = stream_reply(captured)
+                                observed['code'] = 'stream_callback_mismatch'
+                                if ''.join(deltas).strip() != '4':
+                                    return observed
+                            if observed['model_calls'] != turn_start + 1 or reply['choices'][0]['finish_reason'] != 'stop':
+                                observed['code'] = 'completion_incomplete'
+                                return observed
+                            if (reply['choices'][0]['message'].get('content') or '').strip() != '4':
+                                observed['code'] = 'answer_mismatch'
+                                return observed
+                            if (result.get('final_response') or '').strip() != '4':
+                                observed['code'] = 'hermes_answer_mismatch'
+                                return observed
+                            observed['code'] = 'usage_invalid'
+                            for key, count in usage_counts(reply).items():
+                                totals[key] += count
+                            observed['code'] = 'worker_failed'
+                            if index + 1 < len(prompts):
+                                history = dialogue(result['messages'])
+                                assistant = {'role': 'assistant', 'content': reply['choices'][0]['message']['content']}
+                                expected_history = [{'role': 'user', 'content': prompt}, assistant]
+                                if history != expected_history:
+                                    observed['code'] = 'history_mismatch'
+                                    return observed
                 finally:
                     agent.close()
             finally:
