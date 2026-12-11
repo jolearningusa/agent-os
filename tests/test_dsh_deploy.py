@@ -389,6 +389,21 @@ class HostAndInstallTests(unittest.TestCase):
             env = call.kwargs['env']
             self.assertTrue(env['PATH'].startswith(str(deploy.NODE_PREFIX / 'bin')))
 
+    def test_install_skips_dsh_git_hooks(self):
+        # Regression: DSH's lefthook postinstall fails inside a submodule, so
+        # pnpm install runs with CI=true (DSH's own skip switch). The build
+        # step keeps the operator's environment as it is.
+        with patch.dict(deploy.os.environ, {}, clear=False) as environ, \
+                patch.object(deploy.subprocess, 'run', return_value=Mock(returncode=0)) as sp:
+            environ.pop('CI', None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                deploy.build_dsh(Path('/n/node'), Path('/n/pnpm'))
+        install, build = sp.call_args_list
+        self.assertIn('install', install.args[0])
+        self.assertEqual(install.kwargs['env'].get('CI'), 'true')
+        self.assertIn('build', build.args[0])
+        self.assertNotIn('CI', build.kwargs['env'])
+
     def test_checksum_lookup_reads_shasums(self):
         import tempfile
         name = 'node-v24.9.0-darwin-x64.tar.gz'

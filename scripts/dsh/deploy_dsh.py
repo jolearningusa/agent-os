@@ -356,9 +356,15 @@ def build_dsh(node_bin, pnpm_bin, dry_run=False):
 
     env = node_env()
 
+    # DSH's root postinstall installs its own lefthook git hooks. That is for
+    # DSH developers, and it fails when DSH is a submodule (git keeps
+    # core.worktree in the submodule's common config). A deploy needs no git
+    # hooks, so skip it the way DSH itself does in CI. Other postinstall
+    # scripts, such as the subprocess spawn helper, still run.
+    install_env = dict(env, CI="true")
     print("  Running pnpm install (this may take several minutes)...")
     run([str(pnpm_bin), "install", "--frozen-lockfile"],
-        cwd=str(DSH_SUBMODULE), env=env)
+        cwd=str(DSH_SUBMODULE), env=install_env)
 
     print("  Running pnpm run build (this may take several minutes)...")
     run([str(pnpm_bin), "run", "build"],
