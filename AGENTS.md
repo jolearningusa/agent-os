@@ -18,6 +18,21 @@ When documentation and implementation disagree, reconcile them in the same
 change. For intentional product, architecture, API, privacy, or persistent-data
 changes, update the design first and then implement it.
 
+## Shared skills
+
+- `llm-agents/` is the `jolearningusa/llm-agents` submodule. Its
+  `shared/skills/` holds repo-agnostic agent skills (for example
+  `spec-writer` for design specs). Initialize it with
+  `git submodule update --init llm-agents`; checks and CI do not need it.
+- Before a task a shared skill covers, read that skill's `SKILL.md` and follow
+  its steps: knowledge gathering, the procedure, a session log, and the
+  self-learning pass when due. Logs and learnings are committed to llm-agents,
+  not here.
+- Knowledge specific to this repo lives in `docs/skill-knowledge/<skill>.md`;
+  update it here when a session needed a source that is missing.
+- This repo's own skills stay in `.claude/skills/`. Bump the submodule pin in
+  its own PR after the llm-agents change merges.
+
 ## Architecture boundaries
 
 - Keep project-owned interfaces around runtimes, models, tools, policy,

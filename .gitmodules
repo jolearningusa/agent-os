@@ -1,3 +1,6 @@
 [submodule "vendor/dsh"]
 	path = vendor/dsh
 	url = https://github.com/jolearningusa/deepseek-harness.git
+[submodule "llm-agents"]
+	path = llm-agents
+	url = https://github.com/jolearningusa/llm-agents.git
