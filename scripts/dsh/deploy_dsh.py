@@ -13,10 +13,15 @@ This script does not start DSH. It prepares the environment, verifies
 prerequisites, installs dependencies, builds the runtime, and prints
 the exact command to launch DSH. The operator reviews and runs it.
 
+The target must match the host: run the mac target on a Mac (Apple Silicon
+or Intel; the Node build is picked from the CPU), and windows-wsl or cloud-vm
+on Linux x64 or arm64.
+
 Prerequisites that this script checks but does not install:
-    - Python >= 3.13 (for Agent OS validation tools)
     - Git (for submodule access)
     - curl/wget (for Node download)
+    - Python >= 3.13 is checked as a warning only (Agent OS validation tools);
+      the deploy itself runs on the macOS system python3 (3.9+).
 
 Prerequisites that this script installs:
     - Node.js >= 24.9.0 (downloaded to ~/.local/agent-os/node)
@@ -27,6 +32,7 @@ Prerequisites that the operator installs separately:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -34,7 +40,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +50,8 @@ INSTALL_PREFIX = Path.home() / ".local" / "agent-os"
 NODE_PREFIX = INSTALL_PREFIX / "node"
 DSH_HOME = INSTALL_PREFIX / "dsh-home"
 SHELL_RC_SUGGESTION = "~/.bashrc or ~/.zshrc"
+NODE_MIN_VERSION = "24.9.0"
+PNPM_VERSION = "11.28.5"
 
 
 def read_json(path):
@@ -71,11 +78,11 @@ def detect_os():
     return system
 
 
-def run(cmd, cwd=None, check=True, capture=False):
+def run(cmd, cwd=None, check=True, capture=False, env=None):
     """Run a command, optionally capturing output."""
     if capture:
         result = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True
+            cmd, cwd=cwd, capture_output=True, text=True, env=env
         )
         if check and result.returncode != 0:
             print(f"FAIL: {' '.join(cmd)}", file=sys.stderr)
@@ -83,7 +90,7 @@ def run(cmd, cwd=None, check=True, capture=False):
             raise SystemExit(1)
         return result
     else:
-        result = subprocess.run(cmd, cwd=cwd)
+        result = subprocess.run(cmd, cwd=cwd, env=env)
         if check and result.returncode != 0:
             raise SystemExit(1)
         return result
@@ -162,76 +169,156 @@ def check_curl_or_wget():
     return True, "curl" if curl_ok else "wget"
 
 
-def install_node(target_config, dry_run=False):
-    """Download and extract Node.js to the local install prefix."""
-    url = target_config["node_install"]
-    arch = detect_arch()
-    os_name = detect_os()
+def check_host_matches_target(target_name, target_config):
+    """The target must describe the machine the script is running on.
 
+    The script installs into the local home directory, so running the mac
+    target on Linux (or the reverse) would download the wrong Node build.
+    """
+    os_name = detect_os()
     if os_name == "windows":
+        return False, "Windows host detected. Run this script inside WSL2."
+    expected = target_config["host_os"]
+    if os_name != expected:
+        return False, (
+            f"target '{target_name}' expects a {expected} host, "
+            f"but this machine is {os_name}"
+        )
+    arch = detect_arch()
+    if arch not in target_config["node_arches"]:
+        return False, (
+            f"CPU architecture '{arch}' is not supported by target "
+            f"'{target_name}' (supported: {', '.join(target_config['node_arches'])})"
+        )
+    return True, f"{os_name} {arch}"
+
+
+def resolve_node_url(target_config, arch=None):
+    """Fill the {arch} placeholder in the target's Node tarball URL."""
+    arch = arch or detect_arch()
+    if arch not in target_config["node_arches"]:
+        raise SystemExit(f"ERROR: unsupported CPU architecture '{arch}'")
+    return target_config["node_install"].format(arch=arch)
+
+
+def node_version(node_bin):
+    try:
+        result = subprocess.run(
+            [str(node_bin), "--version"], capture_output=True, text=True
+        )
+    except OSError:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def download(url, dest):
+    """Download with curl (or wget). Python's urllib on macOS often lacks CA
+    certificates for python.org builds, while the system curl always has them."""
+    if shutil.which("curl"):
+        run(["curl", "-fsSL", "--retry", "3", "-o", str(dest), url])
+    else:
+        run(["wget", "-q", "-O", str(dest), url])
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def expected_node_sha256(url, workdir):
+    """Look up the tarball's checksum in the release's SHASUMS256.txt."""
+    base, name = url.rsplit("/", 1)
+    sums = Path(workdir) / "SHASUMS256.txt"
+    download(f"{base}/SHASUMS256.txt", sums)
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == name:
+            return parts[0]
+    raise SystemExit(f"ERROR: {name} is not listed in {base}/SHASUMS256.txt")
+
+
+def install_node(target_config, dry_run=False):
+    """Download, verify, and extract Node.js to the local install prefix."""
+    if detect_os() == "windows":
         print("ERROR: On Windows, use WSL2. Run this script inside WSL.",
               file=sys.stderr)
         raise SystemExit(1)
 
+    url = resolve_node_url(target_config)
     node_bin = NODE_PREFIX / "bin" / "node"
     if node_bin.exists():
-        result = subprocess.run(
-            [str(node_bin), "--version"], capture_output=True, text=True
-        )
-        print(f"  Node already installed: {result.stdout.strip()}")
-        return node_bin
+        current = node_version(node_bin)
+        if current and compare_versions(current, NODE_MIN_VERSION):
+            print(f"  Node already installed: {current}")
+            return node_bin
+        print(f"  Existing Node at {NODE_PREFIX} is {current or 'broken'}; reinstalling.")
 
     if dry_run:
         print(f"  [dry-run] Would download Node.js from: {url}")
         print(f"  [dry-run] Would extract to: {NODE_PREFIX}")
         return None
 
-    print(f"  Downloading Node.js from: {url}")
     NODE_PREFIX.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=str(NODE_PREFIX.parent)) as tmp:
+        tarball = Path(tmp) / url.rsplit("/", 1)[1]
+        print(f"  Downloading Node.js from: {url}")
+        download(url, tarball)
+        expected = expected_node_sha256(url, tmp)
+        actual = sha256_file(tarball)
+        if actual != expected:
+            print(f"ERROR: checksum mismatch for {tarball.name}: "
+                  f"got {actual}, expected {expected}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"  Checksum OK ({actual[:12]})")
 
-    with tempfile.NamedTemporaryFile(suffix=".tar.xz", delete=False) as tmp:
-        urllib.request.urlretrieve(url, tmp.name)
-        tmp_path = tmp.name
+        print(f"  Extracting to: {NODE_PREFIX}")
+        if NODE_PREFIX.exists():
+            shutil.rmtree(NODE_PREFIX)
+        NODE_PREFIX.mkdir(parents=True)
+        run(["tar", "-xf", str(tarball), "-C", str(NODE_PREFIX),
+             "--strip-components=1"])
 
-    print(f"  Extracting to: {NODE_PREFIX}")
-    if NODE_PREFIX.exists():
-        shutil.rmtree(NODE_PREFIX)
-    NODE_PREFIX.mkdir(parents=True)
-
-    run(["tar", "-xf", tmp_path, "-C", str(NODE_PREFIX),
-         "--strip-components=1"])
-    os.unlink(tmp_path)
-
-    result = subprocess.run(
-        [str(node_bin), "--version"], capture_output=True, text=True
-    )
-    print(f"  Installed: {result.stdout.strip()}")
+    print(f"  Installed: {node_version(node_bin)}")
     return node_bin
 
 
+def node_env():
+    """Environment with the installed Node first on PATH and no corepack prompt."""
+    env = os.environ.copy()
+    env["PATH"] = f"{NODE_PREFIX / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    env["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
+    return env
+
+
 def install_pnpm(node_bin, dry_run=False):
-    """Enable pnpm via corepack."""
+    """Enable pnpm via corepack inside the installed Node prefix."""
     pnpm_bin = NODE_PREFIX / "bin" / "pnpm"
+    env = node_env()
     if pnpm_bin.exists():
         result = subprocess.run(
-            [str(pnpm_bin), "--version"], capture_output=True, text=True
+            [str(pnpm_bin), "--version"], capture_output=True, text=True,
+            env=env, cwd=str(DSH_SUBMODULE),
         )
-        print(f"  pnpm already installed: {result.stdout.strip()}")
-        return pnpm_bin
+        if result.returncode == 0 and result.stdout.strip() == PNPM_VERSION:
+            print(f"  pnpm already installed: {PNPM_VERSION}")
+            return pnpm_bin
 
     if dry_run:
-        print("  [dry-run] Would run: corepack enable && corepack prepare pnpm@11.28.5 --activate")
+        print(f"  [dry-run] Would run: corepack enable && corepack prepare pnpm@{PNPM_VERSION} --activate")
         return None
 
     corepack = NODE_PREFIX / "bin" / "corepack"
     print("  Enabling corepack...")
-    run([str(corepack), "enable"])
-    print("  Preparing pnpm 11.28.5...")
-    run([str(corepack), "prepare", "pnpm@11.28.5", "--activate"])
+    run([str(corepack), "enable", "--install-directory", str(NODE_PREFIX / "bin")],
+        env=env)
+    print(f"  Preparing pnpm {PNPM_VERSION}...")
+    run([str(corepack), "prepare", f"pnpm@{PNPM_VERSION}", "--activate"], env=env)
 
-    result = subprocess.run(
-        [str(pnpm_bin), "--version"], capture_output=True, text=True
-    )
+    result = run([str(pnpm_bin), "--version"], capture=True, env=env,
+                 cwd=str(DSH_SUBMODULE))
     print(f"  Installed: pnpm {result.stdout.strip()}")
     return pnpm_bin
 
@@ -267,8 +354,7 @@ def build_dsh(node_bin, pnpm_bin, dry_run=False):
         print("  [dry-run] Would run: pnpm run build")
         return
 
-    env = os.environ.copy()
-    env["PATH"] = f"{NODE_PREFIX / 'bin'}:{env.get('PATH', '')}"
+    env = node_env()
 
     print("  Running pnpm install (this may take several minutes)...")
     run([str(pnpm_bin), "install", "--frozen-lockfile"],
@@ -393,7 +479,8 @@ def cmd_deploy(args, config):
     # Step 2: Check prerequisites
     print("\n2. Checking prerequisites...")
     checks = [
-        ("Python", check_python()),
+        ("Host matches target", check_host_matches_target(target_name, target_config)),
+        ("Python (optional, Agent OS tools)", check_python()),
         ("Git", check_git()),
         ("HTTP client", check_curl_or_wget()),
     ]
@@ -408,7 +495,7 @@ def cmd_deploy(args, config):
 
     all_ok = True
     for name, (ok, msg) in checks:
-        status = "PASS" if ok else "SKIP" if "optional" in name.lower() else "FAIL"
+        status = "PASS" if ok else "WARN" if "optional" in name.lower() else "FAIL"
         print(f"   [{status}] {name}: {msg}")
         if not ok and "optional" not in name.lower():
             all_ok = False
@@ -424,7 +511,7 @@ def cmd_deploy(args, config):
         return
 
     # Step 3: Install Node.js
-    print("\n3. Installing Node.js >= 24.9.0...")
+    print(f"\n3. Installing Node.js >= {NODE_MIN_VERSION}...")
     os_name = detect_os()
     if os_name == "windows":
         print("   ERROR: On Windows, run this script inside WSL2.",
@@ -433,7 +520,7 @@ def cmd_deploy(args, config):
     node_bin = install_node(target_config)
 
     # Step 4: Install pnpm
-    print("\n4. Installing pnpm 11.28.5...")
+    print(f"\n4. Installing pnpm {PNPM_VERSION}...")
     pnpm_bin = install_pnpm(node_bin)
 
     # Step 5: Build DSH
