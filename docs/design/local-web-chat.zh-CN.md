@@ -27,16 +27,16 @@ Inspector、多用户、远程访问、医疗功能。它们继续由原 L3–L5
 | Discord / Slack 机器人 | 消息正文经第三方云端；需联网和 bot token；与 L23 网络隔离、CHAT-04 本地配对和 CHAT-05 正文仅内存相矛盾；第三方保留消息不受本项目控制 | 首版不用 |
 | Hermes 自带消息网关（Telegram/Discord/Slack 等） | 同上，且会把上游 Hermes 专属接口变成事实上的公共契约，违反适配层边界 | 首版不用 |
 | Open WebUI / LibreChat 等自托管聊天前端 | 默认直连 Ollama 或 OpenAI 兼容端点，绕过 Hermes 与适配层；自带数据库持久化正文；需要新增 Node/Python 大依赖并完成来源、哈希和安装审计 | 首版不用 |
-| 沿用 zhao5 全栈（FastAPI + Vue 3/Vite/TS） | 后端模式可复用；前端需引入 Node 工具链，须先固定来源、版本、哈希并完成安装审计，C1 只有一个聊天页，收益不抵成本 | 后续汇总界面再评估 |
-| 自建页面 + FastAPI 后端（沿用 zhao5 后端模式） | 新增 FastAPI/uvicorn 等 Python 依赖，需按哈希固定并审计；得到 Pydantic 契约与生成的 OpenAPI，便于后续汇总界面和其他 Agent 接入 | **推荐** |
+| 沿用 zhao5 全栈：FastAPI + Vue 3/Vite/TypeScript | 新增 Python 与 Node 依赖，须固定版本和哈希并纳入安装审计；得到 Pydantic 契约、生成的 OpenAPI 和组件化前端，可直接扩展为汇总多个 Agent 的界面 | **采用**（2026-12-11 用户选定） |
+| 自建原生页面 + FastAPI 后端 | 只新增 Python 依赖；界面扩展时仍需迁移到前端框架 | 备选 |
 | 自建页面 + 标准库 HTTP 服务 | 无新增依赖；路由、校验、SSE 需手写，没有生成的接口契约 | 备选 |
 
-推荐自建页面，后端沿用 zhao5 的 FastAPI 模式。理由：C1 的验收核心是安全边界和
-项目自有接口，而不是界面功能；现成产品要么把正文送出本机，要么绕过 Hermes，都需要
-改造到与自建相当的工作量才能通过 CHAT-04/05。后端使用 FastAPI，请求/响应由 Pydantic
-模型定义，OpenAPI 成为接口契约，与 zhao5 的“路由 → 服务”分层一致；页面仍是无构建
-步骤的原生 HTML/JS/CSS，符合计划中“优先使用无需新增前端工具链的最小页面”。
-汇总多个 Agent 的界面变复杂时，再按 zhao5 引入 Vue 3 + Vite，届时单独评审工具链。
+结论：自建，技术栈沿用 zhao5（2026-12-11 用户在三个选项中选定）。理由：C1 的验收核心
+是安全边界和项目自有接口；现成产品要么把正文送出本机，要么绕过 Hermes，都需要改造到
+与自建相当的工作量才能通过 CHAT-04/05。后端使用 FastAPI，请求/响应由 Pydantic 模型
+定义，OpenAPI 成为接口契约，分层与 zhao5 一致；前端使用 Vue 3 + Vite + TypeScript，
+与 zhao5 共享开发习惯，并为后续汇总界面打基础。计划要求新增 Node 工具链时先固定来源、
+版本、哈希并完成安装审计，见“依赖”。
 
 长期看，项目目标是在一个界面汇总所有 Agent 的对话。本文的会话/轮次/事件接口
 与具体运行时无关（见“运行时适配”），后续 DSH 或其他 Agent 可作为新的适配器接入
@@ -47,7 +47,7 @@ Inspector、多用户、远程访问、医疗功能。它们继续由原 L3–L5
 
 ```text
 浏览器 ──HTTP(loopback)──> 实例服务（harness up 启动，FastAPI + uvicorn）
-                              ├─ 静态页面 /, /app.js, /app.css
+                              ├─ Vite 构建的静态资源 /, /assets/*
                               ├─ 鉴权：配对、会话 cookie、CSRF、Host/Origin
                               ├─ 会话存储（仅内存）
                               └─ 轮次执行器 ──stdin/stdout NDJSON──> 沙箱 Hermes worker
@@ -61,6 +61,10 @@ Inspector、多用户、远程访问、医疗功能。它们继续由原 L3–L5
 - 每个轮次由执行器启动一个独立的沙箱 worker 子进程（沿用现有 Seatbelt 运行路径和
   受控请求校验）。worker 从 stdin 读取一次性请求，从 stdout 输出 NDJSON 事件。
   一轮一进程使取消和超时可以直接终止进程组，不依赖 Hermes 内部取消接口。
+- 代码位置：聊天前后端统一放在仓库根目录 `web-ui/` 下，按 zhao5 布局分为
+  `web-ui/backend/`（FastAPI 应用、服务层、`requirements-chat.txt`、测试）和
+  `web-ui/frontend/`（Vue 工程、lockfile、Vitest 测试），与现有 `scripts/` 的 harness
+  生命周期代码分开；`scripts/harness` 只负责启动该应用。
 - 代码分层沿用 zhao5：路由只做鉴权与 Pydantic 校验，会话、轮次和执行器在服务层，
   无数据库层。路由不直接操作 worker 进程。
 - 会话历史保存在服务内存，由服务在每轮把历史传给 worker；worker 不保存状态，
@@ -88,7 +92,7 @@ CSRF 校验（见“鉴权与跨站防护”）。
 
 | 方法与路径 | 作用 | 成功 |
 | --- | --- | --- |
-| `GET /` `/app.js` `/app.css` | 静态页面 | 200 |
+| `GET /` `/assets/*` | 前端构建产物 | 200 |
 | `POST /api/pair` | 提交配对码，建立浏览器会话 | 200，设置 cookie，返回 CSRF token |
 | `POST /api/logout` | 作废当前浏览器会话 | 204 |
 | `GET /api/state` | 实例启动 ID、限额、“历史仅内存”提示、会话列表 | 200 |
@@ -200,12 +204,17 @@ queued ──> running ──> completed
 
 ## 页面
 
-- 三个静态文件，随仓库提交：`index.html`、`app.js`、`app.css`。无构建、无第三方库、
-  无外部资源请求；不使用内联脚本，以便 CSP 禁止内联执行。
+- 前端位于 `web-ui/frontend/`，Vue 3 单文件组件 + TypeScript，Vite 构建为 `index.html` 和
+  `assets/` 下带哈希的 JS/CSS，由实例服务直接提供。不使用 nginx 或独立前端进程；
+  构建产物不引用外部 CDN、字体或图片，不生成内联脚本，CSP 可保持 `script-src 'self'`。
+  使用 Vue 运行时构建（模板预编译），不需要 `unsafe-eval`。
+- 开发时 `npm run dev` 的 Vite dev server 通过 proxy 把 `/api` 转发到实例服务，并改写
+  Host/Origin 为实例地址；该模式仅用于开发，Origin 白名单不因此放宽。
 - 布局：左侧会话列表与“新建会话”，右侧消息区，底部输入框、发送与取消按钮。
   顶部常驻提示“历史只保存在本次服务内存中，停止或重启后丢失”。
-- 渲染：模型和用户文本一律通过 `textContent` 插入，不使用 `innerHTML`，不解析
-  Markdown，满足 L44 的文本安全渲染要求。
+- 渲染：模型和用户文本一律使用 Vue 文本插值（`{{ }}`，自动转义），禁止 `v-html` 和
+  直接操作 `innerHTML`（ESLint `vue/no-v-html` 设为 error），不解析 Markdown，满足
+  L44 的文本安全渲染要求。
 - 状态显示：发送中、生成中（流式追加）、完成、失败（含错误码对应提示）、已取消。
   未完成回复以不同样式标注。
 - 防重复：发送后按钮立即禁用直到终态；每次发送生成新的 `client_turn_id`。
@@ -213,15 +222,29 @@ queued ──> running ──> completed
 
 ## 依赖
 
+后端（Python）：
+
 - 新增 `fastapi`、`uvicorn`（不带 `[standard]` extras，仅 h11，不装 uvloop/websockets/
   watchfiles）及其传递依赖 starlette、pydantic、pydantic-core、anyio、h11 等。
-  写入新的 `requirements-chat.txt`，与现有 requirements 一样固定版本和 macOS arm64 /
+  写入新的 `web-ui/backend/requirements-chat.txt`，与现有 requirements 一样固定版本和 macOS arm64 /
   Linux x86_64 wheel 哈希，以 `--require-hashes --only-binary=:all:` 安装进实例 venv，
   并纳入 L1 安装审计。具体版本在实现 PR 中经官方 PyPI 元数据核对后固定。
 - 关闭 FastAPI 自带的 `/docs`、`/redoc` 和 `/openapi.json` 路由：Swagger UI 会从外部
   CDN 加载资源，与 CSP 和离线要求冲突。OpenAPI 由命令导出到仓库，作为接口契约评审，
   并由测试核对导出文件与代码一致。
 - 不使用 FastAPI 的 CORS 中间件，不启用代理头信任。
+
+前端（Node）：
+
+- 依赖与 zhao5 对齐：运行时只有 `vue`；开发依赖为 `vite`、`@vitejs/plugin-vue`、
+  `typescript`、`vue-tsc`、`eslint` + `eslint-plugin-vue`、`vitest` + `@vue/test-utils`
+  + `jsdom`。不引入 UI 组件库、状态库或路由（单页足够）。
+- `package.json` 使用精确版本，提交 `package-lock.json`（含 sha512 integrity），安装只用
+  `npm ci --ignore-scripts`；Node 版本在 `.nvmrc` 和 `engines` 中固定。
+- 运行聊天的用户不需要 Node：`harness install` 在安装审计后执行构建，或使用仓库 CI
+  构建并核对哈希的产物（实现 PR 二选一并说明）。构建产物的文件哈希写入安装收据，
+  服务启动时校验，不符则拒绝启动。
+- 依赖升级单独 PR，附 lockfile diff 与 `npm audit` 结果。
 
 ## 数据、日志与清理
 
@@ -247,25 +270,27 @@ queued ──> running ──> completed
 
 服务端、状态机和鉴权测试用 `unittest` 启动真实 uvicorn loopback 服务，以标准库
 `http.client` 发请求，不另引入 httpx 或 pytest。
-注入渲染需要真实浏览器执行页面脚本；使用的浏览器自动化依赖须先固定来源、版本和哈希，
-在“浏览器负例”切片中单独提出，本文不预先引入。
+前端组件和 API 客户端用 Vitest 测试（状态显示、重复点击、错误码提示、文本插值转义）。
+注入渲染与关键页面流程按 zhao5 的做法用 Playwright 在真实浏览器验证；Playwright 版本
+在“浏览器负例”切片中固定。
 
 ## 实现切片
 
 沿用计划中 C1 的三段划分，每段一个 PR，前一个合并后再开始下一个：
 
 1. 本文：接口设计（C1a）。
-2. 最小聊天闭环（C1b）：实例服务接口、轮次执行器、mock worker、静态页面，
+2. 最小聊天闭环（C1b）：FastAPI 实例服务接口、轮次执行器、mock worker、Vue 页面与
+   固定的前后端依赖，
    以 mock 覆盖 CHAT-02/03 的确定性部分和 CHAT-04 的 HTTP 负例；随后在 L22/L23
    通过后接入真实 Hermes worker，补 CHAT-01/02/05 实机证据。
-3. 浏览器负例（C1c）：固定浏览器自动化依赖，完成注入渲染与页面状态的浏览器验证。
+3. 浏览器负例（C1c）：固定 Playwright 版本，完成注入渲染与页面状态的浏览器验证。
 
 真实路径在 L23 网络隔离、L36 文件/工具边界通过前保持 blocked，只能用 mock 开发，
 不能宣称本地真实聊天可用。
 
 ## 待评审决策
 
-- 后端栈：FastAPI + 原生页面（本文推荐）、zhao5 全栈（加 Vue/Vite）或纯标准库。
+- 前端构建产物由安装时构建还是由 CI 构建后校验哈希提供。
 - 聊天接口与健康端点共用实例服务进程（本文推荐），还是另起独立进程。
 - 实例级单路推理直接拒绝（本文推荐），还是引入有界队列。
 - 上表默认限额是否合适，特别是首个增量 120 秒是否覆盖目标机器的模型冷加载。
