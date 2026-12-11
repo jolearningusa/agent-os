@@ -61,8 +61,30 @@ class PredefinedConfigTests(unittest.TestCase):
 
     def test_wsl_and_cloud_vm_share_linux_build(self):
         targets = self.config['targets']
-        self.assertIn('linux-x64', targets['windows-wsl']['node_install'])
-        self.assertIn('linux-x64', targets['cloud-vm']['node_install'])
+        self.assertIn('linux-{arch}', targets['windows-wsl']['node_install'])
+        self.assertIn('linux-{arch}', targets['cloud-vm']['node_install'])
+
+    def test_mac_supports_apple_silicon_and_intel(self):
+        mac = self.config['targets']['mac']
+        self.assertEqual(mac['host_os'], 'mac')
+        self.assertEqual(set(mac['node_arches']), {'arm64', 'x64'})
+        self.assertEqual(
+            deploy.resolve_node_url(mac, 'arm64'),
+            'https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-arm64.tar.gz',
+        )
+        self.assertEqual(
+            deploy.resolve_node_url(mac, 'x64'),
+            'https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-x64.tar.gz',
+        )
+
+    def test_unsupported_arch_is_rejected(self):
+        with self.assertRaises(SystemExit):
+            deploy.resolve_node_url(self.config['targets']['mac'], 'ppc64')
+
+    def test_script_constants_match_config(self):
+        req = self.config['runtime_requirements']
+        self.assertEqual(req['node'], '>=' + deploy.NODE_MIN_VERSION)
+        self.assertEqual(req['pnpm'], deploy.PNPM_VERSION)
 
     def test_only_web_profile_has_a_port(self):
         profiles = self.config['profiles']
@@ -230,6 +252,7 @@ class CliTests(unittest.TestCase):
 
     def test_check_only_installs_nothing(self):
         with patch.object(deploy, 'verify_submodule', return_value=(True, 'ok')), \
+                patch.object(deploy, 'check_host_matches_target', return_value=(True, 'host')), \
                 patch.object(deploy, 'check_python', return_value=(True, 'python 3.13')), \
                 patch.object(deploy, 'check_git', return_value=(True, 'git')), \
                 patch.object(deploy, 'check_curl_or_wget', return_value=(True, 'curl')), \
@@ -248,8 +271,9 @@ class CliTests(unittest.TestCase):
 
     def test_check_only_fails_when_a_required_prerequisite_is_missing(self):
         with patch.object(deploy, 'verify_submodule', return_value=(True, 'ok')), \
-                patch.object(deploy, 'check_python', return_value=(False, 'needs >= 3.13')), \
-                patch.object(deploy, 'check_git', return_value=(True, 'git')), \
+                patch.object(deploy, 'check_host_matches_target', return_value=(True, 'host')), \
+                patch.object(deploy, 'check_python', return_value=(True, 'python 3.13')), \
+                patch.object(deploy, 'check_git', return_value=(False, 'git not found')), \
                 patch.object(deploy, 'check_curl_or_wget', return_value=(True, 'curl')), \
                 patch.object(deploy, 'install_node') as node:
             code, _, err = self.capture(['mac', '--check-only'])
@@ -273,14 +297,15 @@ class CliTests(unittest.TestCase):
                 patch.object(deploy, 'check_command', return_value=(False, 'no docker')), \
                 patch.object(deploy, 'detect_os', return_value='windows'), \
                 patch.object(deploy, 'install_node') as node:
-            code, _, err = self.capture(['windows-wsl', '--profile', 'sdk'])
+            code, out, err = self.capture(['windows-wsl', '--profile', 'sdk'])
         self.assertEqual(code, 1)
-        self.assertIn('WSL2', err)
+        self.assertIn('WSL2', out + err)
         node.assert_not_called()
 
     def test_full_deploy_runs_steps_in_order_and_prints_launch_command(self):
         calls = []
         with patch.object(deploy, 'verify_submodule', return_value=(True, 'ok')), \
+                patch.object(deploy, 'check_host_matches_target', return_value=(True, 'host')), \
                 patch.object(deploy, 'check_python', return_value=(True, 'python 3.13')), \
                 patch.object(deploy, 'check_git', return_value=(True, 'git')), \
                 patch.object(deploy, 'check_curl_or_wget', return_value=(True, 'curl')), \
@@ -301,6 +326,7 @@ class CliTests(unittest.TestCase):
 
     def test_port_override_reaches_launch_command(self):
         with patch.object(deploy, 'verify_submodule', return_value=(True, 'ok')), \
+                patch.object(deploy, 'check_host_matches_target', return_value=(True, 'host')), \
                 patch.object(deploy, 'check_python', return_value=(True, 'python 3.13')), \
                 patch.object(deploy, 'check_git', return_value=(True, 'git')), \
                 patch.object(deploy, 'check_curl_or_wget', return_value=(True, 'curl')), \
@@ -314,6 +340,81 @@ class CliTests(unittest.TestCase):
                 patch.object(deploy, 'print_launch_command') as launch:
             self.capture(['mac', '--profile', 'web', '--port', '4090'])
         self.assertEqual(launch.call_args[0][1], 4090)
+
+
+class HostAndInstallTests(unittest.TestCase):
+    def setUp(self):
+        self.config = load(CONFIG)
+
+    def host(self, os_name, arch, target):
+        with patch.object(deploy, 'detect_os', return_value=os_name), \
+                patch.object(deploy, 'detect_arch', return_value=arch):
+            return deploy.check_host_matches_target(target, self.config['targets'][target])
+
+    def test_intel_and_apple_silicon_macs_pass(self):
+        self.assertTrue(self.host('mac', 'x64', 'mac')[0])
+        self.assertTrue(self.host('mac', 'arm64', 'mac')[0])
+
+    def test_mac_target_on_linux_is_rejected(self):
+        ok, msg = self.host('linux', 'x64', 'mac')
+        self.assertFalse(ok)
+        self.assertIn('expects a mac host', msg)
+
+    def test_linux_target_on_mac_is_rejected(self):
+        self.assertFalse(self.host('mac', 'arm64', 'cloud-vm')[0])
+
+    def test_arm_cloud_vm_passes(self):
+        self.assertTrue(self.host('linux', 'arm64', 'cloud-vm')[0])
+
+    def test_host_mismatch_stops_before_install(self):
+        with patch.object(deploy, 'verify_submodule', return_value=(True, 'ok')), \
+                patch.object(deploy, 'detect_os', return_value='linux'), \
+                patch.object(deploy, 'detect_arch', return_value='x64'), \
+                patch.object(deploy, 'check_command', return_value=(True, 'x')), \
+                patch.object(deploy, 'install_node') as node:
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as ctx:
+                    deploy.main(['mac'])
+        self.assertEqual(ctx.exception.code, 1)
+        node.assert_not_called()
+
+    def test_build_passes_node_path_to_pnpm(self):
+        # Regression: build_dsh used to call run(..., env=env) without run() accepting env.
+        with patch.object(deploy.subprocess, 'run', return_value=Mock(returncode=0)) as sp:
+            with contextlib.redirect_stdout(io.StringIO()):
+                deploy.build_dsh(Path('/n/node'), Path('/n/pnpm'))
+        self.assertEqual(sp.call_count, 2)
+        for call in sp.call_args_list:
+            env = call.kwargs['env']
+            self.assertTrue(env['PATH'].startswith(str(deploy.NODE_PREFIX / 'bin')))
+
+    def test_install_skips_dsh_git_hooks(self):
+        # Regression: DSH's lefthook postinstall fails inside a submodule, so
+        # pnpm install runs with CI=true (DSH's own skip switch). The build
+        # step keeps the operator's environment as it is.
+        with patch.dict(deploy.os.environ, {}, clear=False) as environ, \
+                patch.object(deploy.subprocess, 'run', return_value=Mock(returncode=0)) as sp:
+            environ.pop('CI', None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                deploy.build_dsh(Path('/n/node'), Path('/n/pnpm'))
+        install, build = sp.call_args_list
+        self.assertIn('install', install.args[0])
+        self.assertEqual(install.kwargs['env'].get('CI'), 'true')
+        self.assertIn('build', build.args[0])
+        self.assertNotIn('CI', build.kwargs['env'])
+
+    def test_checksum_lookup_reads_shasums(self):
+        import tempfile
+        name = 'node-v24.9.0-darwin-x64.tar.gz'
+
+        def fake_download(url, dest):
+            Path(dest).write_text(f'abc123  {name}\ndef456  other.tar.gz\n', encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(deploy, 'download', side_effect=fake_download):
+            got = deploy.expected_node_sha256(f'https://nodejs.org/dist/v24.9.0/{name}', tmp)
+        self.assertEqual(got, 'abc123')
 
 
 class LaunchCommandTests(unittest.TestCase):

@@ -32,8 +32,13 @@
   },
   "targets": {
     "mac": {
-      "description": "macOS (arm64 or x64) native",
-      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-arm64.tar.gz",
+      "description": "macOS native (Apple Silicon arm64 or Intel x64)",
+      "host_os": "mac",
+      "node_arches": [
+        "arm64",
+        "x64"
+      ],
+      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-{arch}.tar.gz",
       "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
       "dsh_home": "~/.local/agent-os/dsh-home",
       "env_exports": [
@@ -43,7 +48,12 @@
     },
     "windows-wsl": {
       "description": "Windows via WSL2 (Ubuntu)",
-      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-x64.tar.xz",
+      "host_os": "linux",
+      "node_arches": [
+        "x64",
+        "arm64"
+      ],
+      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-{arch}.tar.xz",
       "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
       "dsh_home": "~/.local/agent-os/dsh-home",
       "env_exports": [
@@ -52,8 +62,13 @@
       ]
     },
     "cloud-vm": {
-      "description": "Cloud VM (Ubuntu 24.04 LTS, x64)",
-      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-x64.tar.xz",
+      "description": "Cloud VM (Ubuntu 24.04 LTS, x64 or arm64)",
+      "host_os": "linux",
+      "node_arches": [
+        "x64",
+        "arm64"
+      ],
+      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-{arch}.tar.xz",
       "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
       "dsh_home": "~/.local/agent-os/dsh-home",
       "env_exports": [
