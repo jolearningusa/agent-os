@@ -79,11 +79,20 @@ delivery.
 ## Pull requests
 
 - Prefer Draft PRs while work or validation is incomplete. Resolve routine
-  findings in the original PR. Use formal reports for execution, authorization,
-  privacy and persistence boundaries or high-severity findings. Document the
-  owner and target slice for deferred nonblocking findings.
+  findings in the original PR. Post every review as comments on the PR under
+  review; never open a separate review-report PR or add `docs/reviews/` files
+  for it. Reviews of execution, authorization, privacy and persistence
+  boundaries or high-severity findings use the same full format in the PR
+  comment. Document the owner and target slice for deferred nonblocking findings.
 - Use a clear title and include scope, design decisions, privacy/security
   impact, tests run, operational impact, and rollback notes.
+- Open the description with a plain-language Summary a human can read in a
+  minute: what the PR is about, then what changed, one line per file or area.
+- Include an Evidence section with the actual output of the CLI commands that
+  show the change working (and failing before the fix, for bug fixes), or a
+  screenshot of web results for UI changes. Paste real output trimmed to the
+  relevant lines, not just "tests pass". Label author-reported or unrun
+  evidence as such. Review-report PRs show the commands they reran.
 - Apply labels matching the content, such as `enhancement`, `bug`,
   `documentation`, `security`, `privacy`, and the implementation language.
 - Include dated user requests and followed instructions in Prompt history;

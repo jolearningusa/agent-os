@@ -151,6 +151,11 @@ coverage in addition to unit tests.
 Open PRs as Drafts until implementation and required validation are complete.
 Every PR description should include:
 
+- a plain-language Summary first: what the PR is about and what changed, one
+  line per file or area, readable by a human in about a minute;
+- an Evidence section with real CLI output (trimmed to the relevant lines) or
+  web screenshots showing the change working, and for bug fixes the same check
+  failing before the fix; mark author-reported or unrun evidence;
 - purpose and bounded scope;
 - design or architecture links;
 - important implementation decisions;
