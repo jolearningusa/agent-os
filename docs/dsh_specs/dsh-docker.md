@@ -76,8 +76,12 @@ actually opens.
   keys, and other projects are not mounted.
 - The container runs as the unprivileged `node` user with all Linux
   capabilities dropped and `no-new-privileges`.
-- DSH's own sandbox (bubblewrap, then Landlock) may be unavailable inside a
-  container. The container stays the boundary either way.
+- DSH runs each agent shell command under bubblewrap. Docker's default
+  seccomp filter and masked `/proc` paths block bubblewrap, and DSH's Landlock
+  helper is not built for linux-arm64, so the service sets
+  `seccomp:unconfined` and `systempaths=unconfined` (user decision
+  2026-12-12). Under bubblewrap, commands can write only `/workspace` and temp
+  areas; the DSH install is read-only. The container is the outer boundary.
 - No secrets in the repository: `.env` and `.local/docker/` are gitignored.
 
 ## Failure modes
@@ -87,7 +91,7 @@ actually opens.
 | Submodule not initialized | Build fails at `pnpm install` (no `package.json`). |
 | No IPv4 address found | Entrypoint exits with a message asking for `DSH_BIND_HOST`. |
 | Port 3080 in use on the Mac | `docker compose up` fails; set `DSH_PORT`. |
-| DSH not serving | Healthcheck marks the container `unhealthy`; `restart: unless-stopped` restarts it if the process exits. |
+| DSH not serving (5xx or no answer on `/`) | Healthcheck marks the container `unhealthy`; `restart: unless-stopped` restarts it if the process exits. |
 | Ollama not running on the Mac | DSH reports a provider connection error in the chat. |
 
 ## Acceptance criteria
@@ -96,8 +100,11 @@ actually opens.
   `127.0.0.1` only.
 - AC-2: `docker compose up -d --build` on the Mac Studio builds the image and
   the `dsh` container reaches `healthy`.
-- AC-3: `curl http://localhost:3080/` from the Mac returns 200, and the port
-  is not reachable from the LAN address.
+- AC-3: `curl http://localhost:3080/` from the Mac answers (401 without the
+  login token, 303 with it), and the port is not reachable from the LAN
+  address.
+- AC-6: Inside the container, the bubblewrap probe exits 0, a write to
+  `/workspace` succeeds, and a write to `/opt/dsh` fails as read-only.
 - AC-4: A chat sent through the UI with Ollama on the Mac gets a reply, and a
   session file appears under `DSH_HOME_DIR` on the Mac.
 - AC-5: `docker compose down` stops the container; the host folders keep the
@@ -109,7 +116,7 @@ actually opens.
 python3 -m unittest tests.test_dsh_docker -v
 docker compose config --quiet
 docker compose up -d --build && docker compose ps
-curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3080/
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3080/   # 401 without token
 docker compose down
 ```
 
