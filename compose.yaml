@@ -1,0 +1,57 @@
+# Agent OS local services. Start everything with `docker compose up -d`.
+# DSH is the first service; later services (for example a session-logging
+# backend) go beside it as new blocks under `services:` and reach each other
+# by service name on the `agent-os` network.
+# Spec: docs/dsh_specs/dsh-docker.md
+name: agent-os
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  dsh:
+    image: agent-os-dsh:local
+    build:
+      context: .
+      dockerfile: docker/dsh/Dockerfile
+    restart: unless-stopped
+    environment:
+      DSH_HOME: /data/dsh-home
+      DSH_PORT: "3080"
+      DSH_PUBLIC_PORT: ${DSH_PORT:-3080}
+      # Model provider. For Ollama on the Mac use
+      # http://host.docker.internal:11434/v1 (Ollama keeps the Mac GPU).
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    ports:
+      # Loopback only: nothing on the LAN can reach DSH.
+      - "127.0.0.1:${DSH_PORT:-3080}:3080"
+    volumes:
+      # Chat history, settings and profiles. A host folder, so other services
+      # (and you) can read sessions without going through DSH.
+      - ${DSH_HOME_DIR:-./.local/docker/dsh-home}:/data/dsh-home
+      # The only host folder DSH can read or write.
+      - ${DSH_WORKSPACE:-./.local/docker/workspace}:/workspace
+    extra_hosts:
+      # Built in on Docker Desktop and OrbStack; added for Linux hosts.
+      - "host.docker.internal:host-gateway"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "/usr/local/lib/dsh-healthcheck.mjs"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    logging: *default-logging
+
+networks:
+  agent-os:
+    name: agent-os

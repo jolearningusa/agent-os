@@ -8,3 +8,7 @@ __pycache__/
 vendor/dsh/node_modules/
 vendor/dsh/dist/
 vendor/dsh/.dsh/
+
+# docker compose: local env file and mounted DSH data/workspace.
+.env
+.local/docker/

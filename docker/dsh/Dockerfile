@@ -1,0 +1,38 @@
+# DeepSeek Harness (DSH) web UI in a container.
+# Build context is the agent-os repository root (see compose.yaml), so the
+# pinned vendor/dsh submodule is the only DSH source that goes in.
+# Spec: docs/dsh_specs/dsh-docker.md
+
+# Node version matches dsh.lock.json upstream_runtime (>=24.9.0).
+ARG NODE_IMAGE=node:24.9.0-bookworm
+FROM ${NODE_IMAGE}
+
+ARG PNPM_VERSION=11.28.5
+
+# git: some DSH build scripts read repository metadata.
+# bubblewrap: DSH's preferred Linux sandbox runner for tool commands.
+# tini: forwards signals so `docker compose down` stops DSH cleanly.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git bubblewrap tini \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate
+
+WORKDIR /opt/dsh
+COPY --chown=node:node vendor/dsh/ /opt/dsh/
+RUN chown node:node /opt/dsh
+USER node
+
+# CI=true skips DSH's lefthook git-hook install (developer-only, and the copy
+# has no .git), the same way scripts/dsh/deploy_dsh.py installs on a Mac.
+RUN CI=true pnpm install --frozen-lockfile \
+ && pnpm run build
+
+COPY --chmod=0755 docker/dsh/entrypoint.sh /usr/local/bin/dsh-entrypoint
+COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs
+
+ENV DSH_HOME=/data/dsh-home \
+    DSH_PORT=3080
+EXPOSE 3080
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/dsh-entrypoint"]
