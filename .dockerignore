@@ -1,0 +1,10 @@
+# Only vendor/dsh and docker/ are copied into images.
+**/.git
+**/node_modules
+.local
+.env
+vendor/dsh/dist
+vendor/dsh/.dsh
+llm-agents
+docs
+tests
