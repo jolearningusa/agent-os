@@ -42,6 +42,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+      # DSH runs each agent shell command under bubblewrap (bwrap), which must
+      # create user/pid namespaces and mount a fresh /proc. Docker's default
+      # seccomp filter blocks the namespace calls and its masked /proc paths
+      # block the mount, so DSH would refuse every command. The container
+      # still runs as a non-root user with no capabilities.
+      - seccomp:unconfined
+      - systempaths=unconfined
     networks:
       - agent-os
     healthcheck:
