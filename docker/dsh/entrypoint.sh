@@ -21,13 +21,24 @@ if [ -z "$bind_host" ]; then
 fi
 printf '%s\n' "$bind_host" > /tmp/dsh-bind-host
 
+# compose passes unset provider settings as empty strings; DSH treats an empty
+# DEEPSEEK_BASE_URL as an invalid URL, so drop empty ones.
+for var in DEEPSEEK_BASE_URL DEEPSEEK_API_KEY; do
+  eval "val=\${$var-}"
+  [ -n "$val" ] || unset "$var"
+done
+
 mkdir -p "$DSH_HOME"
 public_port="${DSH_PUBLIC_PORT:-$DSH_PORT}"
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open http://localhost:${public_port}/" >&2
 
 # Run from /workspace so the agent's default working directory is the
 # mounted workspace, not the DSH install. tsx is loaded by absolute path
-# because Node resolves --import from the current directory.
+# because Node resolves --import from the current directory. tsx also reads
+# tsconfig.json from the current directory for DSH's package path aliases
+# (without them @deepseek-ai/cordis resolves to the wrong build and startup
+# fails), so point it at DSH's own tsconfig.
+export TSX_TSCONFIG_PATH="${TSX_TSCONFIG_PATH:-/opt/dsh/tsconfig.json}"
 exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   /opt/dsh/apps/cli/src/bin.ts web \
   --host "$bind_host" --port "$DSH_PORT" --no-open \

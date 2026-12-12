@@ -23,10 +23,19 @@ COPY --chown=node:node vendor/dsh/ /opt/dsh/
 RUN chown node:node /opt/dsh
 USER node
 
+# The image has no .git (.dockerignore), so DSH's build cannot run
+# `git rev-parse HEAD`; give it the pinned commit from dsh.lock.json instead.
+COPY dsh.lock.json /tmp/dsh.lock.json
+
+# DSH_GATE_CONCURRENCY: DSH runs its type checks in parallel, one per CPU;
+# on Docker Desktop's default 8 GB VM that gets tsc OOM-killed. Two workers fit.
+ARG DSH_GATE_CONCURRENCY=2
+
 # CI=true skips DSH's lefthook git-hook install (developer-only, and the copy
 # has no .git), the same way scripts/dsh/deploy_dsh.py installs on a Mac.
 RUN CI=true pnpm install --frozen-lockfile \
- && pnpm run build
+ && DSH_CLIENT_COMMIT_HASH="$(node -p "require('/tmp/dsh.lock.json').commit")" \
+    DSH_GATE_CONCURRENCY="${DSH_GATE_CONCURRENCY}" pnpm run build
 
 COPY --chmod=0755 docker/dsh/entrypoint.sh /usr/local/bin/dsh-entrypoint
 COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs
