@@ -50,3 +50,4 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 | Spec | Status |
 |---|---|
 | [DSH local end-to-end test environment](dsh-local-e2e.md) | Draft |
+| [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md) | Draft |
