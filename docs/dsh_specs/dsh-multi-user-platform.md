@@ -30,9 +30,11 @@ DSH itself is not changed. Each person runs the same `agent-os-dsh` image that
 per person is enough, and stronger isolation (gVisor, then microVMs) is a
 runtime switch for when untrusted outsiders use it.
 
-The platform runs on **its own VM**, not on either zhao5 machine, and deploys
-itself from `main` the same way zhao5's staging does. See
-[Deployment](#deployment).
+The first host is a spare machine at home (the user's 64 GB Windows PC,
+ideally reinstalled with Ubuntu), reached through Cloudflare Tunnel with no
+open router ports, and deployed automatically from `main`. Not the Mac Studio
+that holds personal files, and not the zhao5 servers. A rented server
+(Hetzner) is the later move. See [Deployment](#deployment).
 
 ## Purpose
 
@@ -55,8 +57,8 @@ Non-goals:
   login, the conversation list and admin (see the parked web-ui decision in
   PR 72).
 - Public sign-up or billing. Users are invited by an admin.
-- Running on the zhao5 VMs (see [Deployment](#deployment)).
-- Kubernetes. One VM with Docker Compose, plus containers that `userd`
+- Running on the zhao5 servers (see [Deployment](#deployment)).
+- Kubernetes. One host with Docker Compose, plus containers that `userd`
   creates, is enough for tens of users.
 
 ## Options considered
@@ -73,7 +75,7 @@ Non-goals:
 
 | Option | Speed for git/builds | Durability | Verdict |
 |---|---|---|---|
-| **Per-person Docker volume, nightly snapshot to object storage** | Local disk | Snapshot + VM disk snapshot | **Chosen.** |
+| **Per-person Docker volume, nightly snapshot to object storage** | Local disk | Snapshot + off-host copy | **Chosen.** |
 | Object storage mounted as a filesystem (s3fs) | Slow, no real POSIX locking | High | Rejected: `git`, `pnpm` and compilers behave badly on it. |
 | Host folders under one path | Local disk | Same as volume | Acceptable alternative; volumes are easier to quota and back up. |
 
@@ -210,7 +212,7 @@ may become one binary later.
 | Model | `DEEPSEEK_BASE_URL` = privacy-gateway; `DEEPSEEK_API_KEY` = a per-user token the privacy gateway maps to the real key, so usage is counted per person |
 
 On the seccomp exception: `compose.yaml` turns off Docker's seccomp filter so
-DSH's `bwrap` can run shell commands. On a shared VM that widens the kernel
+DSH's `bwrap` can run shell commands. On a shared host that widens the kernel
 surface for every person. Once the sandbox farm's S1 slice moves tool
 execution into sandboxes, the per-person DSH no longer runs `bwrap` and
 `userd` drops the exception. Until then the platform is for trusted invited
@@ -282,10 +284,10 @@ Multi-user changes:
 
 | Data | Where | Backup |
 |---|---|---|
-| Users, teams, gateway sessions, session index, shares | `postgres` volume `pg-data` | Nightly `pg_dump` to a bucket off the VM (zhao5's `backup-production.sh` pattern) |
-| Chat history (source of truth) | `dsh-home-<user_id>` | Nightly snapshot to MinIO + VM disk snapshot |
+| Users, teams, gateway sessions, session index, shares | `postgres` volume `pg-data` | Nightly `pg_dump` copied off the host (zhao5's `backup-production.sh` pattern) |
+| Chat history (source of truth) | `dsh-home-<user_id>` | Nightly snapshot to MinIO, copied off the host |
 | Files the agent works on | `ws-<user_id>` | Nightly `tar.zst` to MinIO `agentos-workspaces/<user_id>/`, keep 7 |
-| Artifacts | MinIO `agentos-artifacts` | Mirrored off the VM weekly |
+| Artifacts | MinIO `agentos-artifacts` | Mirrored off the host weekly (for example to the Mac or a cloud bucket) |
 | Secrets (model key, OIDC secret, deploy key) | `.env` outside the checkout, and the vault from the sandboxes spec | Not in backups; in the password manager |
 
 Deleting a user: admin action disables login at once; volumes and rows are
@@ -307,8 +309,9 @@ Upstream exception text is never shown to the browser.
 
 ## Security and privacy
 
-- Only `caddy` (ports 80/443) is exposed. SSH to the VM is key-only and
-  limited to the deploy key and the admin.
+- No port is open on the router or the host. People arrive through
+  Cloudflare Tunnel to `caddy`; SSH is reachable only over Tailscale, key-only,
+  for the admin and the deploy job.
 - The gateway never stores DSH tokens on disk and never sends them to the
   browser.
 - Logs are content-free by default: gateway and `userd` log user id, route,
@@ -329,61 +332,95 @@ Upstream exception text is never shown to the browser.
 | `userd` down | Running DSH containers keep serving through the gateway; new starts fail with `workspace_failed`. |
 | Gateway restart | In-memory DSH cookies are lost; the gateway fetches a new login URL from `userd` on the next request. People stay logged in (gateway sessions are in Postgres). |
 | One person's DSH crashes | Docker restarts it up to 3 times, then `failed`; other people are unaffected. |
-| VM out of memory | Per-container memory limits make the kernel kill one container, not the host. `USERD_MAX_RUNNING` is lowered. |
+| Host out of memory | Per-container memory limits make the kernel kill one container, not the host. `USERD_MAX_RUNNING` is lowered. |
 | Postgres down | Login and the conversation list fail; already-proxied DSH sessions keep working until the gateway needs to re-resolve a session. |
 | Bad deploy | Rollback workflow redeploys a previous green SHA (see below); running containers are untouched. |
 
 ## Deployment
 
-### Same VM as zhao5, or a separate one?
+Decision (user, 2026-12-13): start **self-hosted at home** on a machine the
+user already owns, reached through a tunnel with no open router ports. A
+rented server (Hetzner) is the later target once outside users or 24-hour
+uptime matter. The images and compose file are the same everywhere, so
+moving is a redeploy plus a copy of the volumes.
 
-zhao5 runs on two Alibaba Cloud ECS machines: **staging** (China region,
-`staging.zhao5.net`, auto-deployed from zhao5 `main`) and **US production**
-(`backtag.net`, public beta with real users, manual deploys only). Read from
-zhao5's `docs/deployment/` and `.github/workflows/deploy-staging.yml`.
+### Which machine first
 
 | Option | Verdict | Why |
 |---|---|---|
-| zhao5 US production ECS | **No** | Real users and printed codes depend on it. `userd` and `sandboxd` need the Docker socket, which is root on the host: a bug or a prompt-injected agent there could read zhao5's `.env` and database. Agent builds also compete for CPU and memory with the public site. |
-| zhao5 staging ECS | **No** (acceptable only for a one-day demo) | Same Docker-socket exposure of zhao5 staging secrets, every zhao5 merge redeploys onto it, and it sits in the China region, where GitHub, GHCR and some model APIs are slow or blocked. |
-| **New dedicated VM** | **Recommended** | Clean blast radius, sized for agents, and the deploy pipeline can be copied from zhao5 staging almost line for line. |
-| Mac Studio at home behind a tunnel | Keep for development | Has the GPU for Ollama, but sleeps, depends on the home network, and exposes the home machine to other users. |
+| **Spare Windows PC (64 GB RAM) reinstalled with Ubuntu 24.04** | **Recommended** | A dedicated host: agents never share a machine with the user's personal files, keys and browser sessions. Native Docker Engine, so gVisor (`runsc`) works later for outside users, and there is no VM layer to size. 64 GB should cover about 15 running people plus a sandbox pool (AC-3 measures it). |
+| Spare Windows PC kept on Windows, Docker in WSL2 | Acceptable | Same separation from the Mac. Costs: WSL2 is a VM whose memory and disk must be set in `.wslconfig` (give it about 48 GB); it does not start on boot by itself (needs a Task Scheduler job); Windows Update reboots it; volumes live in the WSL2 virtual disk, which must be backed up as a whole; gVisor inside WSL2 is untested and may not work. Use Docker Engine inside the WSL2 Ubuntu, not Docker Desktop, so the service does not depend on a logged-in desktop. |
+| Mac Studio | Development and personal use only | Already runs DSH in Docker and has the GPU for Ollama, but it is the machine with the user's personal files, SSH keys and signed-in accounts. `userd` and `sandboxd` need the Docker socket; inside Docker Desktop's VM that is not the Mac itself, but a mistaken bind mount or a Docker Desktop bug would expose the Mac. It also sleeps unless told not to. |
+| zhao5 US production or staging ECS | No | Real users depend on production; the Docker socket is root on the host and would expose zhao5's `.env` and database; staging is redeployed by every zhao5 merge and sits in the China region. |
+| Rented server (Hetzner CCX33, 8 vCPU, 32 GB, about $165 a month as of 2026-12) | Later | When outside users join or the service must survive home power and network outages. |
 
-Suggested size to start: 8 vCPU, 32 GiB RAM, 200 GB SSD, Ubuntu 24.04 with
-Docker Engine. That fits about 8 running people plus a small sandbox pool;
-AC-3 measures the real per-person memory and the number is revised in the
-PR that lands slice M1. Region follows the model provider and the users
-(open question 1).
+Whichever home machine is used: turn off sleep, set the BIOS to power on
+after a power loss, give it a wired connection, and keep its disk encrypted.
+
+The model stays where the GPU is. The home host calls Ollama on the Mac
+Studio over the LAN or Tailscale (`http://<mac>:11434/v1`, through the
+privacy gateway), or a hosted API (open question 4). If the Windows PC has
+its own NVIDIA GPU, Ollama can run there instead.
+
+### How people reach it
+
+No ports are opened on the router; both options connect outward from the host.
+
+| Option | For whom | Notes |
+|---|---|---|
+| **Cloudflare Tunnel** (`cloudflared` service in the compose file, pointing at `caddy`) | Family and team: they open a normal HTTPS link | Needs a domain on Cloudflare (free plan). In M0, **Cloudflare Access** with an email allow-list is the login, before the gateway exists. TLS ends at Cloudflare, so Cloudflare can see traffic; acceptable for household use, revisit for outside users. |
+| **Tailscale** | The admin (SSH, Postgres, MinIO consoles) and the deploy job | Everyone needs the Tailscale app, so it is not the main door for family. Nothing but the tailnet can reach SSH. |
+
+Recommended: Cloudflare Tunnel for the web UI, Tailscale for admin and
+deploys. `caddy` then listens only on the Docker network; the host exposes
+no public port at all.
 
 ### Automatic deploy
 
-Copy zhao5's staging pipeline, with one change: images are built in CI, not on
-the VM, because the DSH build needs several GiB of RAM and network access to
-package hosts.
+The repository is public, so a self-hosted GitHub Actions runner on the home
+machine is avoided: a workflow change in a pull request could run code on it.
+Instead:
 
 1. A push to `main` runs CI.
 2. On green CI, `deploy-platform.yml` builds `agent-os-dsh`, `gateway`,
-   `userd` and `session-indexer` images, tags them with the commit SHA, and
-   pushes them to GHCR.
-3. The deploy job SSHes to the VM with a dedicated deploy key and a pinned
-   `known_hosts` (secrets `AGENT_VM_HOST`, `AGENT_VM_PORT`,
-   `AGENT_VM_USER`, `AGENT_VM_SSH_KEY`, `AGENT_VM_KNOWN_HOSTS`), sets
-   `IMAGE_TAG=<sha>` and runs `docker compose -f compose.platform.yaml pull`
-   and `up -d` in `/opt/agent-os`.
-4. It checks `https://<domain>/health` from outside, as zhao5 does.
+   `userd` and `session-indexer` on a GitHub-hosted runner (the DSH build
+   needs several GiB of RAM and package-host access), tags them with the
+   commit SHA and pushes them to GHCR.
+3. The deploy job joins the tailnet with the official Tailscale GitHub Action
+   as an ephemeral node tagged `tag:ci`. A tailnet ACL lets `tag:ci` reach
+   only the host's SSH port. It SSHes with a dedicated deploy key and pinned
+   `known_hosts` (secrets `PLATFORM_HOST`, `PLATFORM_SSH_KEY`,
+   `PLATFORM_KNOWN_HOSTS`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`),
+   sets `IMAGE_TAG=<sha>` and runs `docker compose -f compose.platform.yaml
+   pull` and `up -d` in `/opt/agent-os`. These are the same steps as
+   zhao5's staging deploy, with Tailscale in place of a public SSH port.
+4. It checks `https://<domain>/health` through the tunnel.
 5. Rollback: `workflow_dispatch` with a previous green SHA.
+
+Fallback if Tailscale is not wanted: a systemd timer on the host checks every
+5 minutes for the newest `main` SHA with green CI and a pushed image, and
+runs the same script. No inbound path at all, at the cost of up to 5 minutes
+of delay.
 
 Per-person DSH containers pick up the new image on their next start, so a
 deploy never interrupts an agent turn.
 
-New files for this (in slice M0): `compose.platform.yaml`,
-`infrastructure/platform/Caddyfile`, `.github/workflows/deploy-platform.yml`,
-`scripts/platform/deploy.sh`, and a setup guide
-`docs/dsh_specs/dsh-platform-vm-setup.md`.
+New files for this (in slice M0): `compose.platform.yaml` (with
+`cloudflared`), `infrastructure/platform/Caddyfile`,
+`.github/workflows/deploy-platform.yml`, `scripts/platform/deploy.sh`, and a
+host setup guide `docs/dsh_specs/dsh-platform-host-setup.md` covering both
+Ubuntu and WSL2.
+
+### Moving to a rented server later
+
+Same compose file and images. Steps: provision Ubuntu, install Docker and
+Tailscale, `docker run` a one-off copy of every named volume and the
+`pg_dump` to the new host, point the Cloudflare Tunnel at it, change
+`PLATFORM_HOST`. Downtime is the copy time.
 
 ## Acceptance criteria
 
-- AC-1: With M0 deployed, a merge to `main` puts the new SHA on the VM
+- AC-1: With M0 deployed, a merge to `main` puts the new SHA on the host
   without manual steps, and `curl -sSI https://<domain>/health` returns 200;
   a rollback run to the previous SHA does the same.
 - AC-2: Two synthetic users log in through GitHub and each reaches their own
@@ -422,7 +459,7 @@ Build order, each slice its own PR:
 
 | Slice | What | Depends on | Gives the user |
 |---|---|---|---|
-| M0 | Dedicated VM, `compose.platform.yaml` with today's single `dsh` behind Caddy and an allow-list (Cloudflare Access or Caddy basic auth), auto-deploy pipeline | VM and domain | DSH reachable from anywhere, deployed automatically |
+| M0 | Home host set up, `compose.platform.yaml` with today's single `dsh` behind Caddy, Cloudflare Tunnel with Cloudflare Access, auto-deploy over Tailscale | Host chosen, domain on Cloudflare | DSH reachable from anywhere, deployed automatically |
 | M1 | Gateway login + `userd` + per-person on-demand DSH | M0 | Several people, each with their own DSH |
 | M2 | Session indexer (sandboxes spec T1) with owners, conversation list page | M1 | One list of everyone's conversations |
 | M3 | Teams, visibility, workspace and home snapshots to MinIO | M2 | Team view, backups |
@@ -436,15 +473,15 @@ of truth throughout, so no rollback needs a data migration.
 
 ## Open questions
 
-1. **VM provider, region and domain.** Recommended: Alibaba Cloud ECS in the
-   US (same account and runbooks as zhao5 production, good GitHub and model
-   API reach), under a subdomain the user already owns. If most users and the
-   model provider are in China, a China-region VM instead.
+1. **Which home machine, and which OS on it.** Recommended: the 64 GB
+   Windows PC reinstalled with Ubuntu 24.04; WSL2 if it must stay on Windows.
+   Also: which domain to put on Cloudflare.
 2. **Login provider.** Recommended: GitHub first (every first user has one),
    Google second. Same question as the sandboxes spec's open question 1.
 3. **Who uses it first.** Recommended: invited household and team members
    only until M4, because per-person DSH containers run without Docker's
    seccomp filter until tool execution moves into sandboxes.
-4. **Model in the cloud.** Ollama runs on the Mac Studio's GPU. Recommended:
-   the cloud VM uses a hosted API (DeepSeek) through the privacy gateway; a
-   tunnel back to the Mac's Ollama is possible but ties uptime to the Mac.
+4. **Which model the host uses.** Recommended: Ollama on the Mac Studio's GPU
+   over the LAN or Tailscale, through the privacy gateway, with a hosted API
+   (DeepSeek) as the fallback when the Mac is off. If the Windows PC has an
+   NVIDIA GPU, Ollama can live there instead.
