@@ -338,8 +338,9 @@ Upstream exception text is never shown to the browser.
 
 ## Deployment
 
-Decision (user, 2026-12-13): start **self-hosted at home** on a machine the
-user already owns, reached through a tunnel with no open router ports. A
+Decision (user, 2026-12-13): start **self-hosted at home** on the user's
+spare 64 GB Windows PC, **dual-booted with Ubuntu 24.04**, reached through a
+tunnel with no open router ports. A
 rented server (Hetzner) is the later target once outside users or 24-hour
 uptime matter. The images and compose file are the same everywhere, so
 moving is a redeploy plus a copy of the volumes.
@@ -348,11 +349,38 @@ moving is a redeploy plus a copy of the volumes.
 
 | Option | Verdict | Why |
 |---|---|---|
-| **Spare Windows PC (64 GB RAM) reinstalled with Ubuntu 24.04** | **Recommended** | A dedicated host: agents never share a machine with the user's personal files, keys and browser sessions. Native Docker Engine, so gVisor (`runsc`) works later for outside users, and there is no VM layer to size. 64 GB should cover about 15 running people plus a sandbox pool (AC-3 measures it). |
+| **Spare Windows PC (64 GB RAM) with Ubuntu 24.04, dual-boot (chosen)** | **Chosen** | A dedicated host: agents never share a machine with the user's personal files, keys and browser sessions. Native Docker Engine, so gVisor (`runsc`) works later for outside users, and there is no VM layer to size. 64 GB should cover about 15 running people plus a sandbox pool (AC-3 measures it). |
 | Spare Windows PC kept on Windows, Docker in WSL2 | Acceptable | Same separation from the Mac. Costs: WSL2 is a VM whose memory and disk must be set in `.wslconfig` (give it about 48 GB); it does not start on boot by itself (needs a Task Scheduler job); Windows Update reboots it; volumes live in the WSL2 virtual disk, which must be backed up as a whole; gVisor inside WSL2 is untested and may not work. Use Docker Engine inside the WSL2 Ubuntu, not Docker Desktop, so the service does not depend on a logged-in desktop. |
 | Mac Studio | Development and personal use only | Already runs DSH in Docker and has the GPU for Ollama, but it is the machine with the user's personal files, SSH keys and signed-in accounts. `userd` and `sandboxd` need the Docker socket; inside Docker Desktop's VM that is not the Mac itself, but a mistaken bind mount or a Docker Desktop bug would expose the Mac. It also sleeps unless told not to. |
 | zhao5 US production or staging ECS | No | Real users depend on production; the Docker socket is root on the host and would expose zhao5's `.env` and database; staging is redeployed by every zhao5 merge and sits in the China region. |
 | Rented server (Hetzner CCX33, 8 vCPU, 32 GB, about $165 a month as of 2026-12) | Later | When outside users join or the service must survive home power and network outages. |
+
+### Dual-boot setup
+
+The platform runs only while the PC is booted into Ubuntu. **While it is in
+Windows, the service is offline**: people get Cloudflare's "tunnel
+unavailable" page, the deploy job fails its Tailscale step and can be re-run
+later, and no data is lost (running agent turns end as they would on a
+power cut). To keep that rare:
+
+- Ubuntu is the **default boot entry** in GRUB (`GRUB_DEFAULT=0`,
+  `GRUB_TIMEOUT=5`), so any unattended restart, power cut or Windows Update
+  reboot comes back into Ubuntu. After a Windows update, check that the
+  firmware boot order still starts GRUB, because Windows can put its own boot
+  manager first.
+- Install Ubuntu on its **own disk** if the PC has a second one, otherwise on
+  its own partition. Docker data (`/var/lib/docker`, all volumes) lives on the
+  Ubuntu ext4 filesystem, never on an NTFS partition.
+- In Windows: turn off **Fast Startup** (it leaves NTFS half-hibernated and
+  can block the shared disk), and have the BitLocker recovery key at hand
+  before changing the boot setup.
+- Clock: set Ubuntu to keep the hardware clock in local time
+  (`timedatectl set-local-rtc 1`) or Windows to UTC, so the two do not fight.
+- Ubuntu does not mount the Windows partitions; agents cannot see Windows
+  files.
+- Booting into Windows is a manual choice in the GRUB menu. The admin tells
+  users first, or does it when nobody is active (the gateway's admin page
+  shows running containers from M1 on).
 
 Whichever home machine is used: turn off sleep, set the BIOS to power on
 after a power loss, give it a wired connection, and keep its disk encrypted.
@@ -473,9 +501,8 @@ of truth throughout, so no rollback needs a data migration.
 
 ## Open questions
 
-1. **Which home machine, and which OS on it.** Recommended: the 64 GB
-   Windows PC reinstalled with Ubuntu 24.04; WSL2 if it must stay on Windows.
-   Also: which domain to put on Cloudflare.
+1. **Domain.** Which domain (or subdomain) to put on Cloudflare for the
+   tunnel. The host is decided: the Windows PC dual-booted with Ubuntu.
 2. **Login provider.** Recommended: GitHub first (every first user has one),
    Google second. Same question as the sandboxes spec's open question 1.
 3. **Who uses it first.** Recommended: invited household and team members
