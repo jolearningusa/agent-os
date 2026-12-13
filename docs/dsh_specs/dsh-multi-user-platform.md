@@ -394,6 +394,24 @@ gateway exists (sandboxes spec, layer B), M0 and M1 pass one shared DeepSeek
 key from the host's `.env` to each DSH container, with per-person usage not
 yet counted.
 
+Optional local model (user, 2026-12-13): the Ubuntu host has an 8 GB NVIDIA
+GPU, so an `ollama` service can run there for light work, while DeepSeek
+stays the main agent model.
+
+- **What it is for:** conversation titles and summaries for the
+  conversation list, PII and secret detection for the privacy gateway (so
+  that text is checked without leaving the house), and embeddings for search.
+  Not the main agent loop: models that fit 8 GB (about 7 to 8 billion
+  parameters at 4-bit quantization, with a short context) are weaker at long
+  tool-calling turns.
+- **Setup:** NVIDIA driver and NVIDIA Container Toolkit on Ubuntu; an
+  `ollama` compose service with a GPU reservation, on the internal network
+  only, with its model files on a named volume. Reached as
+  `http://ollama:11434/v1` by the privacy gateway and the indexer, never by
+  people directly.
+- **Slice:** after M2, when summaries are needed; an AC-3-style measurement
+  records tokens per second and GPU memory for the chosen model.
+
 ### How people reach it
 
 No ports are opened on the router; both options connect outward from the host.
