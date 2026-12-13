@@ -396,7 +396,7 @@ No ports are opened on the router; both options connect outward from the host.
 
 | Option | For whom | Notes |
 |---|---|---|
-| **Cloudflare Tunnel** (`cloudflared` service in the compose file, pointing at `caddy`) | Family and team: they open a normal HTTPS link | Needs a domain on Cloudflare (free plan). In M0, **Cloudflare Access** with an email allow-list is the login, before the gateway exists. TLS ends at Cloudflare, so Cloudflare can see traffic; acceptable for household use, revisit for outside users. |
+| **Cloudflare Tunnel** (`cloudflared` service in the compose file, pointing at `caddy`) | Family and team: they open a normal HTTPS link | Address: `agent.jolearning.com` (user, 2026-12-13). The `jolearning.com` zone must use Cloudflare DNS (nameservers moved to Cloudflare; the free plan is enough, while a CNAME-only setup without moving nameservers needs a paid Business plan). Copy every existing DNS record, especially mail (MX, SPF, DKIM), before switching nameservers. In M0, **Cloudflare Access** with an email allow-list is the login, before the gateway exists. TLS ends at Cloudflare, so Cloudflare can see traffic; acceptable for household use, revisit for outside users. |
 | **Tailscale** | The admin (SSH, Postgres, MinIO consoles) and the deploy job | Everyone needs the Tailscale app, so it is not the main door for family. Nothing but the tailnet can reach SSH. |
 
 Recommended: Cloudflare Tunnel for the web UI, Tailscale for admin and
@@ -422,7 +422,7 @@ Instead:
    sets `IMAGE_TAG=<sha>` and runs `docker compose -f compose.platform.yaml
    pull` and `up -d` in `/opt/agent-os`. These are the same steps as
    zhao5's staging deploy, with Tailscale in place of a public SSH port.
-4. It checks `https://<domain>/health` through the tunnel.
+4. It checks `https://agent.jolearning.com/health` through the tunnel.
 5. Rollback: `workflow_dispatch` with a previous green SHA.
 
 Fallback if Tailscale is not wanted: a systemd timer on the host checks every
@@ -449,7 +449,7 @@ Tailscale, `docker run` a one-off copy of every named volume and the
 ## Acceptance criteria
 
 - AC-1: With M0 deployed, a merge to `main` puts the new SHA on the host
-  without manual steps, and `curl -sSI https://<domain>/health` returns 200;
+  without manual steps, and `curl -sSI https://agent.jolearning.com/health` returns 200;
   a rollback run to the previous SHA does the same.
 - AC-2: Two synthetic users log in through GitHub and each reaches their own
   DSH without ever seeing a DSH token; the browser holds only
@@ -487,7 +487,7 @@ Build order, each slice its own PR:
 
 | Slice | What | Depends on | Gives the user |
 |---|---|---|---|
-| M0 | Home host set up, `compose.platform.yaml` with today's single `dsh` behind Caddy, Cloudflare Tunnel with Cloudflare Access, auto-deploy over Tailscale | Host chosen, domain on Cloudflare | DSH reachable from anywhere, deployed automatically |
+| M0 | Home host set up, `compose.platform.yaml` with today's single `dsh` behind Caddy, Cloudflare Tunnel with Cloudflare Access, auto-deploy over Tailscale | `jolearning.com` on Cloudflare DNS | DSH reachable from anywhere, deployed automatically |
 | M1 | Gateway login + `userd` + per-person on-demand DSH | M0 | Several people, each with their own DSH |
 | M2 | Session indexer (sandboxes spec T1) with owners, conversation list page | M1 | One list of everyone's conversations |
 | M3 | Teams, visibility, workspace and home snapshots to MinIO | M2 | Team view, backups |
@@ -501,8 +501,10 @@ of truth throughout, so no rollback needs a data migration.
 
 ## Open questions
 
-1. **Domain.** Which domain (or subdomain) to put on Cloudflare for the
-   tunnel. The host is decided: the Windows PC dual-booted with Ubuntu.
+1. **Moving `jolearning.com` DNS to Cloudflare.** Host and address are
+   decided (`agent.jolearning.com`). Recommended: move the zone's nameservers
+   to Cloudflare after copying all records; confirm who controls the
+   registrar account.
 2. **Login provider.** Recommended: GitHub first (every first user has one),
    Google second. Same question as the sandboxes spec's open question 1.
 3. **Who uses it first.** Recommended: invited household and team members
