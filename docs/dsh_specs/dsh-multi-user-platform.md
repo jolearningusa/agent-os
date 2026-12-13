@@ -385,10 +385,14 @@ power cut). To keep that rare:
 Whichever home machine is used: turn off sleep, set the BIOS to power on
 after a power loss, give it a wired connection, and keep its disk encrypted.
 
-The model stays where the GPU is. The home host calls Ollama on the Mac
-Studio over the LAN or Tailscale (`http://<mac>:11434/v1`, through the
-privacy gateway), or a hosted API (open question 4). If the Windows PC has
-its own NVIDIA GPU, Ollama can run there instead.
+Model (user, 2026-12-13): the first release uses the **hosted DeepSeek
+API**. Every per-person DSH calls it through the privacy gateway, which holds
+the only real API key and counts usage per person. This keeps the platform
+independent of the Mac being on. Ollama on the Mac Studio (over the LAN or
+Tailscale) can be added later as a second provider behind the same gateway. Until the privacy
+gateway exists (sandboxes spec, layer B), M0 and M1 pass one shared DeepSeek
+key from the host's `.env` to each DSH container, with per-person usage not
+yet counted.
 
 ### How people reach it
 
@@ -510,7 +514,3 @@ of truth throughout, so no rollback needs a data migration.
 3. **Who uses it first.** Recommended: invited household and team members
    only until M4, because per-person DSH containers run without Docker's
    seccomp filter until tool execution moves into sandboxes.
-4. **Which model the host uses.** Recommended: Ollama on the Mac Studio's GPU
-   over the LAN or Tailscale, through the privacy gateway, with a hosted API
-   (DeepSeek) as the fallback when the Mac is off. If the Windows PC has an
-   NVIDIA GPU, Ollama can live there instead.
