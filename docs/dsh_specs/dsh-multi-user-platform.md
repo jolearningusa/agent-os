@@ -350,7 +350,7 @@ moving is a redeploy plus a copy of the volumes.
 | Option | Verdict | Why |
 |---|---|---|
 | **Spare Windows PC (64 GB RAM) with Ubuntu 24.04, dual-boot (chosen)** | **Chosen** | A dedicated host: agents never share a machine with the user's personal files, keys and browser sessions. Native Docker Engine, so gVisor (`runsc`) works later for outside users, and there is no VM layer to size. 64 GB should cover about 15 running people plus a sandbox pool (AC-3 measures it). |
-| Spare Windows PC kept on Windows, Docker in WSL2 | Acceptable | Same separation from the Mac. Costs: WSL2 is a VM whose memory and disk must be set in `.wslconfig` (give it about 48 GB); it does not start on boot by itself (needs a Task Scheduler job); Windows Update reboots it; volumes live in the WSL2 virtual disk, which must be backed up as a whole; gVisor inside WSL2 is untested and may not work. Use Docker Engine inside the WSL2 Ubuntu, not Docker Desktop, so the service does not depend on a logged-in desktop. |
+| Spare Windows PC kept on Windows, Docker in WSL2 | Not chosen (fallback) | Same separation from the Mac. Costs: WSL2 is a VM whose memory and disk must be set in `.wslconfig` (give it about 48 GB); it does not start on boot by itself (needs a Task Scheduler job); Windows Update reboots it; volumes live in the WSL2 virtual disk, which must be backed up as a whole; gVisor inside WSL2 is untested and may not work. Use Docker Engine inside the WSL2 Ubuntu, not Docker Desktop, so the service does not depend on a logged-in desktop. |
 | Mac Studio | Development and personal use only | Already runs DSH in Docker and has the GPU for Ollama, but it is the machine with the user's personal files, SSH keys and signed-in accounts. `userd` and `sandboxd` need the Docker socket; inside Docker Desktop's VM that is not the Mac itself, but a mistaken bind mount or a Docker Desktop bug would expose the Mac. It also sleeps unless told not to. |
 | zhao5 US production or staging ECS | No | Real users depend on production; the Docker socket is root on the host and would expose zhao5's `.env` and database; staging is redeployed by every zhao5 merge and sits in the China region. |
 | Rented server (Hetzner CCX33, 8 vCPU, 32 GB, about $165 a month as of 2026-12) | Later | When outside users join or the service must survive home power and network outages. |
@@ -436,8 +436,8 @@ deploy never interrupts an agent turn.
 New files for this (in slice M0): `compose.platform.yaml` (with
 `cloudflared`), `infrastructure/platform/Caddyfile`,
 `.github/workflows/deploy-platform.yml`, `scripts/platform/deploy.sh`, and a
-host setup guide `docs/dsh_specs/dsh-platform-host-setup.md` covering both
-Ubuntu and WSL2.
+host setup guide `docs/dsh_specs/dsh-platform-host-setup.md` covering the
+Ubuntu dual-boot install, Cloudflare Tunnel and Tailscale.
 
 ### Moving to a rented server later
 
