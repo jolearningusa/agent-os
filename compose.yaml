@@ -18,6 +18,10 @@ services:
       context: .
       dockerfile: docker/dsh/Dockerfile
     restart: unless-stopped
+    # The single shared DSH. On the multi-user server (profile multiuser) set
+    # DSH_SINGLE_REPLICAS=0 once everyone has their own (docs/dsh_specs/dsh-per-user.md).
+    deploy:
+      replicas: ${DSH_SINGLE_REPLICAS:-1}
     environment:
       DSH_HOME: /data/dsh-home
       DSH_PORT: "3080"
@@ -69,6 +73,8 @@ services:
   access-gate:
     image: agent-os-dsh:local
     profiles: ["tunnel"]
+    # Fixed name: userd joins it to each person's network by this name.
+    container_name: agent-os-access-gate
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/access-gate.mjs"]
     environment:
@@ -79,11 +85,11 @@ services:
       ACCESS_AUD: ${ACCESS_AUD:-}
       ACCESS_ALLOWED_EMAIL_DOMAIN: ${ACCESS_ALLOWED_EMAIL_DOMAIN:-}
       DSH_CREDENTIALS_FILE: /data/dsh-home/.credentials.yaml
+      # Set (to http://userd:8070) to route each person to their own DSH.
+      USERD_URL: ${PLATFORM_USERD_URL:-}
+      USERD_TOKEN: ${USERD_TOKEN:-}
     volumes:
       - ${DSH_HOME_DIR:-./.local/docker/dsh-home}:/data/dsh-home:ro
-    depends_on:
-      dsh:
-        condition: service_healthy
     read_only: true
     cap_drop:
       - ALL
@@ -97,6 +103,113 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    logging: *default-logging
+
+  # ---- multi-user platform (profile multiuser) -------------------------------
+  # docs/dsh_specs/dsh-per-user.md. userd starts one DSH container per person
+  # (dsh-<id>) on demand; model-proxy holds the real DeepSeek key and counts
+  # tokens per person; ollama serves a small local model on the server's GPU.
+
+  userd:
+    image: agent-os-dsh:local
+    profiles: ["multiuser"]
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/platform/userd.mjs"]
+    # uid 1000 owns the people's folders; the docker group opens the socket.
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-999}"
+    environment:
+      USERD_TOKEN: ${USERD_TOKEN:-}
+      MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
+      PLATFORM_USERS_DIR: ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
+      PLATFORM_ALLOWED_EMAILS: ${PLATFORM_ALLOWED_EMAILS:-}
+      USERD_IMAGE: agent-os-dsh:local
+      USERD_MAX_RUNNING: ${USERD_MAX_RUNNING:-8}
+      USERD_IDLE_MINUTES: ${USERD_IDLE_MINUTES:-30}
+      USERD_CPUS: ${USERD_CPUS:-2}
+      USERD_MEMORY_MB: ${USERD_MEMORY_MB:-3072}
+      USERD_PIDS: ${USERD_PIDS:-512}
+      DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}
+      DSH_TRUSTED_HOSTS: ${DSH_TRUSTED_HOSTS:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
+      USAGE_FILE: /usage/usage.jsonl
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside as on the host: userd hands these paths to Docker.
+      - ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}:${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
+      - ${PLATFORM_USAGE_DIR:-./.local/docker/usage}:/usage:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8070/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+  model-proxy:
+    image: agent-os-dsh:local
+    profiles: ["multiuser"]
+    container_name: agent-os-model-proxy
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/platform/model-proxy.mjs"]
+    environment:
+      MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
+      # The real key lives only here, never in a person's DSH container.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      OLLAMA_URL: http://ollama:11434
+      USAGE_FILE: /data/usage/usage.jsonl
+    volumes:
+      - ${PLATFORM_USAGE_DIR:-./.local/docker/usage}:/data/usage
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+  # Local model server. GPU access comes from compose.gpu.yaml (add it to
+  # COMPOSE_FILE once the NVIDIA driver and container toolkit are installed);
+  # without it Ollama runs on the CPU, slowly. Not reachable by people's DSH
+  # containers directly: only model-proxy is on their networks.
+  ollama:
+    image: ollama/ollama:0.40.22
+    profiles: ["multiuser"]
+    restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
+      OLLAMA_FLASH_ATTENTION: "1"
+      # With q8_0 context memory and 16K context, qwen3:8b fits fully on an 8 GB GPU
+      # (6.3 GB); 24K and 32K spill 8% and 17% of the model to the CPU.
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - ollama-models:/root/.ollama
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
     logging: *default-logging
 
   # Cloudflare Tunnel: connects outward to Cloudflare, so no port is opened
@@ -126,3 +239,6 @@ services:
 networks:
   agent-os:
     name: agent-os
+
+volumes:
+  ollama-models:

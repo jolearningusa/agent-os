@@ -1,8 +1,12 @@
 // Access gate: lets people who signed in through Cloudflare Access into DSH
 // without DSH's launch-token link.
 // Spec: docs/dsh_specs/dsh-server-deploy.md ("Login through Cloudflare Access")
+// and docs/dsh_specs/dsh-per-user.md (one DSH per person).
 //
-// cloudflared -> access-gate:8080 -> dsh:3080
+// Single mode (no USERD_URL):  cloudflared -> access-gate:8080 -> dsh:3080
+// Per-person mode (USERD_URL): cloudflared -> access-gate:8080 -> dsh-<id>:3080,
+//   where userd maps the Access email to a person id, starts that person's
+//   container on demand and hands the gate its browser-session secret.
 //
 // Every request must carry a Cloudflare Access JWT (Cf-Access-Jwt-Assertion)
 // signed by the team's keys, for this application's audience, unexpired, for
@@ -34,6 +38,8 @@ export const config = () => ({
   audience: env('ACCESS_AUD'),
   emailDomain: env('ACCESS_ALLOWED_EMAIL_DOMAIN').toLowerCase().replace(/^@/, ''),
   credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
+  userdUrl: process.env.USERD_URL || '',
+  userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
   // Only tests override this; production always uses the team's own keys.
   certsUrl: process.env.ACCESS_CERTS_URL || `https://${env('ACCESS_TEAM_DOMAIN')}/cdn-cgi/access/certs`,
 })
@@ -148,9 +154,84 @@ function forwardHeaders(req, email, secret) {
   return headers
 }
 
+// ---- per-person routing (userd) --------------------------------------------
+
+const PAGES = {
+  starting: ['Starting your workspace…', 'Your own agent is starting. This page reloads by itself in a few seconds.', true],
+  capacity_full: ['The server is busy', 'Too many workspaces are running right now. Try again in a minute.', true],
+  failed: ['Your workspace could not start', 'Please try again in a minute. If it keeps happening, tell the admin.', false],
+  not_invited: ['No access yet', 'Ask an admin to add your address.', false],
+  upstream_unavailable: ['Lost connection to your workspace', 'Reconnecting…', true],
+}
+
+/** The page (HTML for a browser navigation, JSON otherwise) shown while a person's DSH is not ready. */
+export function statusPage(req, res, state) {
+  const [title, text, retry] = PAGES[state] ?? PAGES.failed
+  const status = state === 'not_invited' ? 403 : 503
+  const headers = { 'cache-control': 'no-store' }
+  if (retry) headers['retry-after'] = '2'
+  if (req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) {
+    res.writeHead(status, { ...headers, 'content-type': 'text/html; charset=utf-8' })
+    res.end(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>${retry ? '<meta http-equiv="refresh" content="2">' : ''}
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;color:#222}main{max-width:28rem;text-align:center}</style></head>
+<body><main><h1>${title}</h1><p>${text}</p></main></body></html>\n`)
+    return
+  }
+  res.writeHead(status, { ...headers, 'content-type': 'application/json' })
+  res.end(JSON.stringify({ error: state === 'starting' ? 'workspace_starting' : state === 'failed' ? 'workspace_failed' : state }) + '\n')
+}
+
+/** Asks userd for a person's DSH; caches ready answers for a few seconds. */
+export function userdRouter(cfg, fetchImpl = fetch) {
+  const cache = new Map() // email -> { id, secret, checkedAt }
+  const hostFor = cfg.hostFor ?? ((id) => `dsh-${id}`) // tests map ids to 127.0.0.1
+  const call = async (method, path, body) => {
+    const res = await fetchImpl(`${cfg.userdUrl}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${cfg.userdToken}`, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+    })
+    const text = await res.text()
+    return { status: res.status, json: text ? JSON.parse(text) : {} }
+  }
+  return {
+    /** @returns {Promise<{state:'ready', id, host, secret} | {state:string}>} */
+    async resolve(email) {
+      const hit = cache.get(email)
+      if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: hostFor(hit.id), secret: hit.secret }
+      const ensured = await call('POST', '/ensure', { email })
+      if (ensured.json.error) return { state: ensured.json.error }
+      const { id, state } = ensured.json
+      if (state !== 'ready') return { state }
+      // DSH keeps its secret in the person's home, so it survives restarts.
+      let secret = hit?.id === id ? hit.secret : undefined
+      if (!secret) {
+        const got = await call('GET', `/users/${id}/browser-secret`)
+        if (got.status !== 200) return { state: 'starting' }
+        secret = fromB64url(got.json.secret)
+      }
+      cache.set(email, { id, secret, checkedAt: Date.now() })
+      return { state: 'ready', id, host: hostFor(id), secret }
+    },
+    forget(email) { cache.delete(email) },
+    activity(id) { return call('POST', `/users/${id}/activity`).catch(() => {}) },
+  }
+}
+
+// ---- proxy -----------------------------------------------------------------
+
 export function start(cfg = config()) {
-  const secret = () => readDshSecret(readFileSync(cfg.credentialsFile, 'utf8'))
-  secret() // fail fast at start
+  const multi = Boolean(cfg.userdUrl)
+  const router = multi ? userdRouter(cfg) : undefined
+  const singleSecret = () => readDshSecret(readFileSync(cfg.credentialsFile, 'utf8'))
+  if (!multi) singleSecret() // fail fast at start
+
+  /** Where this person's requests go, or the state to show instead. */
+  async function target(email) {
+    if (!multi) return { state: 'ready', host: cfg.upstreamHost, secret: singleSecret() }
+    return router.resolve(email)
+  }
 
   const server = http.createServer(async (req, res) => {
     if (req.url === '/__gate/health') {
@@ -168,27 +249,37 @@ export function start(cfg = config()) {
       return
     }
     if (email.startsWith('deny:')) return deny(res, email)
+    let to
+    try {
+      to = await target(email)
+    } catch (err) {
+      console.error(`access-gate: userd: ${err.message}`)
+      return statusPage(req, res, 'failed')
+    }
+    if (to.state !== 'ready') return statusPage(req, res, to.state)
     const upstream = http.request({
-      host: cfg.upstreamHost,
+      host: to.host,
       port: cfg.upstreamPort,
       method: req.method,
       path: req.url,
-      headers: forwardHeaders(req, email, secret()),
+      headers: forwardHeaders(req, email, to.secret),
     }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers)
       up.pipe(res)
     })
     upstream.on('error', () => {
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' })
-      res.end('access-gate: DSH is not answering\n')
+      if (multi) router.forget(email)
+      if (!res.headersSent) return statusPage(req, res, 'upstream_unavailable')
+      res.end()
     })
     req.pipe(upstream)
   })
 
   server.on('upgrade', async (req, socket, head) => {
-    let email
+    let email, to
     try {
       email = await authenticate(req, cfg)
+      if (!email.startsWith('deny:')) to = await target(email)
     } catch {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
@@ -198,8 +289,14 @@ export function start(cfg = config()) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
-    const headers = forwardHeaders(req, email, secret())
-    const upstream = net.connect(cfg.upstreamPort, cfg.upstreamHost, () => {
+    if (to.state !== 'ready') {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nConnection: close\r\n\r\n')
+      return
+    }
+    const headers = forwardHeaders(req, email, to.secret)
+    // While a socket is open the person is active, even with no HTTP requests.
+    const beat = multi ? setInterval(() => router.activity(to.id), 60000) : undefined
+    const upstream = net.connect(cfg.upstreamPort, to.host, () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`]
       for (const [name, value] of Object.entries(headers)) {
         for (const v of Array.isArray(value) ? value : [value]) lines.push(`${name}: ${v}`)
@@ -209,13 +306,16 @@ export function start(cfg = config()) {
       upstream.pipe(socket)
       socket.pipe(upstream)
     })
-    const close = () => { socket.destroy(); upstream.destroy() }
-    upstream.on('error', close)
+    const close = () => { clearInterval(beat); socket.destroy(); upstream.destroy() }
+    upstream.on('error', () => { if (multi) router.forget(email); close() })
+    upstream.on('close', close)
     socket.on('error', close)
+    socket.on('close', close)
   })
 
   server.listen(cfg.listenPort, () => {
-    console.log(`access-gate: listening on :${cfg.listenPort}, team ${cfg.teamDomain}, emails @${cfg.emailDomain}, upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`)
+    const where = multi ? `per-person DSH via userd ${cfg.userdUrl}` : `upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`
+    console.log(`access-gate: listening on :${cfg.listenPort}, team ${cfg.teamDomain}, emails @${cfg.emailDomain}, ${where}`)
   })
   return server
 }

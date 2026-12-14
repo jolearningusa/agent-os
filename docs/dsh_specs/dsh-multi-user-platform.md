@@ -411,6 +411,11 @@ stays the main agent model.
   people directly.
 - **Slice:** after M2, when summaries are needed; an AC-3-style measurement
   records tokens per second and GPU memory for the chosen model.
+- **Update (user, 2026-12-14):** Ollama came forward into M1. It runs
+  `qwen3:8b` on the server's 8 GB GPU (RTX 2070 Super) and is **every
+  person's default model for trying things out**, reached through the model
+  proxy so usage is counted. DeepSeek stays selectable per chat. Details and
+  measurements are in [One DSH per person](dsh-per-user.md).
 
 ### How people reach it
 
@@ -510,7 +515,7 @@ Build order, each slice its own PR:
 | Slice | What | Depends on | Gives the user |
 |---|---|---|---|
 | M0 | Home host set up, `compose.platform.yaml` with today's single `dsh` behind Caddy, Cloudflare Tunnel with Cloudflare Access, auto-deploy over Tailscale | `jolearning.com` on Cloudflare DNS | DSH reachable from anywhere, deployed automatically |
-| M1 | Gateway login + `userd` + per-person on-demand DSH | M0 | Several people, each with their own DSH |
+| M1 | Gateway login + `userd` + per-person on-demand DSH ([as built](dsh-per-user.md): Cloudflare Access login, model proxy, Ollama default) | M0 | Several people, each with their own DSH |
 | M2 | Session indexer (sandboxes spec T1) with owners, conversation list page | M1 | One list of everyone's conversations |
 | M3 | Teams, visibility, workspace and home snapshots to MinIO | M2 | Team view, backups |
 | M4 | Sandbox farm (sandboxes spec D, C, S1, S2) with per-person quotas; drop the seccomp exception | M1 | Heavy work off the per-person container; safer for outsiders |

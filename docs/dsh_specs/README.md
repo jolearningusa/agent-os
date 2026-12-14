@@ -54,3 +54,4 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 | [DSH in Docker Compose](dsh-docker.md) | Draft |
 | [Multi-user agent platform on DSH](dsh-multi-user-platform.md) | Draft |
 | [Deploy DSH to a home server](dsh-server-deploy.md) | Draft |
+| [One DSH per person (platform slice M1)](dsh-per-user.md) | Implemented |

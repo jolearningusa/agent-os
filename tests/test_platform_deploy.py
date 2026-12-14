@@ -31,6 +31,16 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("--host", out)
         self.assertIn("--ref", out)
 
+    def test_multiuser_writes_secrets_without_printing_them(self):
+        out = subprocess.run(
+            ["bash", str(SCRIPT), "--help"], check=True, capture_output=True, text=True
+        ).stdout
+        self.assertIn("--multiuser", out)
+        set_env = self.text[self.text.index("set_env() {"):self.text.index("enable_multiuser() {")]
+        self.assertIn('echo "set $1"', set_env)  # the key name only
+        self.assertNotIn('echo "$2"', set_env)
+        self.assertIn("openssl rand -hex 32", self.text)
+
     def test_unknown_option_fails(self):
         result = subprocess.run(
             ["bash", str(SCRIPT), "--nope"], capture_output=True, text=True
