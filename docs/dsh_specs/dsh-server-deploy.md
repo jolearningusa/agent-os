@@ -136,8 +136,15 @@ Rollback: `deploy.sh --ref <previous sha>`, or on the server
 
 ## Open questions
 
-1. How the model key reaches the server. Recommended: the user pastes it into
-   `~/agent-os/.env` over SSH; later it moves to the privacy gateway's vault.
-2. Whether to serve the UI on the tailnet (`tailscale serve`) instead of an
+1. Whether to serve the UI on the tailnet (`tailscale serve`) instead of an
    SSH tunnel. DSH's loopback `/api` fence accepts only `localhost` Host
    headers today, so this needs Caddy or a DSH setting first.
+
+## Decisions
+
+- Model key (user, 2026-12-14): one regular DeepSeek API key for the whole
+  server, shared by every DSH container, as the platform spec plans for M0
+  and M1. The user creates it on platform.deepseek.com and enters it into
+  `~/agent-os/.env` over SSH with a hidden prompt. Per-device app-managed keys
+  from DSH's account sign-in are not used on the server. The privacy gateway
+  takes over the key later.
