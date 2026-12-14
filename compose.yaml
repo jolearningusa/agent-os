@@ -22,6 +22,9 @@ services:
       DSH_HOME: /data/dsh-home
       DSH_PORT: "3080"
       DSH_PUBLIC_PORT: ${DSH_PORT:-3080}
+      # Set on a server behind Cloudflare Tunnel (docs/dsh_specs/dsh-server-deploy.md).
+      DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}
+      DSH_TRUSTED_HOSTS: ${DSH_TRUSTED_HOSTS:-}
       # Model provider. For Ollama on the Mac use
       # http://host.docker.internal:11434/v1 (Ollama keeps the Mac GPU).
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
@@ -57,6 +60,30 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
+    logging: *default-logging
+
+  # Cloudflare Tunnel: connects outward to Cloudflare, so no port is opened
+  # on the host or router. Only starts with COMPOSE_PROFILES=tunnel (set in
+  # the server's .env), never on a developer Mac by default. The public
+  # hostname and its Cloudflare Access login are set in the Cloudflare
+  # dashboard; the hostname points at http://dsh:3080.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      dsh:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
     logging: *default-logging
 
 networks:

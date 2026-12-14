@@ -74,5 +74,28 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("git checkout --quiet --detach FETCH_HEAD", self.text)
 
 
+class CloudflareTunnelComposeTest(unittest.TestCase):
+    def setUp(self):
+        self.compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        start = self.compose.index("  cloudflared:")
+        self.service = self.compose[start:self.compose.index("\nnetworks:", start)]
+
+    def test_tunnel_is_opt_in_and_opens_no_port(self):
+        self.assertIn('profiles: ["tunnel"]', self.service)
+        self.assertNotIn("ports:", self.service)
+        self.assertIn("cap_drop:", self.service)
+        self.assertIn("no-new-privileges:true", self.service)
+
+    def test_tunnel_token_comes_from_env_and_image_is_pinned(self):
+        self.assertIn("TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}", self.service)
+        self.assertRegex(self.service, r"image: cloudflare/cloudflared:\d{4}\.\d+\.\d+")
+
+    def test_entrypoint_takes_public_url_and_trusted_hosts(self):
+        text = (ROOT / "docker" / "dsh" / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn('--trusted-host "$trusted"', text)
+        self.assertIn('--public-url "$public_url"', text)
+        self.assertIn("DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}", self.compose)
+
+
 if __name__ == "__main__":
     unittest.main()

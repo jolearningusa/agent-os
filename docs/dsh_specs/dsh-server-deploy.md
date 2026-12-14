@@ -26,11 +26,14 @@ In scope:
 - Two ways to run the same steps: on the server itself, or from any machine
   over SSH (LAN address or Tailscale name). The host is a parameter.
 - A server `.env` created once with data folders outside the checkout.
+- An opt-in `cloudflared` service (compose profile `tunnel`) that publishes
+  DSH at `https://agent-w.jolearning.com` through Cloudflare Tunnel, behind
+  Cloudflare Access, with no open port on the host or router.
 
 Non-goals (later M0 work in the platform spec):
 
-- Caddy, Cloudflare Tunnel and Cloudflare Access; no port is opened beyond
-  the server's own loopback.
+- Caddy and the gateway login; Cloudflare Access is the only login in front
+  of DSH's own token for now.
 - Automatic deploy from `main` with images built in CI and pushed to GHCR.
   This script builds on the server.
 - Multi-user login and per-person containers (M1).
@@ -59,6 +62,31 @@ open http://localhost:3080/
 ssh zxd@192.168.12.223 'docker compose -f ~/agent-os/compose.yaml logs dsh' | grep -i token
 ```
 
+### Public address (Cloudflare Tunnel)
+
+One-time, in the Cloudflare dashboard (the user's login):
+
+1. Zero Trust → Access → Applications: a self-hosted app for
+   `agent-w.jolearning.com` that allows only listed emails. Created before
+   the hostname goes live.
+2. Networks → Tunnels: a `cloudflared` tunnel `johome-desktop`; copy its token.
+3. The tunnel's public hostname `agent-w.jolearning.com` → `HTTP` `dsh:3080`.
+
+On the server, the token and settings go into `~/agent-os/.env`
+(the token through a hidden prompt):
+
+```sh
+CLOUDFLARE_TUNNEL_TOKEN=<from the dashboard>
+COMPOSE_PROFILES=tunnel
+DSH_PUBLIC_URL=https://agent-w.jolearning.com/
+DSH_TRUSTED_HOSTS=agent-w.jolearning.com
+```
+
+`DSH_TRUSTED_HOSTS` becomes DSH's `--trusted-host`, so its `/api` fence
+accepts the public name; `DSH_PUBLIC_URL` becomes `--public-url`, so the
+login link DSH prints uses the public address. The next deploy (or
+`docker compose up -d`) starts `cloudflared`.
+
 ## Interfaces
 
 | Item | Value |
@@ -69,6 +97,7 @@ ssh zxd@192.168.12.223 'docker compose -f ~/agent-os/compose.yaml logs dsh' | gr
 | Config | `~/agent-os/.env`, mode 600, created once and never overwritten |
 | Deploy log | `~/agent-os-data/deploy-history.log`: time, commit, ref |
 | Port | `127.0.0.1:3080` on the server, as in `compose.yaml` |
+| Tunnel | service `cloudflared` (profile `tunnel`), image `cloudflare/cloudflared:2026.12.0`, token `CLOUDFLARE_TUNNEL_TOKEN`, no ports |
 
 How `--host` works: the script sends its own text to the host as an SSH
 command argument (`bash -c <script>`) with stdin closed, so commands it runs
@@ -80,8 +109,14 @@ installed beyond git and Docker.
 - No secrets in git or on the command line. The model key goes only into the
   server's `.env` (mode 600), entered by the user over SSH, or into the DSH
   UI. The script never prints `.env`.
-- DSH listens on the server's loopback only; ufw stays closed. Reaching it
-  needs SSH access to the server (key-only), over the LAN or Tailscale.
+- DSH listens on the server's loopback only; ufw stays closed. Without the
+  tunnel, reaching it needs SSH access to the server (key-only), over the LAN
+  or Tailscale.
+- With the tunnel, two logins stand in front of DSH: Cloudflare Access (an
+  email allow-list) and DSH's own login token. TLS ends at Cloudflare, which
+  can see the traffic (accepted for household use in the platform spec).
+  The tunnel token is a secret: only in `.env`, never printed.
+- `cloudflared` runs read-only with no capabilities and no published port.
 - The deploying user must be in the `docker` group, which is root-equivalent
   on that host; the bootstrap script sets this up for the admin user only.
 - Deploys refuse to run over local changes to tracked files in the server
@@ -112,6 +147,9 @@ installed beyond git and Docker.
 - AC-4: Through an SSH tunnel, the UI loads in the Mac's browser.
 - AC-5: A second deploy keeps `.env` and the data folders, and `--ref` with
   an earlier commit checks that commit out (rollback).
+- AC-6: With the tunnel on, `https://agent-w.jolearning.com/` without a
+  Cloudflare Access login redirects to the Access login, and after login
+  plus DSH's token the UI loads and a chat gets a reply.
 
 ## Verification
 
@@ -136,9 +174,8 @@ Rollback: `deploy.sh --ref <previous sha>`, or on the server
 
 ## Open questions
 
-1. Whether to serve the UI on the tailnet (`tailscale serve`) instead of an
-   SSH tunnel. DSH's loopback `/api` fence accepts only `localhost` Host
-   headers today, so this needs Caddy or a DSH setting first.
+1. Whether to also serve the UI on the tailnet (`tailscale serve`); it would
+   need the tailnet name in `DSH_TRUSTED_HOSTS`.
 
 ## Decisions
 

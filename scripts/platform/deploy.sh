@@ -135,6 +135,9 @@ if [ ! -f .env ]; then
 DSH_PORT=3080
 DSH_HOME_DIR=$data/dsh-home
 DSH_WORKSPACE=$data/workspace
+# Public address behind Cloudflare Tunnel (see the spec); leave empty for SSH-tunnel use.
+DSH_PUBLIC_URL=
+DSH_TRUSTED_HOSTS=
 # Model provider: fill these in on the server (see the spec), or set them in the DSH UI.
 DEEPSEEK_BASE_URL=
 DEEPSEEK_API_KEY=
