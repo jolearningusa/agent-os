@@ -99,6 +99,38 @@ services:
       start_period: 10s
     logging: *default-logging
 
+  # ---- multi-user platform (profile multiuser) -------------------------------
+  # docs/dsh_specs/dsh-per-user.md. model-proxy holds the real DeepSeek key
+  # and counts tokens per person; people's DSH containers get only a token.
+
+  model-proxy:
+    image: agent-os-dsh:local
+    profiles: ["multiuser"]
+    container_name: agent-os-model-proxy
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/platform/model-proxy.mjs"]
+    environment:
+      MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
+      # The real key lives only here, never in a person's DSH container.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      USAGE_FILE: /data/usage/usage.jsonl
+    volumes:
+      - ${PLATFORM_USAGE_DIR:-./.local/docker/usage}:/data/usage
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
   # Cloudflare Tunnel: connects outward to Cloudflare, so no port is opened
   # on the host or router. Only starts with COMPOSE_PROFILES=tunnel (set in
   # the server's .env), never on a developer Mac by default. The public

@@ -34,10 +34,11 @@ class DshDockerTest(unittest.TestCase):
     def test_only_project_folders_are_mounted_by_default(self):
         mounts = re.findall(r"^\s*-\s*\$\{[A-Z_]+:-([^}]+)\}:(/\S+)\s*$", self.compose, re.M)
         # dsh mounts its home and workspace; the access gate (tunnel profile)
-        # mounts the same home read-only to read DSH's cookie secret.
+        # mounts the same home read-only to read DSH's cookie secret; the
+        # multiuser profile's model-proxy writes token usage.
         self.assertEqual(
             sorted(target for _, target in mounts),
-            ["/data/dsh-home", "/data/dsh-home:ro", "/workspace"],
+            ["/data/dsh-home", "/data/dsh-home:ro", "/data/usage", "/workspace"],
         )
         for source, _ in mounts:
             self.assertTrue(source.startswith("./.local/docker/"), source)
