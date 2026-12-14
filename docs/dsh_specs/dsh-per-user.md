@@ -1,6 +1,6 @@
 # One DSH per person (platform slice M1)
 
-Status: Draft · Owner: Claude (thread "Give each signed-in person their own DSH") ·
+Status: Implemented · Owner: Claude (thread "Give each signed-in person their own DSH") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md) (layer 1 and 3, slice M1),
 [Deploy DSH to a home server](dsh-server-deploy.md),
 [DSH in Docker Compose](dsh-docker.md)

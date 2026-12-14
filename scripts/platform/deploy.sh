@@ -89,7 +89,7 @@ has_profile() {
 # Services whose health decides that a deploy worked.
 watched_services() {
   if has_profile multiuser; then
-    echo userd model-proxy
+    echo userd model-proxy ollama
     has_profile tunnel && echo access-gate
   fi
   [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ] || echo dsh
@@ -114,6 +114,13 @@ enable_multiuser() {
   set_env PLATFORM_USERS_DIR "$data/users"
   set_env PLATFORM_USAGE_DIR "$data/usage"
   set_env PLATFORM_USERD_URL "http://userd:8070"
+  set_env OLLAMA_MODEL "qwen3:8b"
+  # GPU for ollama when Docker has the NVIDIA runtime (infra bootstrap's GPU step).
+  if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+    set_env COMPOSE_FILE "compose.yaml:compose.gpu.yaml"
+  else
+    echo "no NVIDIA runtime in Docker: ollama will run on the CPU (slow)"
+  fi
   profiles="$(env_value COMPOSE_PROFILES)"
   if ! has_profile multiuser; then
     sed -i.bak '/^COMPOSE_PROFILES=/d' .env && rm -f .env.bak
@@ -251,6 +258,14 @@ for svc in $(watched_services); do
   done
   echo "$svc: healthy"
 done
+
+model="$(env_value OLLAMA_MODEL)"
+if has_profile multiuser && [ -n "$model" ]; then
+  say "ollama model $model (downloads once, about 5 GB)"
+  # Its progress bar is terminal escape codes; print only the result.
+  docker compose exec -T ollama ollama pull "$model" >/dev/null
+  docker compose exec -T ollama ollama list
+fi
 
 mkdir -p "$data"
 printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$(git rev-parse HEAD)" "$ref" >> "$data/deploy-history.log"

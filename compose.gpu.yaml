@@ -1,0 +1,13 @@
+# GPU for the ollama service on a host with an NVIDIA driver and the NVIDIA
+# Container Toolkit (docs/dsh_specs/dsh-per-user.md, "Ollama on the GPU").
+# Enable by adding this file to COMPOSE_FILE in the server's .env:
+#   COMPOSE_FILE=compose.yaml:compose.gpu.yaml
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

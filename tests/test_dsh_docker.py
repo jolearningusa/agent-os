@@ -53,7 +53,7 @@ class DshDockerTest(unittest.TestCase):
         userd = self.service_block("userd")
         self.assertIn("/var/run/docker.sock:/var/run/docker.sock", userd)
         self.assertIn('profiles: ["multiuser"]', userd)
-        for other in ("dsh", "access-gate", "model-proxy", "cloudflared"):
+        for other in ("dsh", "access-gate", "model-proxy", "ollama", "cloudflared"):
             self.assertNotIn("docker.sock", self.service_block(other), other)
 
     def test_entrypoint_never_binds_wildcard(self):

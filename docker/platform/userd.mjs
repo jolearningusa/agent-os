@@ -50,6 +50,9 @@ export function config() {
     trustedHosts: process.env.DSH_TRUSTED_HOSTS ?? '',
     allowedEmails: list(process.env.PLATFORM_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
     usageFile: process.env.USAGE_FILE ?? '',
+    // Empty: no Ollama route, DeepSeek stays the default model.
+    ollamaModel: process.env.OLLAMA_MODEL ?? '',
+    ollamaContext: process.env.OLLAMA_CONTEXT_LENGTH ?? '16384',
   }
 }
 
@@ -156,6 +159,12 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         `DEEPSEEK_SEARCH_BASE_URL=${base}/anthropic/v1`,
         `DEEPSEEK_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
         `AGENT_OS_USER=${id}`,
+        ...cfg.ollamaModel ? [
+          `OLLAMA_BASE_URL=${base}/ollama/v1`,
+          `OLLAMA_MODEL=${cfg.ollamaModel}`,
+          `OLLAMA_CONTEXT_LENGTH=${cfg.ollamaContext}`,
+          `OLLAMA_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
+        ] : [],
       ],
       Labels: { 'agent-os.role': 'user-dsh', 'agent-os.user': id, 'agent-os.image': cfg.image },
       Healthcheck: {

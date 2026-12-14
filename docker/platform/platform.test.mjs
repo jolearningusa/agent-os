@@ -72,7 +72,8 @@ function userdFixture(overrides = {}) {
     cpus: 2, memoryMb: 3072, pids: 512,
     attach: ['agent-os-access-gate:gateway', 'agent-os-model-proxy:model-proxy'],
     modelProxyUrl: 'http://model-proxy:8090', modelProxySecret: 'proxy-secret',
-    publicUrl: 'https://agent.example/', trustedHosts: 'agent.example', allowedEmails: [], usageFile: '', ...overrides,
+    publicUrl: 'https://agent.example/', trustedHosts: 'agent.example', allowedEmails: [], usageFile: '',
+    ollamaModel: 'qwen3:8b', ollamaContext: '16384', ...overrides,
   }
   const logs = []
   const userd = createUserd(cfg, docker, (line) => logs.push(line))
@@ -103,6 +104,8 @@ test('first visit registers the person and starts an isolated, limited container
   const env = Object.fromEntries(c.Config.Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
   assert.equal(env.DEEPSEEK_BASE_URL, 'http://model-proxy:8090/anthropic')
   assert.equal(userFromModelToken('proxy-secret', env.DEEPSEEK_API_KEY), id, 'DSH gets a per-person token, not a real key')
+  assert.equal(env.OLLAMA_MODEL, 'qwen3:8b')
+  assert.equal(env.OLLAMA_BASE_URL, 'http://model-proxy:8090/ollama/v1')
   assert.deepEqual(c.HostConfig.Binds, [`${usersDir}/${id}/home:/data/dsh-home`, `${usersDir}/${id}/workspace:/workspace`])
   assert.equal(c.HostConfig.NetworkMode, `agent-os-u-${id}`)
   assert.equal(c.HostConfig.Memory, 3072 * 1024 * 1024)
