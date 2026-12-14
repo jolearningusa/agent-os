@@ -1,0 +1,114 @@
+"""Static checks for scripts/platform/deploy.sh (docs/dsh_specs/dsh-server-deploy.md).
+
+These run without Docker or SSH. The real deploy to the server is recorded
+in the PR.
+"""
+
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "platform" / "deploy.sh"
+
+
+class PlatformDeployTest(unittest.TestCase):
+    def setUp(self):
+        self.text = SCRIPT.read_text(encoding="utf-8")
+
+    def test_script_is_valid_executable_bash(self):
+        self.assertTrue(SCRIPT.stat().st_mode & stat.S_IXUSR)
+        subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+        self.assertIn("set -euo pipefail", self.text)
+
+    def test_help_lists_host_and_ref(self):
+        out = subprocess.run(
+            ["bash", str(SCRIPT), "--help"], check=True, capture_output=True, text=True
+        ).stdout
+        self.assertIn("--host", out)
+        self.assertIn("--ref", out)
+
+    def test_unknown_option_fails(self):
+        result = subprocess.run(
+            ["bash", str(SCRIPT), "--nope"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 2)
+
+    def test_host_mode_passes_script_as_argument_not_stdin(self):
+        # Fake ssh records its arguments, so we can check the remote command
+        # without a server.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "ssh-args"
+            fake = Path(tmp) / "ssh"
+            fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log}"\n')
+            fake.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            subprocess.run(
+                ["bash", str(SCRIPT), "--host", "admin@example-host", "--ref", "abc123"],
+                check=True, env=env, capture_output=True, text=True,
+            )
+            args = log.read_text().splitlines()
+        self.assertIn("BatchMode=yes", args)
+        self.assertIn("admin@example-host", args)
+        remote = "\n".join(args)
+        self.assertIn("bash -c", remote)
+        self.assertIn("--ref abc123", remote)
+        # The forwarded arguments come after the script; --host is not among them.
+        self.assertNotIn("--host", remote.rsplit(" deploy.sh ", 1)[1])
+
+    def test_no_hardcoded_server_address(self):
+        self.assertNotIn("192.168.", self.text)
+        self.assertNotIn("johome", self.text)
+
+    def test_env_is_private_and_never_printed(self):
+        self.assertIn("chmod 600 .env", self.text)
+        self.assertIn("umask 077", self.text)
+        self.assertNotIn("cat .env", self.text)
+        self.assertNotIn('cat "$dir/.env"', self.text)
+
+    def test_rejects_tunnel_id_in_place_of_token(self):
+        self.assertIn("looks like the tunnel ID", self.text)
+        self.assertNotIn('echo "$token"', self.text)
+
+    def test_refuses_local_changes_and_deploys_detached(self):
+        self.assertIn("git status --porcelain --untracked-files=no", self.text)
+        self.assertIn("git checkout --quiet --detach FETCH_HEAD", self.text)
+
+
+class CloudflareTunnelComposeTest(unittest.TestCase):
+    def setUp(self):
+        self.compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        start = self.compose.index("  cloudflared:")
+        self.service = self.compose[start:self.compose.index("\nnetworks:", start)]
+
+    def test_tunnel_is_opt_in_and_opens_no_port(self):
+        self.assertIn('profiles: ["tunnel"]', self.service)
+        self.assertNotIn("ports:", self.service)
+        self.assertIn("cap_drop:", self.service)
+        self.assertIn("no-new-privileges:true", self.service)
+
+    def test_tunnel_token_comes_from_env_and_image_is_pinned(self):
+        self.assertIn("TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}", self.service)
+        self.assertRegex(self.service, r"image: cloudflare/cloudflared:\d{4}\.\d+\.\d+")
+
+    def test_tunnel_reaches_dsh_only_through_the_gate(self):
+        self.assertRegex(self.service, r"depends_on:\s*\n\s*access-gate:")
+        start = self.compose.index("  access-gate:")
+        gate = self.compose[start:self.compose.index("  cloudflared:", start)]
+        self.assertIn('profiles: ["tunnel"]', gate)
+        self.assertNotIn("ports:", gate)
+        self.assertIn(":/data/dsh-home:ro", gate)
+        self.assertIn("read_only: true", gate)
+
+    def test_entrypoint_takes_public_url_and_trusted_hosts(self):
+        text = (ROOT / "docker" / "dsh" / "entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn('--trusted-host "$trusted"', text)
+        self.assertIn('--public-url "$public_url"', text)
+        self.assertIn("DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}", self.compose)
+
+
+if __name__ == "__main__":
+    unittest.main()

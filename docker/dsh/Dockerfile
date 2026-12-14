@@ -39,6 +39,8 @@ RUN CI=true pnpm install --frozen-lockfile \
 
 COPY --chmod=0755 docker/dsh/entrypoint.sh /usr/local/bin/dsh-entrypoint
 COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs
+# The access gate (compose service access-gate) runs from this same image.
+COPY --chmod=0644 docker/access-gate/gate.mjs /usr/local/lib/access-gate.mjs
 
 ENV DSH_HOME=/data/dsh-home \
     DSH_PORT=3080

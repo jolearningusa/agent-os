@@ -418,7 +418,7 @@ No ports are opened on the router; both options connect outward from the host.
 
 | Option | For whom | Notes |
 |---|---|---|
-| **Cloudflare Tunnel** (`cloudflared` service in the compose file, pointing at `caddy`) | Family and team: they open a normal HTTPS link | Address: `agent.jolearning.com` (user, 2026-12-13). The `jolearning.com` zone must use Cloudflare DNS (nameservers moved to Cloudflare; the free plan is enough, while a CNAME-only setup without moving nameservers needs a paid Business plan). Copy every existing DNS record, especially mail (MX, SPF, DKIM), before switching nameservers. In M0, **Cloudflare Access** with an email allow-list is the login, before the gateway exists. TLS ends at Cloudflare, so Cloudflare can see traffic; acceptable for household use, revisit for outside users. |
+| **Cloudflare Tunnel** (`cloudflared` service in the compose file, pointing at `caddy`) | Family and team: they open a normal HTTPS link | Address: `agent-w.jolearning.com` (user, 2026-12-14; replaces `agent.jolearning.com` from 2026-12-13). The `-w` marks the internal working environment; a single-level name is covered by Cloudflare's free certificate. The `jolearning.com` zone must use Cloudflare DNS (nameservers moved to Cloudflare; the free plan is enough, while a CNAME-only setup without moving nameservers needs a paid Business plan). Copy every existing DNS record, especially mail (MX, SPF, DKIM), before switching nameservers. In M0, **Cloudflare Access** with an email allow-list is the login, before the gateway exists. TLS ends at Cloudflare, so Cloudflare can see traffic; acceptable for household use, revisit for outside users. |
 | **Tailscale** | The admin (SSH, Postgres, MinIO consoles) and the deploy job | Everyone needs the Tailscale app, so it is not the main door for family. Nothing but the tailnet can reach SSH. |
 
 Recommended: Cloudflare Tunnel for the web UI, Tailscale for admin and
@@ -444,7 +444,7 @@ Instead:
    sets `IMAGE_TAG=<sha>` and runs `docker compose -f compose.platform.yaml
    pull` and `up -d` in `/opt/agent-os`. These are the same steps as
    zhao5's staging deploy, with Tailscale in place of a public SSH port.
-4. It checks `https://agent.jolearning.com/health` through the tunnel.
+4. It checks `https://agent-w.jolearning.com/health` through the tunnel.
 5. Rollback: `workflow_dispatch` with a previous green SHA.
 
 Fallback if Tailscale is not wanted: a systemd timer on the host checks every
@@ -471,7 +471,7 @@ Tailscale, `docker run` a one-off copy of every named volume and the
 ## Acceptance criteria
 
 - AC-1: With M0 deployed, a merge to `main` puts the new SHA on the host
-  without manual steps, and `curl -sSI https://agent.jolearning.com/health` returns 200;
+  without manual steps, and `curl -sSI https://agent-w.jolearning.com/health` returns 200;
   a rollback run to the previous SHA does the same.
 - AC-2: Two synthetic users log in through GitHub and each reaches their own
   DSH without ever seeing a DSH token; the browser holds only
@@ -524,7 +524,7 @@ of truth throughout, so no rollback needs a data migration.
 ## Open questions
 
 1. **Moving `jolearning.com` DNS to Cloudflare.** Host and address are
-   decided (`agent.jolearning.com`). Recommended: move the zone's nameservers
+   decided (`agent-w.jolearning.com`). Recommended: move the zone's nameservers
    to Cloudflare after copying all records; confirm who controls the
    registrar account.
 2. **Login provider.** Recommended: GitHub first (every first user has one),
