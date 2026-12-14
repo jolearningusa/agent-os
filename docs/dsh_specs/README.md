@@ -53,3 +53,4 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 | [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md) | Draft |
 | [DSH in Docker Compose](dsh-docker.md) | Draft |
 | [Multi-user agent platform on DSH](dsh-multi-user-platform.md) | Draft |
+| [Deploy DSH to a home server](dsh-server-deploy.md) | Draft |
