@@ -1,0 +1,335 @@
+// Tests for userd, model-proxy and the gate's per-person mode:
+//   node --test docker/platform/platform.test.mjs
+// A fake Docker API (in memory), fake upstreams and a fake Access key server
+// stand in for the real ones, so this runs offline with no Docker.
+import assert from 'node:assert/strict'
+import { createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { dshCookieName, start as startGate } from '../access-gate/gate.mjs'
+import { collectUsage, createModelProxy, usageScanner } from './model-proxy.mjs'
+import { modelToken, userFromModelToken } from './tokens.mjs'
+import { browserSecret, createUserd, newUserId } from './userd.mjs'
+
+const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
+const closers = []
+after(() => closers.forEach((c) => c()))
+
+// ---- a fake Docker Engine -------------------------------------------------
+
+function fakeDocker() {
+  const containers = new Map()
+  const networks = new Map()
+  const err = (status, message) => Object.assign(new Error(message), { status })
+  return {
+    containers, networks, health: 'healthy',
+    async inspectContainer(name) {
+      const c = containers.get(name)
+      if (!c) return undefined
+      return { ...c, State: { ...c.State, Health: { Status: this.health } } }
+    },
+    async listContainers(labels) {
+      const [k, v] = labels[0].split('=')
+      return [...containers.values()].filter((c) => c.Config.Labels[k] === v)
+        .map((c) => ({ Labels: c.Config.Labels, State: c.State.Running ? 'running' : 'exited' }))
+    },
+    async createContainer(name, config) {
+      if (containers.has(name)) throw err(409, 'exists')
+      containers.set(name, { Name: name, Config: { ...config, Labels: config.Labels }, HostConfig: config.HostConfig, State: { Running: false } })
+    },
+    async startContainer(name) { containers.get(name).State = { Running: true, StartedAt: new Date().toISOString() } },
+    async stopContainer(name) { if (!containers.has(name)) throw err(404, 'no'); containers.get(name).State.Running = false },
+    async removeContainer(name) { if (!containers.delete(name)) throw err(404, 'no') },
+    async inspectNetwork(name) { return networks.get(name) },
+    async createNetwork(name) { networks.set(name, { Name: name, Containers: {} }) },
+    async removeNetwork(name) { networks.delete(name) },
+    async connectNetwork(net, container) {
+      if (container === 'missing-service') throw err(404, 'no such container')
+      networks.get(net).Containers[container] = { Name: container }
+    },
+    async disconnectNetwork(net, container) { delete networks.get(net)?.Containers[container] },
+  }
+}
+
+const secret32 = randomBytes(32)
+const credentials = (secret) => `version: 1
+records:
+  client-connection/browser-session:
+    kind: grant
+    payload:
+      version: 1
+      secret: ${secret.toString('base64url')}
+`
+
+function userdFixture(overrides = {}) {
+  const usersDir = mkdtempSync(join(tmpdir(), 'userd-'))
+  const docker = fakeDocker()
+  const cfg = {
+    token: 'userd-token', usersDir, image: 'agent-os-dsh:test', maxRunning: 2, idleMs: 30 * 60000,
+    cpus: 2, memoryMb: 3072, pids: 512,
+    attach: ['agent-os-access-gate:gateway', 'agent-os-model-proxy:model-proxy'],
+    modelProxyUrl: 'http://model-proxy:8090', modelProxySecret: 'proxy-secret',
+    publicUrl: 'https://agent.example/', trustedHosts: 'agent.example', allowedEmails: [], usageFile: '',
+    ollamaModel: 'qwen3:8b', ollamaContext: '16384', ...overrides,
+  }
+  const logs = []
+  const userd = createUserd(cfg, docker, (line) => logs.push(line))
+  const settle = () => new Promise((r) => setTimeout(r, 20)) // let background starts finish
+  return { cfg, docker, userd, logs, settle, usersDir }
+}
+
+// ---- userd ------------------------------------------------------------------
+
+test('user ids are docker-safe and tokens bind to one id', () => {
+  const id = newUserId()
+  assert.match(id, /^u[a-z2-7]{12}$/)
+  const token = modelToken('s', id)
+  assert.equal(userFromModelToken('s', token), id)
+  assert.equal(userFromModelToken('other-secret', token), undefined)
+  const other = newUserId()
+  assert.equal(userFromModelToken('s', token.replace(id, other)), undefined, 'swapping the id breaks the token')
+})
+
+test('first visit registers the person and starts an isolated, limited container', async () => {
+  const { userd, docker, settle, usersDir } = userdFixture()
+  const first = await userd.ensure('Alice-Test@Example.com')
+  assert.equal(first.state, 'starting')
+  await settle()
+  const { id } = first
+  const c = docker.containers.get(`dsh-${id}`)
+  assert.ok(c, 'container created')
+  const env = Object.fromEntries(c.Config.Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
+  assert.equal(env.DEEPSEEK_BASE_URL, 'http://model-proxy:8090/anthropic')
+  assert.equal(userFromModelToken('proxy-secret', env.DEEPSEEK_API_KEY), id, 'DSH gets a per-person token, not a real key')
+  assert.equal(env.OLLAMA_MODEL, 'qwen3:8b')
+  assert.equal(env.OLLAMA_BASE_URL, 'http://model-proxy:8090/ollama/v1')
+  assert.deepEqual(c.HostConfig.Binds, [`${usersDir}/${id}/home:/data/dsh-home`, `${usersDir}/${id}/workspace:/workspace`])
+  assert.equal(c.HostConfig.NetworkMode, `agent-os-u-${id}`)
+  assert.equal(c.HostConfig.Memory, 3072 * 1024 * 1024)
+  assert.equal(c.HostConfig.NanoCpus, 2e9)
+  assert.equal(c.HostConfig.PidsLimit, 512)
+  assert.deepEqual(c.HostConfig.CapDrop, ['ALL'])
+  const members = Object.keys(docker.networks.get(`agent-os-u-${id}`).Containers).sort()
+  assert.deepEqual(members, ['agent-os-access-gate', 'agent-os-model-proxy'], 'only the gate and proxy join the person network')
+  // Same email (any case) -> same id; registry on disk.
+  assert.equal((await userd.ensure('alice-test@example.com')).id, id)
+  assert.equal(JSON.parse(readFileSync(join(usersDir, 'registry.json'), 'utf8')).users['alice-test@example.com'].id, id)
+})
+
+test('ready only once healthy and DSH has written its browser secret', async () => {
+  const { userd, settle, usersDir } = userdFixture()
+  const { id } = await userd.ensure('bob-test@example.com')
+  await settle()
+  assert.equal((await userd.ensure('bob-test@example.com')).state, 'starting', 'no secret yet')
+  writeFileSync(join(usersDir, id, 'home', '.credentials.yaml'), credentials(secret32))
+  assert.equal((await userd.ensure('bob-test@example.com')).state, 'ready')
+  assert.equal(browserSecret(credentials(secret32)), secret32.toString('base64url'))
+})
+
+test('two people get two containers on two networks', async () => {
+  const { userd, docker, settle } = userdFixture()
+  const a = await userd.ensure('alice-test@example.com')
+  const b = await userd.ensure('bob-test@example.com')
+  await settle()
+  assert.notEqual(a.id, b.id)
+  assert.ok(docker.containers.has(`dsh-${a.id}`) && docker.containers.has(`dsh-${b.id}`))
+  assert.notEqual(docker.containers.get(`dsh-${a.id}`).HostConfig.NetworkMode, docker.containers.get(`dsh-${b.id}`).HostConfig.NetworkMode)
+})
+
+test('capacity_full beyond USERD_MAX_RUNNING, then room after a stop', async () => {
+  const { userd, settle } = userdFixture({ maxRunning: 1 })
+  const a = await userd.ensure('alice-test@example.com')
+  await settle()
+  assert.equal((await userd.ensure('bob-test@example.com')).state, 'capacity_full')
+  await userd.stop(a.id, 'test')
+  assert.equal((await userd.ensure('bob-test@example.com')).state, 'starting')
+})
+
+test('allow-list refuses other addresses', async () => {
+  const { userd } = userdFixture({ allowedEmails: ['alice-test@example.com'] })
+  assert.deepEqual(await userd.ensure('carol-test@example.com'), { error: 'not_invited' })
+  assert.equal((await userd.ensure('alice-test@example.com')).state, 'starting')
+})
+
+test('idle reaper stops quiet containers but not ones writing session logs', async () => {
+  const { userd, docker, settle, usersDir } = userdFixture({ idleMs: 1000 })
+  const a = await userd.ensure('alice-test@example.com')
+  const b = await userd.ensure('bob-test@example.com')
+  await settle()
+  const later = Date.now() + 5000
+  // Bob's agent is still writing (a long turn with the tab closed).
+  mkdirSync(join(usersDir, b.id, 'home', 'sessions'), { recursive: true })
+  const log = join(usersDir, b.id, 'home', 'sessions', 's.jsonl')
+  writeFileSync(log, '{}\n')
+  utimesSync(log, later / 1000, later / 1000)
+  const stopped = await userd.reap(later)
+  assert.deepEqual(stopped, [a.id])
+  assert.ok(!docker.containers.has(`dsh-${a.id}`), 'idle container removed')
+  assert.ok(!docker.networks.has(`agent-os-u-${a.id}`), 'its network removed')
+  assert.ok(docker.containers.has(`dsh-${b.id}`), 'busy container kept')
+  // The next visit starts it again with the same folders.
+  assert.equal((await userd.ensure('alice-test@example.com')).id, a.id)
+})
+
+test('the HTTP API needs the bearer token', async () => {
+  const { userd } = userdFixture()
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const call = (path, init = {}) => fetch(`http://127.0.0.1:${port}${path}`, init)
+  assert.equal((await call('/health')).status, 200)
+  assert.equal((await call('/users')).status, 401)
+  assert.equal((await call('/ensure', { method: 'POST', body: '{"email":"x@example.com"}', headers: { authorization: 'Bearer wrong' } })).status, 401)
+  const ok = await call('/ensure', { method: 'POST', body: '{"email":"alice-test@example.com"}', headers: { authorization: 'Bearer userd-token' } })
+  assert.equal(ok.status, 200)
+  const { id } = await ok.json()
+  const secret = await call(`/users/${id}/browser-secret`, { headers: { authorization: 'Bearer userd-token' } })
+  assert.equal(secret.status, 409, 'no secret before ready')
+  assert.equal((await call('/users/unotregistered1/stop', { method: 'POST', headers: { authorization: 'Bearer userd-token' } })).status, 404)
+})
+
+// ---- model-proxy -------------------------------------------------------------
+
+test('usage is read from Anthropic and OpenAI stream events', () => {
+  const into = {}
+  const scan = usageScanner(into)
+  scan.push(Buffer.from('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":120,"cache_read_input_tokens":100}}}\n\n'))
+  scan.push(Buffer.from('data: {"type":"message_delta","usage":{"output_tokens":7}}\n'))
+  scan.push(Buffer.from('data: {"type":"message_delta","usa'))
+  scan.push(Buffer.from('ge":{"output_tokens":42}}\n'))
+  assert.deepEqual(scan.end(), { input_tokens: 120, output_tokens: 42, cache_read_tokens: 100 })
+  assert.deepEqual(collectUsage({ usage: { prompt_tokens: 9, completion_tokens: 3 } }, {}), { input_tokens: 9, output_tokens: 3 })
+})
+
+test('model proxy swaps tokens for the real key, routes Ollama, counts usage', async () => {
+  const seen = []
+  const fake = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      seen.push({ url: req.url, headers: req.headers, body })
+      if (req.url.startsWith('/v1/chat')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end('data: {"choices":[]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":5}}\n\ndata: [DONE]\n\n')
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ content: [], usage: { input_tokens: 30, output_tokens: 4 } }))
+      }
+    })
+  })
+  const fakePort = await listen(fake)
+  const usageFile = join(mkdtempSync(join(tmpdir(), 'usage-')), 'usage.jsonl')
+  const proxy = createModelProxy({
+    secret: 'proxy-secret', deepseekKey: 'sk-real', deepseekUpstream: `http://127.0.0.1:${fakePort}`,
+    ollamaUrl: `http://127.0.0.1:${fakePort}`, usageFile,
+  }, () => {})
+  const port = await listen(proxy)
+  closers.push(() => { proxy.close(); fake.close() })
+  const id = newUserId()
+  const token = modelToken('proxy-secret', id)
+  const post = (path, headers, body) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
+
+  assert.equal((await post('/anthropic/v1/messages', { 'x-api-key': 'sk-guess' }, {})).status, 401)
+  assert.equal(seen.length, 0, 'bad tokens never reach upstream')
+
+  const ds = await post('/anthropic/v1/messages', { 'x-api-key': token }, { model: 'deepseek-flash', messages: [] })
+  assert.equal(ds.status, 200)
+  await ds.text()
+  assert.equal(seen[0].url, '/anthropic/v1/messages')
+  assert.equal(seen[0].headers['x-api-key'], 'sk-real')
+  assert.equal(seen[0].headers.authorization, 'Bearer sk-real')
+
+  const ol = await post('/ollama/v1/chat/completions', { authorization: `Bearer ${token}` }, { model: 'qwen3:8b', stream: true, messages: [] })
+  assert.match(await ol.text(), /prompt_tokens/)
+  assert.equal(seen[1].url, '/v1/chat/completions')
+  assert.equal(seen[1].headers.authorization, undefined, 'Ollama never sees a key')
+  assert.deepEqual(JSON.parse(seen[1].body).stream_options, { include_usage: true })
+
+  await new Promise((r) => setTimeout(r, 20))
+  const rows = readFileSync(usageFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.deepEqual(rows.map((r) => [r.user, r.route, r.model, r.input_tokens, r.output_tokens]), [
+    [id, 'deepseek', 'deepseek-flash', 30, 4],
+    [id, 'ollama', 'qwen3:8b', 11, 5],
+  ])
+  assert.ok(!readFileSync(usageFile, 'utf8').includes('messages'), 'no request content stored')
+})
+
+// ---- gate in per-person mode ---------------------------------------------------
+
+test('gate routes each signed-in person to their own DSH and shows a starting page', async () => {
+  const TEAM = 'team.example'
+  const AUD = 'aud'
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' }
+  const jwt = (email) => {
+    const now = Math.floor(Date.now() / 1000)
+    const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
+    const b = Buffer.from(JSON.stringify({ iss: `https://${TEAM}`, aud: [AUD], email, exp: now + 300 })).toString('base64url')
+    return `${h}.${b}.${createSign('RSA-SHA256').update(`${h}.${b}`).sign(privateKey).toString('base64url')}`
+  }
+  const certs = http.createServer((req, res) => res.end(JSON.stringify({ keys: [jwk] })))
+  const certsPort = await listen(certs)
+
+  // One echo server stands in for each person's DSH.
+  const dsh = http.createServer((req, res) => res.end(JSON.stringify({ cookie: req.headers.cookie, user: req.headers['x-agent-os-user'] })))
+  const dshPort = await listen(dsh)
+
+  const states = { 'alice-test@example.com': 'ready', 'bob-test@example.com': 'starting' }
+  const ids = { 'alice-test@example.com': 'uaaaaaaaaaaaa', 'bob-test@example.com': 'ubbbbbbbbbbbb' }
+  const secrets = { uaaaaaaaaaaaa: randomBytes(32) }
+  const userd = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    assert.equal(req.headers.authorization, 'Bearer t')
+    if (req.url === '/ensure') {
+      const { email } = JSON.parse(body)
+      return res.end(JSON.stringify({ id: ids[email], state: states[email] }))
+    }
+    const m = req.url.match(/^\/users\/(\w+)\/browser-secret$/)
+    res.end(JSON.stringify({ secret: secrets[m[1]].toString('base64url') }))
+  })
+  const userdPort = await listen(userd)
+
+  const gate = startGate({
+    listenPort: 0, upstreamHost: 'unused', upstreamPort: dshPort, teamDomain: TEAM, audience: AUD, emailDomain: 'example.com',
+    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+    hostFor: (id) => (id === 'uaaaaaaaaaaaa' ? '127.0.0.1' : `dsh-${id}`),
+  })
+  await new Promise((r) => gate.once('listening', r))
+  closers.push(() => { gate.close(); certs.close(); dsh.close(); userd.close() })
+  const gatePort = gate.address().port
+
+  const get = (email, accept = 'text/html') => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: gatePort, path: '/', headers: { host: 'agent.example', accept, 'cf-access-jwt-assertion': jwt(email) } }, (res) => {
+      let text = ''
+      res.on('data', (c) => { text += c })
+      res.on('end', () => resolve({ status: res.statusCode, text, headers: res.headers }))
+    }).on('error', reject)
+  })
+
+  const bob = await get('bob-test@example.com')
+  assert.equal(bob.status, 503)
+  assert.match(bob.text, /Starting your workspace/)
+  assert.match(bob.text, /http-equiv="refresh"/)
+  const bobApi = await get('bob-test@example.com', 'application/json')
+  assert.deepEqual(JSON.parse(bobApi.text), { error: 'workspace_starting' })
+
+  // Alice is ready: her request reaches her DSH, logged in with a cookie
+  // signed by her DSH's own secret.
+  const alice = await get('alice-test@example.com')
+  assert.equal(alice.status, 200)
+  const seen = JSON.parse(alice.text)
+  assert.equal(seen.user, 'alice-test@example.com')
+  assert.ok(seen.cookie.includes(`${dshCookieName('agent.example')}=v1.`))
+
+  // Her container vanishes: the reconnecting page, never a raw error.
+  ids['alice-test@example.com'] = 'ucccccccccccc'
+  secrets.ucccccccccccc = randomBytes(32)
+  await new Promise((r) => setTimeout(r, 15100)) // let the 15 s cache lapse
+  const gone = await get('alice-test@example.com')
+  assert.equal(gone.status, 503)
+  assert.match(gone.text, /Lost connection to your workspace/)
+  assert.ok(!gone.text.includes('ENOTFOUND'))
+})

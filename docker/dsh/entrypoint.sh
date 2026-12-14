@@ -8,6 +8,7 @@
 set -eu
 
 bind_host="${DSH_BIND_HOST:-}"
+launcher_patch=""
 if [ -z "$bind_host" ]; then
   for addr in $(hostname -i); do
     case "$addr" in
@@ -37,6 +38,39 @@ public_url="${DSH_PUBLIC_URL:-http://localhost:${public_port}/}"
 for trusted in ${DSH_TRUSTED_HOSTS:-}; do
   set -- "$@" --trusted-host "$trusted"
 done
+# On the multi-user platform (docs/dsh_specs/dsh-per-user.md) userd sets
+# OLLAMA_BASE_URL and OLLAMA_MODEL: add the server's Ollama as a model route
+# and make it the default for new chats. DeepSeek stays selectable. A --patch
+# overlay sits above the profile, so these two entries are not editable in
+# the UI; picking a model per chat still works.
+if [ -n "${OLLAMA_BASE_URL:-}" ] && [ -n "${OLLAMA_MODEL:-}" ]; then
+  patch=/tmp/agent-os-platform.patch.yml
+  cat > "$patch" <<EOF
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      ollama:
+        displayName: Ollama (server GPU)
+        api: openai-completions
+        baseURL: '${OLLAMA_BASE_URL}'
+        apiKeyEnv: OLLAMA_API_KEY
+        defaultContextWindow: ${OLLAMA_CONTEXT_LENGTH:-16384}
+        models:
+          - id: '${OLLAMA_MODEL}'
+            name: '${OLLAMA_MODEL} (local)'
+            contextWindow: ${OLLAMA_CONTEXT_LENGTH:-16384}
+            maxTokens: 8192
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: ollama
+    model: '${OLLAMA_MODEL}'
+EOF
+  # A launcher flag: it must come right after the profile name (below).
+  launcher_patch="$patch"
+  echo "dsh-entrypoint: default model ollama/${OLLAMA_MODEL}" >&2
+fi
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 
 # Run from /workspace so the agent's default working directory is the
@@ -48,6 +82,7 @@ echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 export TSX_TSCONFIG_PATH="${TSX_TSCONFIG_PATH:-/opt/dsh/tsconfig.json}"
 exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   /opt/dsh/apps/cli/src/bin.ts web \
+  ${launcher_patch:+--patch "$launcher_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"

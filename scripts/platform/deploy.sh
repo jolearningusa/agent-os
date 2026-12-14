@@ -14,7 +14,7 @@ DEFAULT_REPO=https://github.com/jolearningusa/agent-os.git
 usage() {
   cat <<'EOF'
 Usage: deploy.sh [--host USER@HOST] [--ref REF] [--dir DIR] [--data-dir DIR]
-                 [--repo URL] [--status] [--timeout SECONDS]
+                 [--repo URL] [--status] [--timeout SECONDS] [--multiuser]
 
   --host      Run on this SSH host instead of here (LAN address or Tailscale name).
   --ref       Branch, tag or commit to deploy (default: main). An older commit
@@ -25,6 +25,9 @@ Usage: deploy.sh [--host USER@HOST] [--ref REF] [--dir DIR] [--data-dir DIR]
   --repo      Git URL to clone (default: the public agent-os repository).
   --status    Only print what is deployed and whether DSH answers.
   --timeout   Seconds to wait for the container to become healthy (default: 1200).
+  --multiuser Turn on one DSH per person (docs/dsh_specs/dsh-per-user.md): adds
+              the multiuser settings and fresh internal secrets to .env once.
+              Later deploys keep them without the flag.
 EOF
 }
 
@@ -34,6 +37,7 @@ dir=""
 data=""
 repo="$DEFAULT_REPO"
 status_only=0
+multiuser=0
 timeout=1200
 forward=()
 
@@ -45,6 +49,7 @@ while [ $# -gt 0 ]; do
     --data-dir) data="${2:?--data-dir needs a value}"; forward+=(--data-dir "$data"); shift 2 ;;
     --repo) repo="${2:?--repo needs a value}"; forward+=(--repo "$repo"); shift 2 ;;
     --status) status_only=1; forward+=(--status); shift ;;
+    --multiuser) multiuser=1; forward+=(--multiuser); shift ;;
     --timeout) timeout="${2:?--timeout needs a value}"; forward+=(--timeout "$timeout"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "deploy: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -76,6 +81,54 @@ env_value() {
 
 dsh_container() { docker compose ps -q dsh 2>/dev/null; }
 
+has_profile() {
+  case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# Services whose health decides that a deploy worked.
+watched_services() {
+  if has_profile multiuser; then
+    echo userd model-proxy ollama
+    has_profile tunnel && echo access-gate
+  fi
+  [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ] || echo dsh
+}
+
+set_env() {
+  # Add KEY=VALUE to .env unless KEY already has a value; never prints values.
+  if [ -z "$(env_value "$1")" ]; then
+    sed -i.bak "/^$1=/d" .env && rm -f .env.bak
+    printf '%s=%s\n' "$1" "$2" >> .env
+    echo "set $1"
+  fi
+}
+
+enable_multiuser() {
+  say "turning on one DSH per person (.env, once)"
+  local gid profiles
+  gid="$(stat -c %g /var/run/docker.sock 2>/dev/null || getent group docker | cut -d: -f3)"
+  set_env USERD_TOKEN "$(openssl rand -hex 32)"
+  set_env MODEL_PROXY_SECRET "$(openssl rand -hex 32)"
+  set_env DOCKER_GID "$gid"
+  set_env PLATFORM_USERS_DIR "$data/users"
+  set_env PLATFORM_USAGE_DIR "$data/usage"
+  set_env PLATFORM_USERD_URL "http://userd:8070"
+  set_env OLLAMA_MODEL "qwen3:8b"
+  # GPU for ollama when Docker has the NVIDIA runtime (infra bootstrap's GPU step).
+  if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+    set_env COMPOSE_FILE "compose.yaml:compose.gpu.yaml"
+  else
+    echo "no NVIDIA runtime in Docker: ollama will run on the CPU (slow)"
+  fi
+  profiles="$(env_value COMPOSE_PROFILES)"
+  if ! has_profile multiuser; then
+    sed -i.bak '/^COMPOSE_PROFILES=/d' .env && rm -f .env.bak
+    printf 'COMPOSE_PROFILES=%s\n' "${profiles:+$profiles,}multiuser" >> .env
+    echo "COMPOSE_PROFILES now includes multiuser"
+  fi
+}
+
 report() {
   local port cid code
   port="$(env_value DSH_PORT)"; port="${port:-3080}"
@@ -86,6 +139,11 @@ report() {
   cid="$(dsh_container)"
   if [ -n "$cid" ]; then
     echo "dsh health: $(docker inspect -f '{{.State.Health.Status}}' "$cid")"
+  fi
+  if has_profile multiuser; then
+    say "people's DSH containers"
+    docker ps --filter label=agent-os.role=user-dsh --format '{{.Names}}  {{.Status}}  {{.Image}}'
+    echo "registered people: $(docker compose exec -T userd node -e "const r=require(process.env.PLATFORM_USERS_DIR+'/registry.json');console.log(Object.keys(r.users).length)" 2>/dev/null || echo 0)"
   fi
   code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
   echo "GET http://127.0.0.1:$port/ -> $code (401 means DSH is up and wants its login token)"
@@ -167,6 +225,17 @@ case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
     done
     ;;
 esac
+if [ "$multiuser" = 1 ]; then
+  enable_multiuser
+fi
+if has_profile multiuser; then
+  for key in USERD_TOKEN MODEL_PROXY_SECRET PLATFORM_USERS_DIR PLATFORM_USAGE_DIR; do
+    [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has multiuser but $key is empty; run once with --multiuser"
+  done
+  # Create these as this user (uid 1000), or Docker would create them as root.
+  mkdir -p "$(env_value PLATFORM_USERS_DIR)" "$(env_value PLATFORM_USAGE_DIR)"
+  chmod 700 "$(env_value PLATFORM_USERS_DIR)"
+fi
 if [ "$(id -u)" != 1000 ]; then
   echo "warning: the container runs as uid 1000; make sure it can write $(env_value DSH_HOME_DIR) and $(env_value DSH_WORKSPACE)" >&2
 fi
@@ -174,18 +243,29 @@ fi
 say "build and start (the first build takes several minutes)"
 docker compose up -d --build --remove-orphans
 
-say "waiting for dsh to become healthy (up to ${timeout}s)"
 deadline=$(( $(date +%s) + timeout ))
-while :; do
-  cid="$(dsh_container)"
-  state="$( [ -n "$cid" ] && docker inspect -f '{{.State.Health.Status}}' "$cid" || echo missing)"
-  [ "$state" = healthy ] && break
-  if [ "$(date +%s)" -ge "$deadline" ]; then
-    docker compose logs --tail 50 dsh >&2 || true
-    die "dsh is $state after ${timeout}s"
-  fi
-  sleep 5
+for svc in $(watched_services); do
+  say "waiting for $svc to become healthy (up to ${timeout}s in all)"
+  while :; do
+    cid="$(docker compose ps -q "$svc" 2>/dev/null)"
+    state="$( [ -n "$cid" ] && docker inspect -f '{{.State.Health.Status}}' "$cid" || echo missing)"
+    [ "$state" = healthy ] && break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      docker compose logs --tail 50 "$svc" >&2 || true
+      die "$svc is $state after ${timeout}s"
+    fi
+    sleep 5
+  done
+  echo "$svc: healthy"
 done
+
+model="$(env_value OLLAMA_MODEL)"
+if has_profile multiuser && [ -n "$model" ]; then
+  say "ollama model $model (downloads once, about 5 GB)"
+  # Its progress bar is terminal escape codes; print only the result.
+  docker compose exec -T ollama ollama pull "$model" >/dev/null
+  docker compose exec -T ollama ollama list
+fi
 
 mkdir -p "$data"
 printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$(git rev-parse HEAD)" "$ref" >> "$data/deploy-history.log"
