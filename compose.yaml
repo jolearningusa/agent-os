@@ -62,11 +62,48 @@ services:
       start_period: 60s
     logging: *default-logging
 
+  # Access gate: the tunnel's only way in to DSH. Checks the Cloudflare
+  # Access login (signed JWT, allowed email domain) on every request and
+  # logs the browser in to DSH, so no DSH token link is needed. Runs from the
+  # DSH image; reads only DSH's browser-session secret. Profile `tunnel`.
+  access-gate:
+    image: agent-os-dsh:local
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/access-gate.mjs"]
+    environment:
+      GATE_PORT: "8080"
+      GATE_UPSTREAM_HOST: dsh
+      GATE_UPSTREAM_PORT: "3080"
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
+      ACCESS_ALLOWED_EMAIL_DOMAIN: ${ACCESS_ALLOWED_EMAIL_DOMAIN:-}
+      DSH_CREDENTIALS_FILE: /data/dsh-home/.credentials.yaml
+    volumes:
+      - ${DSH_HOME_DIR:-./.local/docker/dsh-home}:/data/dsh-home:ro
+    depends_on:
+      dsh:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/__gate/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
   # Cloudflare Tunnel: connects outward to Cloudflare, so no port is opened
   # on the host or router. Only starts with COMPOSE_PROFILES=tunnel (set in
   # the server's .env), never on a developer Mac by default. The public
   # hostname and its Cloudflare Access login are set in the Cloudflare
-  # dashboard; the hostname points at http://dsh:3080.
+  # dashboard; the hostname points at http://access-gate:8080.
   cloudflared:
     image: cloudflare/cloudflared:2026.12.0
     profiles: ["tunnel"]
@@ -75,7 +112,7 @@ services:
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
-      dsh:
+      access-gate:
         condition: service_healthy
     read_only: true
     cap_drop:

@@ -138,7 +138,12 @@ DSH_WORKSPACE=$data/workspace
 # Public address behind Cloudflare Tunnel (see the spec); leave empty for SSH-tunnel use.
 DSH_PUBLIC_URL=
 DSH_TRUSTED_HOSTS=
-# Model provider: fill these in on the server (see the spec), or set them in the DSH UI.
+# Cloudflare Access login checked by the access-gate service (tunnel profile).
+ACCESS_TEAM_DOMAIN=
+ACCESS_AUD=
+ACCESS_ALLOWED_EMAIL_DOMAIN=
+# Model provider. Put the key here on the server (see the spec). Leave the base
+# URL empty for DeepSeek's own API (DSH uses https://api.deepseek.com/anthropic).
 DEEPSEEK_BASE_URL=
 DEEPSEEK_API_KEY=
 EOF
@@ -157,6 +162,9 @@ case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
       die "CLOUDFLARE_TUNNEL_TOKEN looks like the tunnel ID; use the long token after --token on the tunnel's install page"
     fi
     unset token
+    for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN; do
+      [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has tunnel but $key is empty (see the spec)"
+    done
     ;;
 esac
 if [ "$(id -u)" != 1000 ]; then

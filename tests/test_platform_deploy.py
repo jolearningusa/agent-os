@@ -94,6 +94,15 @@ class CloudflareTunnelComposeTest(unittest.TestCase):
         self.assertIn("TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}", self.service)
         self.assertRegex(self.service, r"image: cloudflare/cloudflared:\d{4}\.\d+\.\d+")
 
+    def test_tunnel_reaches_dsh_only_through_the_gate(self):
+        self.assertRegex(self.service, r"depends_on:\s*\n\s*access-gate:")
+        start = self.compose.index("  access-gate:")
+        gate = self.compose[start:self.compose.index("  cloudflared:", start)]
+        self.assertIn('profiles: ["tunnel"]', gate)
+        self.assertNotIn("ports:", gate)
+        self.assertIn(":/data/dsh-home:ro", gate)
+        self.assertIn("read_only: true", gate)
+
     def test_entrypoint_takes_public_url_and_trusted_hosts(self):
         text = (ROOT / "docker" / "dsh" / "entrypoint.sh").read_text(encoding="utf-8")
         self.assertIn('--trusted-host "$trusted"', text)

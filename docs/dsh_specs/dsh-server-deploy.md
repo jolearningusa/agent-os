@@ -72,7 +72,8 @@ One-time, in the Cloudflare dashboard (the user's login):
    sent to that address (or Google, if added as a login method). Created
    before the hostname goes live.
 2. Networks → Tunnels: a `cloudflared` tunnel `johome-desktop`; copy its token.
-3. The tunnel's public hostname `agent-w.jolearning.com` → `HTTP` `dsh:3080`.
+3. The tunnel's public hostname `agent-w.jolearning.com` → `HTTP`
+   `access-gate:8080` (see "Login through Cloudflare Access" below).
 
 On the server, the token and settings go into `~/agent-os/.env`
 (the token through a hidden prompt):
@@ -83,6 +84,53 @@ COMPOSE_PROFILES=tunnel
 DSH_PUBLIC_URL=https://agent-w.jolearning.com/
 DSH_TRUSTED_HOSTS=agent-w.jolearning.com
 ```
+
+### Login through Cloudflare Access (no DSH token link)
+
+Decision (user, 2026-12-14): people log in once with Google through
+Cloudflare Access and go straight into DSH, without DSH's launch-token link.
+
+```text
+browser ─► Cloudflare Access (Google, @jolearning.com) ─► tunnel
+        ─► access-gate:8080 ─► dsh:3080
+```
+
+`access-gate` (`docker/access-gate/gate.mjs`, run from the DSH image, no
+dependencies) handles every HTTP request and WebSocket upgrade:
+
+1. It verifies the `Cf-Access-Jwt-Assertion` header: RS256 signature by a key
+   from `https://<team>/cdn-cgi/access/certs` (cached 10 minutes, refetched
+   once on an unknown key id), issuer `https://<team>`, audience equal to the
+   Access application's AUD tag, not expired, and an email ending in
+   `@<ACCESS_ALLOWED_EMAIL_DOMAIN>`. Anything else gets 403 and never reaches
+   DSH.
+2. It removes any DSH browser cookie the client sent and adds one it signs
+   with DSH's own browser-session secret (read-only from
+   `<DSH home>/.credentials.yaml`), in DSH's v1 cookie format from
+   `vendor/dsh/packages/client/connection/src/browser-auth.ts`, valid one day,
+   for the request's Host. DSH then treats the browser as logged in.
+3. It sets `X-Agent-OS-User` to the verified email (overwriting any client
+   value) and drops the JWT header before forwarding.
+
+Bypass check: the tunnel route points only at `access-gate`. DSH's own port
+is published on the server's loopback only and still needs the token there.
+Other containers on the `agent-os` network could reach `dsh:3080` directly,
+but also need the token; nothing else runs on that network today.
+
+The cookie format is a DSH internal. When `vendor/dsh` is bumped, the
+post-deploy check (a request through the gate answers 200 on `/`) shows
+whether it still matches; if not, the gate fails closed (DSH answers 401).
+
+Server `.env` additions (not secrets):
+
+```sh
+ACCESS_TEAM_DOMAIN=jolearning.cloudflareaccess.com
+ACCESS_AUD=<the Access application's AUD tag>
+ACCESS_ALLOWED_EMAIL_DOMAIN=jolearning.com
+```
+
+and the tunnel route's service changes from `http://dsh:3080` to
+`http://access-gate:8080`.
 
 `DSH_TRUSTED_HOSTS` becomes DSH's `--trusted-host`, so its `/api` fence
 accepts the public name; `DSH_PUBLIC_URL` becomes `--public-url`, so the
@@ -100,6 +148,7 @@ login link DSH prints uses the public address. The next deploy (or
 | Deploy log | `~/agent-os-data/deploy-history.log`: time, commit, ref |
 | Port | `127.0.0.1:3080` on the server, as in `compose.yaml` |
 | Tunnel | service `cloudflared` (profile `tunnel`), image `cloudflare/cloudflared:2026.12.0`, token `CLOUDFLARE_TUNNEL_TOKEN`, no ports |
+| Gate | service `access-gate` (profile `tunnel`), port 8080 on the `agent-os` network only, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_ALLOWED_EMAIL_DOMAIN` |
 
 How `--host` works: the script sends its own text to the host as an SSH
 command argument (`bash -c <script>`) with stdin closed, so commands it runs
@@ -123,7 +172,12 @@ installed beyond git and Docker.
   or PRs. TLS ends at Cloudflare, which can see the traffic (accepted for
   household use in the platform spec).
   The tunnel token is a secret: only in `.env`, never printed.
-- `cloudflared` runs read-only with no capabilities and no published port.
+- `cloudflared` and `access-gate` run read-only with no capabilities and no
+  published port. The gate can read DSH's home (read-only mount) because it
+  needs the cookie secret; it is the only component that can mint DSH logins.
+- The model base URL stays empty on the server: DSH's default is DeepSeek's
+  Anthropic-style endpoint `https://api.deepseek.com/anthropic`; setting
+  `https://api.deepseek.com/` makes every chat fail with 404.
 - The deploying user must be in the `docker` group, which is root-equivalent
   on that host; the bootstrap script sets this up for the admin user only.
 - Deploys refuse to run over local changes to tracked files in the server
@@ -156,13 +210,17 @@ installed beyond git and Docker.
   an earlier commit checks that commit out (rollback).
 - AC-6: With the tunnel on, `https://agent-w.jolearning.com/` without an
   Access login redirects to the Cloudflare Access login; after an
-  `@jolearning.com` login plus DSH's token the UI loads and a chat gets a
-  reply.
+  `@jolearning.com` Google login the DSH UI loads without a token link and a
+  chat gets a reply.
+- AC-7: Requests to `access-gate` without a valid Access JWT, or with a JWT
+  for another email domain, audience or issuer, or a bad signature, get 403
+  (HTTP and WebSocket); a valid one reaches DSH with `X-Agent-OS-User` set.
 
 ## Verification
 
 ```sh
-python3 -m unittest tests.test_platform_deploy -v
+python3 -m unittest tests.test_platform_deploy tests.test_access_gate -v
+node --test docker/access-gate/gate.test.mjs
 scripts/platform/deploy.sh --host zxd@192.168.12.223 --ref <branch>
 ssh zxd@192.168.12.223 '~/agent-os/scripts/platform/deploy.sh --ref <branch>'
 curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://192.168.12.223:3080/  # fails
