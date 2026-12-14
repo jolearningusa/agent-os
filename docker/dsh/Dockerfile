@@ -41,9 +41,9 @@ COPY --chmod=0755 docker/dsh/entrypoint.sh /usr/local/bin/dsh-entrypoint
 COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs
 # The access gate (compose service access-gate) runs from this same image.
 COPY --chmod=0644 docker/access-gate/gate.mjs /usr/local/lib/access-gate.mjs
-# Multi-user platform services (model-proxy) also run from this image.
+# Multi-user platform services (userd, model-proxy) also run from this image.
 # 0755, not 0644: --chmod also sets the new folder's mode, which needs x.
-COPY --chmod=0755 docker/platform/tokens.mjs docker/platform/model-proxy.mjs /usr/local/lib/platform/
+COPY --chmod=0755 docker/platform/docker-api.mjs docker/platform/tokens.mjs docker/platform/userd.mjs docker/platform/model-proxy.mjs /usr/local/lib/platform/
 
 ENV DSH_HOME=/data/dsh-home \
     DSH_PORT=3080

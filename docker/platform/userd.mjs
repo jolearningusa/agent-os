@@ -1,0 +1,385 @@
+// userd: starts one DSH container per person on demand and stops it when idle.
+// Spec: docs/dsh_specs/dsh-multi-user-platform.md (layer 3) and
+// docs/dsh_specs/dsh-per-user.md (what M1 builds).
+//
+// The only platform service with the Docker socket. It listens on the
+// internal agent-os network; every call except /health needs the bearer
+// USERD_TOKEN, which only the gateway (access-gate) has.
+//
+// Per person (id u + 12 base32 chars, from users/registry.json):
+//   folders   <PLATFORM_USERS_DIR>/<id>/home -> /data/dsh-home
+//             <PLATFORM_USERS_DIR>/<id>/workspace -> /workspace
+//   network   agent-os-u-<id>: only this person's DSH, the gateway and the
+//             model proxy are on it, so people's containers cannot reach
+//             each other
+//   container dsh-<id>, limits from USERD_CPUS / USERD_MEMORY_MB / USERD_PIDS
+//   model     DEEPSEEK_API_KEY is a per-person token for the model proxy,
+//             never the real key
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { join } from 'node:path'
+import { dockerClient } from './docker-api.mjs'
+import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
+
+const env = (name, fallback) => {
+  const value = process.env[name] ?? fallback
+  if (value === undefined || value === '') throw new Error(`userd: ${name} is required`)
+  return value
+}
+
+const list = (text) => String(text ?? '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
+
+export function config() {
+  return {
+    port: Number(env('USERD_PORT', '8070')),
+    token: env('USERD_TOKEN'),
+    usersDir: env('PLATFORM_USERS_DIR'),
+    image: env('USERD_IMAGE', 'agent-os-dsh:local'),
+    dockerSocket: env('DOCKER_SOCKET', '/var/run/docker.sock'),
+    maxRunning: Number(env('USERD_MAX_RUNNING', '8')),
+    idleMs: Number(env('USERD_IDLE_MINUTES', '30')) * 60 * 1000,
+    cpus: Number(env('USERD_CPUS', '2')),
+    memoryMb: Number(env('USERD_MEMORY_MB', '3072')),
+    pids: Number(env('USERD_PIDS', '512')),
+    // "container:alias" pairs joined to every person's network.
+    attach: list(env('USERD_ATTACH', 'agent-os-access-gate:gateway agent-os-model-proxy:model-proxy')),
+    modelProxyUrl: env('USERD_MODEL_PROXY_URL', 'http://model-proxy:8090'),
+    modelProxySecret: env('MODEL_PROXY_SECRET'),
+    publicUrl: process.env.DSH_PUBLIC_URL ?? '',
+    trustedHosts: process.env.DSH_TRUSTED_HOSTS ?? '',
+    allowedEmails: list(process.env.PLATFORM_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
+    usageFile: process.env.USAGE_FILE ?? '',
+  }
+}
+
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567'
+export function newUserId() {
+  const bytes = randomBytes(12)
+  return 'u' + [...bytes].map((b) => BASE32[b % 32]).join('')
+}
+
+const containerName = (id) => `dsh-${id}`
+const networkName = (id) => `agent-os-u-${id}`
+
+// ---- registry: email -> user id ---------------------------------------------
+
+export class Registry {
+  constructor(dir) {
+    this.file = join(dir, 'registry.json')
+    this.dir = dir
+    this.data = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : { users: {} }
+  }
+
+  idFor(email) { return this.data.users[email]?.id }
+
+  emailFor(id) { return Object.keys(this.data.users).find((e) => this.data.users[e].id === id) }
+
+  entries() { return Object.entries(this.data.users).map(([email, u]) => ({ email, ...u })) }
+
+  create(email) {
+    const id = newUserId()
+    for (const sub of ['home', 'workspace']) mkdirSync(join(this.dir, id, sub), { recursive: true, mode: 0o700 })
+    seedWorkspace(join(this.dir, id, 'home'))
+    this.data.users[email] = { id, created_at: new Date().toISOString() }
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2) + '\n', { mode: 0o600 })
+    renameSync(tmp, this.file)
+    return id
+  }
+}
+
+/**
+ * Give a new person's DSH one workspace, /workspace (their persistent
+ * folder), so the first chat needs no folder picking and does not land in
+ * the container's throw-away home. Same file DSH writes (unit workspace v2).
+ */
+export function seedWorkspace(home, now = new Date().toISOString()) {
+  const id = randomUUID()
+  mkdirSync(join(home, 'storages'), { recursive: true })
+  writeFileSync(join(home, 'storages', 'workspace.json'), JSON.stringify({
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, workspaceIds: [id], archivedSessionIds: [], pinnedSessionIds: [] },
+    tables: { workspaces: { [id]: { path: '/workspace', title: 'workspace', sessionIds: [], createdAt: now, updatedAt: now } } },
+  }, null, 2) + '\n')
+}
+
+/** Newest modification time (ms) of anything in a folder, a few levels deep. */
+export function newestWrite(dir, depth = 4, budget = { left: 5000 }) {
+  let newest = 0
+  let entries
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return 0 }
+  for (const entry of entries) {
+    if (budget.left-- <= 0) break
+    const path = join(dir, entry.name)
+    try {
+      if (entry.isDirectory()) {
+        if (depth > 0) newest = Math.max(newest, newestWrite(path, depth - 1, budget))
+      } else {
+        newest = Math.max(newest, statSync(path).mtimeMs)
+      }
+    } catch { /* vanished while walking */ }
+  }
+  return newest
+}
+
+/** DSH's browser-session secret (base64url) from its credentials file, or undefined. */
+export function browserSecret(yamlText) {
+  const block = yamlText.split(/\n(?=  \S)/).find((b) => b.trimStart().startsWith('client-connection/browser-session:'))
+  return block?.match(/^\s+secret:\s*['"]?([A-Za-z0-9_-]{43})['"]?\s*$/m)?.[1]
+}
+
+// ---- the service -------------------------------------------------------------
+
+export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = console.log) {
+  const registry = new Registry(cfg.usersDir)
+  const activity = new Map() // id -> last gateway activity (ms)
+  const starting = new Map() // id -> promise
+  const failedAt = new Map() // id -> ms of the last failed start
+
+  const homeOf = (id) => join(cfg.usersDir, id, 'home')
+  const secretOf = (id) => {
+    try { return browserSecret(readFileSync(join(homeOf(id), '.credentials.yaml'), 'utf8')) } catch { return undefined }
+  }
+
+  function containerConfig(id) {
+    const net = networkName(id)
+    const base = cfg.modelProxyUrl.replace(/\/$/, '')
+    return {
+      Image: cfg.image,
+      Env: [
+        'DSH_HOME=/data/dsh-home',
+        'DSH_PORT=3080',
+        `DSH_PUBLIC_URL=${cfg.publicUrl}`,
+        `DSH_TRUSTED_HOSTS=${cfg.trustedHosts}`,
+        `DEEPSEEK_BASE_URL=${base}/anthropic`,
+        `DEEPSEEK_SEARCH_BASE_URL=${base}/anthropic/v1`,
+        `DEEPSEEK_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
+        `AGENT_OS_USER=${id}`,
+      ],
+      Labels: { 'agent-os.role': 'user-dsh', 'agent-os.user': id, 'agent-os.image': cfg.image },
+      Healthcheck: {
+        Test: ['CMD', 'node', '/usr/local/lib/dsh-healthcheck.mjs'],
+        Interval: 10e9, Timeout: 5e9, Retries: 5, StartPeriod: 120e9, StartInterval: 1e9,
+      },
+      HostConfig: {
+        Binds: [`${homeOf(id)}:/data/dsh-home`, `${join(cfg.usersDir, id, 'workspace')}:/workspace`],
+        NanoCpus: Math.round(cfg.cpus * 1e9),
+        Memory: cfg.memoryMb * 1024 * 1024,
+        MemorySwap: cfg.memoryMb * 1024 * 1024,
+        PidsLimit: cfg.pids,
+        CapDrop: ['ALL'],
+        // Same as the single dsh service in compose.yaml: DSH runs agent shell
+        // commands under bubblewrap, which Docker's seccomp filter and masked
+        // /proc paths block. Dropped once tool work moves to sandboxes (M4).
+        SecurityOpt: ['no-new-privileges:true', 'seccomp=unconfined'],
+        MaskedPaths: [],
+        ReadonlyPaths: [],
+        RestartPolicy: { Name: 'on-failure', MaximumRetryCount: 3 },
+        LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
+        NetworkMode: net,
+      },
+      NetworkingConfig: { EndpointsConfig: { [net]: {} } },
+    }
+  }
+
+  async function attachShared(id) {
+    const net = await docker.inspectNetwork(networkName(id))
+    if (!net) return
+    const present = new Set(Object.values(net.Containers ?? {}).map((c) => c.Name))
+    for (const pair of cfg.attach) {
+      const [container, alias] = pair.split(':')
+      if (present.has(container)) continue
+      try {
+        await docker.connectNetwork(networkName(id), container, alias ? [alias] : [])
+      } catch (err) {
+        // 404: that service is not running (yet); the next reconcile retries.
+        if (err.status !== 404 && !/already exists/i.test(err.message)) throw err
+      }
+    }
+  }
+
+  async function runningUsers() {
+    const all = await docker.listContainers(['agent-os.role=user-dsh'])
+    // A restarting container still holds its memory: it counts.
+    return all.filter((c) => c.State === 'running' || c.State === 'restarting').map((c) => c.Labels['agent-os.user'])
+  }
+
+  async function start(id) {
+    const net = networkName(id)
+    if (!await docker.inspectNetwork(net)) {
+      await docker.createNetwork(net, { 'agent-os.role': 'user-net', 'agent-os.user': id })
+    }
+    const name = containerName(id)
+    if (await docker.inspectContainer(name)) await docker.removeContainer(name)
+    await docker.createContainer(name, containerConfig(id))
+    await docker.startContainer(name)
+    await attachShared(id)
+    log(`userd: started ${name} (${cfg.image})`)
+  }
+
+  async function state(id) {
+    const c = await docker.inspectContainer(containerName(id))
+    if (!c) return { state: starting.has(id) ? 'starting' : 'stopped' }
+    const out = { started_at: c.State.StartedAt, image: c.Config?.Labels?.['agent-os.image'] }
+    if (c.State.Restarting) return { ...out, state: 'starting' }
+    if (!c.State.Running) {
+      // Crashed (and Docker gave up restarting it) a moment ago: failed, so
+      // a reload does not start it again in a loop. Later visits retry.
+      const crashedRecently = c.State.ExitCode !== 0 && Date.now() - (Date.parse(c.State.FinishedAt) || 0) < 60000
+      return { ...out, state: crashedRecently ? 'failed' : 'stopped' }
+    }
+    const health = c.State.Health?.Status
+    if (health === 'unhealthy') return { ...out, state: 'failed' }
+    if (health === 'healthy' && secretOf(id)) return { ...out, state: 'ready' }
+    return { ...out, state: 'starting' }
+  }
+
+  async function ensure(email) {
+    email = String(email ?? '').trim().toLowerCase()
+    if (!email.includes('@')) return { error: 'bad_request' }
+    if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
+    const id = registry.idFor(email) ?? registry.create(email)
+    activity.set(id, Date.now())
+    if (starting.has(id)) return { id, state: 'starting' }
+    const now = await state(id)
+    if (now.state === 'ready') {
+      await attachShared(id)
+      return { id, state: 'ready' }
+    }
+    if (now.state === 'starting') return { id, state: 'starting' }
+    if (now.state === 'failed' || Date.now() - (failedAt.get(id) ?? 0) < 60000) {
+      return { id, state: 'failed' }
+    }
+    // stopped: start it if there is room.
+    const running = await runningUsers()
+    if (running.length >= cfg.maxRunning) {
+      log(`userd: capacity_full for ${id} (${running.length}/${cfg.maxRunning} running)`)
+      return { id, state: 'capacity_full' }
+    }
+    const job = start(id)
+      .catch((err) => {
+        failedAt.set(id, Date.now())
+        log(`userd: start of ${containerName(id)} failed: ${err.message}`)
+      })
+      .finally(() => starting.delete(id))
+    starting.set(id, job)
+    return { id, state: 'starting' }
+  }
+
+  async function stop(id, why) {
+    const name = containerName(id)
+    try { await docker.stopContainer(name, 30) } catch (err) { if (err.status !== 404 && err.status !== 304) throw err }
+    try { await docker.removeContainer(name) } catch (err) { if (err.status !== 404) throw err }
+    for (const pair of cfg.attach) {
+      try { await docker.disconnectNetwork(networkName(id), pair.split(':')[0]) } catch { /* not connected */ }
+    }
+    try { await docker.removeNetwork(networkName(id)) } catch { /* already gone */ }
+    activity.delete(id)
+    log(`userd: stopped ${name} (${why})`)
+  }
+
+  /** Last sign of use: gateway traffic, a write to the person's DSH home, or the start. */
+  async function lastUsed(id) {
+    const c = await docker.inspectContainer(containerName(id))
+    const startedAt = c ? Date.parse(c.State.StartedAt) || 0 : 0
+    return Math.max(activity.get(id) ?? 0, newestWrite(homeOf(id)), startedAt)
+  }
+
+  async function reap(now = Date.now()) {
+    const stopped = []
+    for (const id of await runningUsers()) {
+      if (!id || starting.has(id)) continue
+      if (now - await lastUsed(id) >= cfg.idleMs) {
+        await stop(id, 'idle')
+        stopped.push(id)
+      } else {
+        await attachShared(id) // after a gateway or proxy restart
+      }
+    }
+    return stopped
+  }
+
+  function usage(days = 30) {
+    const since = Date.now() - days * 86400000
+    const totals = {}
+    let text = ''
+    try { text = cfg.usageFile ? readFileSync(cfg.usageFile, 'utf8') : '' } catch { /* no usage yet */ }
+    for (const line of text.split('\n')) {
+      if (!line) continue
+      let row
+      try { row = JSON.parse(line) } catch { continue }
+      if (Date.parse(row.ts) < since) continue
+      const key = `${row.user} ${row.ts.slice(0, 10)}`
+      const t = totals[key] ??= { user: row.user, email: registry.emailFor(row.user) ?? null, day: row.ts.slice(0, 10), requests: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 }
+      t.requests += 1
+      t.input_tokens += row.input_tokens ?? 0
+      t.output_tokens += row.output_tokens ?? 0
+      t.cache_read_tokens += row.cache_read_tokens ?? 0
+    }
+    return Object.values(totals).sort((a, b) => a.day.localeCompare(b.day) || a.user.localeCompare(b.user))
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://userd')
+    try {
+      if (url.pathname === '/health') return sendJson(res, 200, { ok: true })
+      if (!hasBearer(req, cfg.token)) return sendJson(res, 401, { error: 'unauthorized' })
+
+      if (req.method === 'POST' && url.pathname === '/ensure') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = await ensure(body.email)
+        return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
+      }
+      if (req.method === 'GET' && url.pathname === '/users') {
+        const rows = []
+        for (const u of registry.entries()) {
+          const s = await state(u.id)
+          rows.push({ id: u.id, email: u.email, created_at: u.created_at, ...s, last_activity: activity.has(u.id) ? new Date(activity.get(u.id)).toISOString() : null })
+        }
+        return sendJson(res, 200, { max_running: cfg.maxRunning, users: rows })
+      }
+      if (req.method === 'GET' && url.pathname === '/usage') {
+        return sendJson(res, 200, { usage: usage(Number(url.searchParams.get('days') ?? 30)) })
+      }
+      const m = url.pathname.match(/^\/users\/([^/]+)\/(browser-secret|activity|stop)$/)
+      if (m && USER_ID_RE.test(m[1]) && registry.emailFor(m[1])) {
+        const [, id, action] = m
+        if (req.method === 'GET' && action === 'browser-secret') {
+          const s = await state(id)
+          const secret = s.state === 'ready' ? secretOf(id) : undefined
+          return secret ? sendJson(res, 200, { secret }) : sendJson(res, 409, { error: 'workspace_starting' })
+        }
+        if (req.method === 'POST' && action === 'activity') {
+          activity.set(id, Date.now())
+          return sendJson(res, 204)
+        }
+        if (req.method === 'POST' && action === 'stop') {
+          await stop(id, 'admin')
+          return sendJson(res, 202, { id, state: 'stopped' })
+        }
+      }
+      return sendJson(res, 404, { error: 'not_found' })
+    } catch (err) {
+      log(`userd: ${req.method} ${url.pathname} failed: ${err.message}`)
+      return sendJson(res, 500, { error: 'internal' })
+    }
+  })
+
+  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  let cfg
+  try { cfg = config() } catch (err) { console.error(err.message); process.exit(1) }
+  const userd = createUserd(cfg)
+  // Every 30 s: stop idle containers and rejoin the gate and proxy to every
+  // running person's network (a deploy recreates them without those links).
+  // Runs at start too, which adopts containers from before a userd restart.
+  const reap = () => userd.reap().catch((err) => console.log(`userd: reap failed: ${err.message}`))
+  setTimeout(reap, 2000).unref()
+  setInterval(reap, 30000).unref()
+  userd.server.listen(cfg.port, () => {
+    console.log(`userd: listening on :${cfg.port}, image ${cfg.image}, max ${cfg.maxRunning} running, idle ${cfg.idleMs / 60000} min, users in ${cfg.usersDir}`)
+  })
+}

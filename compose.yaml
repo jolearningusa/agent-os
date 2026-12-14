@@ -18,6 +18,10 @@ services:
       context: .
       dockerfile: docker/dsh/Dockerfile
     restart: unless-stopped
+    # The single shared DSH. On the multi-user server (profile multiuser) set
+    # DSH_SINGLE_REPLICAS=0 once everyone has their own (docs/dsh_specs/dsh-per-user.md).
+    deploy:
+      replicas: ${DSH_SINGLE_REPLICAS:-1}
     environment:
       DSH_HOME: /data/dsh-home
       DSH_PORT: "3080"
@@ -69,6 +73,8 @@ services:
   access-gate:
     image: agent-os-dsh:local
     profiles: ["tunnel"]
+    # Fixed name: userd joins it to each person's network by this name.
+    container_name: agent-os-access-gate
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/access-gate.mjs"]
     environment:
@@ -79,11 +85,11 @@ services:
       ACCESS_AUD: ${ACCESS_AUD:-}
       ACCESS_ALLOWED_EMAIL_DOMAIN: ${ACCESS_ALLOWED_EMAIL_DOMAIN:-}
       DSH_CREDENTIALS_FILE: /data/dsh-home/.credentials.yaml
+      # Set (to http://userd:8070) to route each person to their own DSH.
+      USERD_URL: ${PLATFORM_USERD_URL:-}
+      USERD_TOKEN: ${USERD_TOKEN:-}
     volumes:
       - ${DSH_HOME_DIR:-./.local/docker/dsh-home}:/data/dsh-home:ro
-    depends_on:
-      dsh:
-        condition: service_healthy
     read_only: true
     cap_drop:
       - ALL
@@ -100,8 +106,52 @@ services:
     logging: *default-logging
 
   # ---- multi-user platform (profile multiuser) -------------------------------
-  # docs/dsh_specs/dsh-per-user.md. model-proxy holds the real DeepSeek key
-  # and counts tokens per person; people's DSH containers get only a token.
+  # docs/dsh_specs/dsh-per-user.md. userd starts one DSH container per person
+  # (dsh-<id>) on demand; model-proxy holds the real DeepSeek key and counts
+  # tokens per person.
+
+  userd:
+    image: agent-os-dsh:local
+    profiles: ["multiuser"]
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/platform/userd.mjs"]
+    # uid 1000 owns the people's folders; the docker group opens the socket.
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-999}"
+    environment:
+      USERD_TOKEN: ${USERD_TOKEN:-}
+      MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
+      PLATFORM_USERS_DIR: ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
+      PLATFORM_ALLOWED_EMAILS: ${PLATFORM_ALLOWED_EMAILS:-}
+      USERD_IMAGE: agent-os-dsh:local
+      USERD_MAX_RUNNING: ${USERD_MAX_RUNNING:-8}
+      USERD_IDLE_MINUTES: ${USERD_IDLE_MINUTES:-30}
+      USERD_CPUS: ${USERD_CPUS:-2}
+      USERD_MEMORY_MB: ${USERD_MEMORY_MB:-3072}
+      USERD_PIDS: ${USERD_PIDS:-512}
+      DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}
+      DSH_TRUSTED_HOSTS: ${DSH_TRUSTED_HOSTS:-}
+      USAGE_FILE: /usage/usage.jsonl
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside as on the host: userd hands these paths to Docker.
+      - ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}:${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
+      - ${PLATFORM_USAGE_DIR:-./.local/docker/usage}:/usage:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8070/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
 
   model-proxy:
     image: agent-os-dsh:local

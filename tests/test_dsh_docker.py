@@ -31,18 +31,30 @@ class DshDockerTest(unittest.TestCase):
         self.assertRegex(self.compose, r"cap_drop:\s*\n\s*-\s*ALL")
         self.assertRegex(DOCKERFILE.read_text(encoding="utf-8"), r"(?m)^USER node$")
 
+    def service_block(self, name):
+        match = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z-]+:\n|^\S)", self.compose)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
     def test_only_project_folders_are_mounted_by_default(self):
         mounts = re.findall(r"^\s*-\s*\$\{[A-Z_]+:-([^}]+)\}:(/\S+)\s*$", self.compose, re.M)
         # dsh mounts its home and workspace; the access gate (tunnel profile)
         # mounts the same home read-only to read DSH's cookie secret; the
-        # multiuser profile's model-proxy writes token usage.
+        # multiuser profile's model-proxy writes and userd reads token usage.
         self.assertEqual(
             sorted(target for _, target in mounts),
-            ["/data/dsh-home", "/data/dsh-home:ro", "/data/usage", "/workspace"],
+            ["/data/dsh-home", "/data/dsh-home:ro", "/data/usage", "/usage:ro", "/workspace"],
         )
         for source, _ in mounts:
             self.assertTrue(source.startswith("./.local/docker/"), source)
-        self.assertNotIn("docker.sock", self.compose)
+
+    def test_only_userd_gets_the_docker_socket_and_only_in_multiuser(self):
+        self.assertEqual(self.compose.count("docker.sock"), 2)  # host:container, one line
+        userd = self.service_block("userd")
+        self.assertIn("/var/run/docker.sock:/var/run/docker.sock", userd)
+        self.assertIn('profiles: ["multiuser"]', userd)
+        for other in ("dsh", "access-gate", "model-proxy", "cloudflared"):
+            self.assertNotIn("docker.sock", self.service_block(other), other)
 
     def test_entrypoint_never_binds_wildcard(self):
         text = ENTRYPOINT.read_text(encoding="utf-8")
