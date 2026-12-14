@@ -69,6 +69,10 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertNotIn("cat .env", self.text)
         self.assertNotIn('cat "$dir/.env"', self.text)
 
+    def test_rejects_tunnel_id_in_place_of_token(self):
+        self.assertIn("looks like the tunnel ID", self.text)
+        self.assertNotIn('echo "$token"', self.text)
+
     def test_refuses_local_changes_and_deploys_detached(self):
         self.assertIn("git status --porcelain --untracked-files=no", self.text)
         self.assertIn("git checkout --quiet --detach FETCH_HEAD", self.text)

@@ -146,6 +146,19 @@ EOF
   echo "wrote $dir/.env (mode 600); data in $data"
 fi
 chmod 600 .env
+case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
+  *" tunnel "*)
+    # Check the token's shape without printing it. A common mistake is the
+    # tunnel ID (a UUID) instead of the token from the install command.
+    token="$(env_value CLOUDFLARE_TUNNEL_TOKEN)"
+    if [ -z "$token" ]; then
+      die "COMPOSE_PROFILES has tunnel but CLOUDFLARE_TUNNEL_TOKEN is empty"
+    elif printf '%s' "$token" | grep -Eq '^[0-9a-fA-F-]{36}$'; then
+      die "CLOUDFLARE_TUNNEL_TOKEN looks like the tunnel ID; use the long token after --token on the tunnel's install page"
+    fi
+    unset token
+    ;;
+esac
 if [ "$(id -u)" != 1000 ]; then
   echo "warning: the container runs as uid 1000; make sure it can write $(env_value DSH_HOME_DIR) and $(env_value DSH_WORKSPACE)" >&2
 fi
