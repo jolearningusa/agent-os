@@ -155,7 +155,9 @@ Every PR description should include:
   line per file or area, readable by a human in about a minute;
 - an Evidence section with real CLI output (trimmed to the relevant lines) or
   web screenshots showing the change working, and for bug fixes the same check
-  failing before the fix; mark author-reported or unrun evidence;
+  failing before the fix; mark author-reported or unrun evidence; a PR that
+  changes the web UI must include screenshots of the running app showing the
+  change;
 - purpose and bounded scope;
 - design or architecture links;
 - important implementation decisions;

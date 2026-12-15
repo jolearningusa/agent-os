@@ -104,10 +104,16 @@ delivery.
 - Open the description with a plain-language Summary a human can read in a
   minute: what the PR is about, then what changed, one line per file or area.
 - Include an Evidence section with the actual output of the CLI commands that
-  show the change working (and failing before the fix, for bug fixes), or a
-  screenshot of web results for UI changes. Paste real output trimmed to the
-  relevant lines, not just "tests pass". Label author-reported or unrun
-  evidence as such. Review-report PRs show the commands they reran.
+  show the change working (and failing before the fix, for bug fixes). Paste
+  real output trimmed to the relevant lines, not just "tests pass". Label
+  author-reported or unrun evidence as such. Review-report PRs show the
+  commands they reran.
+- A PR that changes anything a person sees in the web UI (icons, logos, names,
+  layout, pages) must show web screenshots of the running app with the change,
+  not only CLI output or test results. Take them with the headless browser
+  (Playwright) against the built app; if the app cannot be built where the
+  agent runs, say so, mark the PR Draft, and add the screenshots once someone
+  runs it.
 - Apply labels matching the content, such as `enhancement`, `bug`,
   `documentation`, `security`, `privacy`, and the implementation language.
 - Include dated user requests and followed instructions in Prompt history;
