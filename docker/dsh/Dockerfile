@@ -37,6 +37,12 @@ RUN CI=true pnpm install --frozen-lockfile \
  && DSH_CLIENT_COMMIT_HASH="$(node -p "require('/tmp/dsh.lock.json').commit")" \
     DSH_GATE_CONCURRENCY="${DSH_GATE_CONCURRENCY}" pnpm run build
 
+# Our own browser icons (Josephine Learning Studio emblem) over DSH's whale, laid on the
+# built web app so vendor/dsh stays an unmodified upstream pin. Same file names
+# as apps/web/public, so index.html and the manifest need no change.
+# See docker/dsh/brand/README.md.
+COPY --chown=node:node --chmod=0644 docker/dsh/brand/*.svg docker/dsh/brand/*.png /opt/dsh/apps/web/dist/
+
 COPY --chmod=0755 docker/dsh/entrypoint.sh /usr/local/bin/dsh-entrypoint
 COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs
 # The access gate (compose service access-gate) runs from this same image.

@@ -69,6 +69,16 @@ Docker publishes it on the Mac's loopback only. The browser sends
 `--public-url http://localhost:<port>/` makes DSH print the URL the user
 actually opens.
 
+### Browser icons
+
+The image replaces DSH's whale browser icons (tab favicon, install and
+home-screen icons) with the Josephine Learning Studio emblem from `docker/dsh/brand/`.
+The files keep DSH's names and are copied over `apps/web/dist/` after the
+build, so `vendor/dsh` stays an unmodified upstream pin and a DSH bump needs
+no merge. The in-app whale (sidebar, empty chat) is unchanged; DSH's
+`sidebar.brand.mark` plugin slot is the place to change it later without a
+fork. Sources and sizes: `docker/dsh/brand/README.md`.
+
 ## Boundaries: security, privacy, data
 
 - Loopback publish only; nothing on the LAN reaches DSH.
