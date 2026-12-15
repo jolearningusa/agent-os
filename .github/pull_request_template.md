@@ -6,7 +6,8 @@ sentences), then what changed, one line per file or area.
 ## Evidence
 
 Paste the actual CLI output that shows the change working, trimmed to the
-relevant lines, or attach screenshots for web results. For a bug fix, also show
+relevant lines. If the PR changes anything visible in the web UI, attach
+screenshots of the running app showing the change (required). For a bug fix, also show
 the same check failing before the fix. Mark author-reported or unrun evidence.
 
 ## Purpose and scope
