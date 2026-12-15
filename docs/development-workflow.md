@@ -126,25 +126,26 @@ description even though the final merge is squashed.
 
 ## Local validation
 
-As the implementation stack is added, the repository must expose one canonical
-root command for the full local quality gate, preferably `make check`. It
-should eventually cover:
+`make check` is the landing gate. Run it locally and fix every failure before
+`git push` or opening the pull request. GitHub Actions job `checks` runs the
+same command on the pull request and on pushes to `main`; that is the second
+run. Do not push a tree that fails locally in order to see what CI says.
 
-- formatting checks;
-- linting;
-- static types;
-- unit and integration tests;
-- builds or package validation;
-- documentation and generated-contract synchronization;
-- security and dependency checks appropriate to the stack.
+The command currently covers:
 
-Until that command exists, run every relevant check provided by the affected
-package and report anything that could not run with its concrete prerequisite.
-Do not skip tests because the change appears small.
+- Ruff lint on `scripts/` and `tests/`;
+- Ruff format on Python files added in the branch;
+- documentation, configuration, and event-contract checks;
+- unit tests and integration tests (`tests/integration/`) under Coverage.py;
+- changed-line coverage for `scripts/`;
+- Python bytecode compilation.
 
-User-visible critical paths, authorization boundaries, privacy transformations,
-tool approvals, and fulfillment side effects require integration or end-to-end
-coverage in addition to unit tests.
+Details, the HTML coverage report, and what is not gated yet (repo-wide
+format, static types) are in [the quality gate](design/quality-gate.md).
+
+Do not skip tests because the change appears small. User-visible critical
+paths, authorization boundaries, privacy transformations, tool approvals, and
+fulfillment side effects require an integration test in addition to unit tests.
 
 ## Pull-request requirements
 
@@ -153,11 +154,12 @@ Every PR description should include:
 
 - a plain-language Summary first: what the PR is about and what changed, one
   line per file or area, readable by a human in about a minute;
-- an Evidence section with real CLI output (trimmed to the relevant lines) or
-  web screenshots showing the change working, and for bug fixes the same check
-  failing before the fix; mark author-reported or unrun evidence; a PR that
-  changes the web UI must include screenshots of the running app showing the
-  change;
+- an Evidence section with real CLI output (trimmed to the relevant lines),
+  including the local `make check` coverage total and changed-line coverage
+  result, or web screenshots showing the change working, and for bug fixes the
+  same check failing before the fix; mark author-reported or unrun evidence; a
+  PR that changes the web UI must include screenshots of the running app
+  showing the change;
 - purpose and bounded scope;
 - design or architecture links;
 - important implementation decisions;
@@ -210,7 +212,8 @@ least-privilege credentials, and explicit approval where appropriate.
 A change is done when:
 
 - its documentation, code, configuration, and examples agree;
-- relevant formatting, lint, type, test, and build checks pass;
+- `make check` passed locally before push, and the GitHub Actions `checks`
+  job passed again;
 - new behavior has deterministic tests at the lowest useful layer;
 - affected failure, privacy, authorization, and rollback paths are covered;
 - migrations are compatible and have a rollback or recovery plan;

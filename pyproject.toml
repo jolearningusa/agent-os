@@ -1,0 +1,37 @@
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["scripts", "tests"]
+extend-exclude = ["vendor", ".local", "llm-agents"]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+line-ending = "lf"
+
+# Pin the historical default set. Newer Ruff releases add rules such as EXE and
+# PLW; selecting them explicitly here keeps that expansion a separate change.
+# Per-file ignores are legacy debt. tests/test_python_gate.py rejects a new entry.
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/check_hermes_sandbox.py" = ["E702", "E731"]
+"scripts/dsh/deploy_dsh.py" = ["F541", "F841"]
+"scripts/hermes_mock_worker.py" = ["E402"]
+"tests/test_branch_cleanup.py" = ["E701", "E702"]
+"tests/test_context_events.py" = ["E402"]
+"tests/test_harness_install.py" = ["E402"]
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+source = ["scripts"]
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+
+[tool.coverage.html]
+directory = "htmlcov"

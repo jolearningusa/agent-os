@@ -1,0 +1,8 @@
+# Quality-gate tools. Pinned CPython 3.13 wheels: macOS arm64 and Linux x86_64.
+# Other platforms need reviewed hashes. Install with --require-hashes --only-binary=:all:.
+ruff==0.17.7 \
+    --hash=sha256:3a1bbc782cf763ebb988372c60d63ec789b57909acbe755e68d1c1a797f0c90e \
+    --hash=sha256:2efb76d650e55ea77211887e8ebfad1ba419e289fe17ec2db543bdc07553489f
+coverage==7.18.0 \
+    --hash=sha256:3b2ebbcaa57828ae51d08d3b07541a1eaee6b3538405dfd6e00566ba5fd305be \
+    --hash=sha256:c81ae6c62807cca4aa5df15912f77c2c35584ed5f2b0273953f99789a98d6247
