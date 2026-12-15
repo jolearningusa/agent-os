@@ -15,7 +15,6 @@ had its checkerboard baked in, so light neutral pixels were made transparent.
 | `apple-touch-icon.png` (180) | iPhone/iPad home screen | Emblem at 84% on white |
 | `icon-192.png`, `icon-512.png` | Installed web app | Emblem at 86% on white |
 | `icon-maskable-512.png` | Android home screen (cropped to a circle or squircle) | Emblem at 70% on white, inside the mask's safe zone |
+| `manifest.webmanifest` | Installed app name ("Agent Cloud") | DSH's manifest with `name` and `short_name` changed |
 
-Only the browser-level icons change. The whale inside the app (sidebar and
-empty-chat hero) is drawn by DSH's React code; DSH has a `sidebar.brand.mark`
-plugin slot for replacing it without a fork.
+The logo and name inside the app come from `docker/dsh/patches/`.

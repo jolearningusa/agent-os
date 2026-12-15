@@ -169,7 +169,7 @@ DSH.
 | DSH crashes 3 times | "Your workspace could not start" for 60 s, then the next visit retries |
 | A person's container vanishes mid-session | "Lost connection to your workspace", reload. The gate forgets its cached route. |
 | `userd` down | Gate shows the failed page. Running containers keep serving people whose route is cached. |
-| Deploy | Gate and proxy are recreated, and userd rejoins them to people's networks within 30 s. Running people's containers keep their image until they stop. |
+| Deploy | Gate and proxy are recreated, and userd rejoins them to people's networks within 30 s. `scripts/platform/deploy.sh` then removes every person's container still on the previous image (`scripts/platform/restart-stale-user-dsh.sh`); userd starts it from the new image on their next visit, so a deploy reaches everyone at once. Homes are bind mounts, so nothing is lost; an agent turn running at that moment is cut off. |
 | No GPU runtime | Ollama runs on the CPU, slowly. `deploy.sh` says so. |
 | DeepSeek key missing | Proxy answers 503 on DeepSeek routes. Ollama still works. |
 

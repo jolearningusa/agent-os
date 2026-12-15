@@ -4,6 +4,7 @@ These run without Docker. The image build and container run are verified on
 a Mac and recorded in the PR.
 """
 
+import json
 import re
 import struct
 import subprocess
@@ -115,6 +116,46 @@ class DshBrandIconsTest(unittest.TestCase):
         copy = text.index("COPY --chown=node:node --chmod=0644 docker/dsh/brand/")
         self.assertLess(build, copy, "icons must be copied after the DSH build")
         self.assertIn("/opt/dsh/apps/web/dist/", text[copy:].splitlines()[0])
+
+
+PATCHES = ROOT / "docker" / "dsh" / "patches"
+
+
+class DshAgentCloudBrandTest(unittest.TestCase):
+    """Agent Cloud name and in-app logo (docs/dsh_specs/dsh-docker.md)."""
+
+    def test_manifest_names_agent_cloud(self):
+        manifest = json.loads((BRAND / "manifest.webmanifest").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "Agent Cloud")
+        self.assertEqual(
+            {icon["src"] for icon in manifest["icons"]},
+            {"icon-192.png", "icon-512.png", "icon-maskable-512.png"},
+        )
+
+    def test_patch_fills_the_three_brand_slots(self):
+        patch = (PATCHES / "0001-agent-cloud-brand.patch").read_text(encoding="utf-8")
+        for slot in ("sidebar.brand.mark", "sidebar.brand.name", "conversation.hero.brand.mark"):
+            self.assertIn(f"ctx.slots.register({{ name: '{slot}' }}", patch)
+        self.assertIn("'Agent Cloud'", patch)
+        # Registers in every profile: the official-only gate is removed.
+        self.assertIn("-  if (process.env.DSH_CLIENT_BUILD_PROFILE !== 'official') return", patch)
+
+    def test_patch_applies_to_the_pinned_dsh(self):
+        if not (ROOT / "vendor" / "dsh" / "packages").is_dir():
+            self.skipTest("vendor/dsh submodule not checked out")
+        for patch in sorted(PATCHES.glob("*.patch")):
+            subprocess.run(
+                ["git", "apply", "--check", str(patch)],
+                cwd=ROOT / "vendor" / "dsh", check=True, capture_output=True,
+            )
+
+    def test_dockerfile_patches_before_build_and_sets_the_title(self):
+        text = DOCKERFILE.read_text(encoding="utf-8")
+        apply = text.index("git apply")
+        build = text.index("pnpm run build")
+        self.assertLess(apply, build)
+        self.assertIn('ARG DSH_CLIENT_TITLE="Agent Cloud"', text)
+        self.assertIn('DSH_CLIENT_TITLE="${DSH_CLIENT_TITLE}"', text[:build])
 
 
 if __name__ == "__main__":

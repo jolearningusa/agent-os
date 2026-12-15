@@ -243,6 +243,13 @@ fi
 say "build and start (the first build takes several minutes)"
 docker compose up -d --build --remove-orphans
 
+if has_profile multiuser; then
+  say "people's DSH containers on the old image"
+  # userd never replaces a running container; without this, people keep the
+  # previous build until they go idle.
+  bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(env_value USERD_IMAGE)"
+fi
+
 deadline=$(( $(date +%s) + timeout ))
 for svc in $(watched_services); do
   say "waiting for $svc to become healthy (up to ${timeout}s in all)"
