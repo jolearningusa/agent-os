@@ -122,3 +122,50 @@ class CloudflareTunnelComposeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RESTART = ROOT / "scripts" / "platform" / "restart-stale-user-dsh.sh"
+FAKE_DOCKER = """#!/usr/bin/env bash
+# Fake docker CLI: two people on the old image, one on the current one.
+echo "$*" >> "$LOG"
+case "$1 $2" in
+  "image inspect") [ -n "$CURRENT" ] && echo "$CURRENT" || exit 1 ;;
+  "ps -a") printf 'dsh-alice\\ndsh-bob\\ndsh-carol\\n' ;;
+  "inspect -f")
+    case "$4" in dsh-carol) echo "$CURRENT" ;; *) echo sha256:old ;; esac ;;
+  "rm -f") ;;
+  *) echo "unexpected: $*" >&2; exit 9 ;;
+esac
+"""
+
+
+class RestartStaleUserDshTest(unittest.TestCase):
+    def run_script(self, current):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "docker"
+            fake.write_text(FAKE_DOCKER, encoding="utf-8")
+            fake.chmod(0o755)
+            log = Path(tmp) / "log"
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), CURRENT=current)
+            out = subprocess.run(["bash", str(RESTART)], check=True, capture_output=True, text=True, env=env).stdout
+            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            return out, calls
+
+    def test_removes_only_containers_on_an_old_image(self):
+        out, calls = self.run_script("sha256:new")
+        removed = [c for c in calls if c.startswith("rm -f")]
+        self.assertEqual(removed, ["rm -f dsh-alice", "rm -f dsh-bob"])
+        self.assertIn("2 on an old image removed, 1 already current", out)
+        self.assertIn("image inspect -f {{.Id}} agent-os-dsh:local", calls)
+
+    def test_missing_image_removes_nothing(self):
+        out, calls = self.run_script("")
+        self.assertFalse([c for c in calls if c.startswith("rm")])
+        self.assertIn("nothing to do", out)
+
+    def test_deploy_runs_it_after_compose_up_in_multiuser_only(self):
+        text = SCRIPT.read_text(encoding="utf-8")
+        up = text.index("docker compose up -d --build")
+        call = text.index("restart-stale-user-dsh.sh")
+        self.assertLess(up, call)
+        self.assertIn("if has_profile multiuser; then", text[up:call])

@@ -33,15 +33,24 @@ ARG DSH_GATE_CONCURRENCY=2
 
 # CI=true skips DSH's lefthook git-hook install (developer-only, and the copy
 # has no .git), the same way scripts/dsh/deploy_dsh.py installs on a Mac.
+# Agent Cloud branding inside the app: our patches to vendor/dsh (sidebar and
+# empty-chat logo, sidebar name). `git apply` fails the build if a DSH bump
+# moved the patched lines. See docker/dsh/patches/README.md.
+COPY --chown=node:node docker/dsh/patches/ /tmp/dsh-patches/
+RUN for p in /tmp/dsh-patches/*.patch; do git apply --verbose "$p" || exit 1; done
+
+# DSH_CLIENT_TITLE: the browser tab title (DSH's default is "DSH Local Build").
+ARG DSH_CLIENT_TITLE="Agent Cloud"
 RUN CI=true pnpm install --frozen-lockfile \
  && DSH_CLIENT_COMMIT_HASH="$(node -p "require('/tmp/dsh.lock.json').commit")" \
+    DSH_CLIENT_TITLE="${DSH_CLIENT_TITLE}" \
     DSH_GATE_CONCURRENCY="${DSH_GATE_CONCURRENCY}" pnpm run build
 
 # Our own browser icons (Josephine Learning Studio emblem) over DSH's whale, laid on the
 # built web app so vendor/dsh stays an unmodified upstream pin. Same file names
 # as apps/web/public, so index.html and the manifest need no change.
 # See docker/dsh/brand/README.md.
-COPY --chown=node:node --chmod=0644 docker/dsh/brand/*.svg docker/dsh/brand/*.png /opt/dsh/apps/web/dist/
+COPY --chown=node:node --chmod=0644 docker/dsh/brand/*.svg docker/dsh/brand/*.png docker/dsh/brand/manifest.webmanifest /opt/dsh/apps/web/dist/
 
 COPY --chmod=0755 docker/dsh/entrypoint.sh /usr/local/bin/dsh-entrypoint
 COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs

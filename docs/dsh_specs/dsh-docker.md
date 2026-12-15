@@ -69,15 +69,28 @@ Docker publishes it on the Mac's loopback only. The browser sends
 `--public-url http://localhost:<port>/` makes DSH print the URL the user
 actually opens.
 
-### Browser icons
+### Agent Cloud branding
 
-The image replaces DSH's whale browser icons (tab favicon, install and
-home-screen icons) with the Josephine Learning Studio emblem from `docker/dsh/brand/`.
-The files keep DSH's names and are copied over `apps/web/dist/` after the
-build, so `vendor/dsh` stays an unmodified upstream pin and a DSH bump needs
-no merge. The in-app whale (sidebar, empty chat) is unchanged; DSH's
-`sidebar.brand.mark` plugin slot is the place to change it later without a
-fork. Sources and sizes: `docker/dsh/brand/README.md`.
+The image brands DSH as **Agent Cloud** with the Josephine Learning Studio
+emblem, without forking `vendor/dsh`:
+
+- Browser icons and install name: `docker/dsh/brand/` (favicons, touch and
+  PWA icons, `manifest.webmanifest` named "Agent Cloud") is copied over
+  `apps/web/dist/` after the build, keeping DSH's file names.
+- Tab title: the build sets `DSH_CLIENT_TITLE=Agent Cloud` (Docker build arg).
+- Logo and name inside the app: `docker/dsh/patches/0001-agent-cloud-brand.patch`
+  is applied with `git apply` before the build. It makes DSH's
+  `ui-brand-official` package fill the `sidebar.brand.mark`,
+  `sidebar.brand.name` and `conversation.hero.brand.mark` slots with the
+  emblem and the name in every build profile. A DSH bump that moves those
+  lines fails the build at `git apply`; regenerate the patch
+  (`docker/dsh/patches/README.md`).
+
+The empty-chat headline and its "preview" badge are DSH's own text and are
+unchanged.
+
+Screenshots of the built app (2026-12-15): [dark, Chinese](img/agent-cloud-dark.png),
+[light, English](img/agent-cloud-light.png).
 
 ## Boundaries: security, privacy, data
 
