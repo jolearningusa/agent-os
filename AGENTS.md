@@ -70,13 +70,19 @@ remain releasable.
    For DSH-related changes, write or update the spec in `docs/dsh_specs/`
    instead (see its README).
 5. Add tests at the lowest useful layer, including failure, authorization,
-   privacy, retry, and rollback paths relevant to the change.
-6. Use targeted checks during development. Run all repository checks locally before pushing. Do not skip, mute, or
-   weaken checks to make a change pass.
+   privacy, retry, and rollback paths relevant to the change. Unit tests live
+   in `tests/`. Integration tests for a process, CLI, authorization, privacy,
+   persistence, or side-effect boundary go in `tests/integration/`. Both are
+   stdlib `unittest` and both run inside `make check`.
+6. Run `make check` locally and fix every failure before pushing or opening
+   the pull request. GitHub Actions is the second run of that same command,
+   not the place to discover failures. Do not skip, mute, or weaken checks,
+   and do not add a Ruff per-file ignore to make a change pass. Tooling and
+   how to read the coverage report are in `docs/design/quality-gate.md`.
 7. Before every push, check whether the branch PR has already merged. Never
    push onto merged history; restart remaining work on a fresh branch from
-   updated `main`. Fetch and rebase on latest `origin/main`, rerun affected
-   checks, then push and open a labeled Draft PR using the repository template.
+   updated `main`. Fetch and rebase on latest `origin/main`, run `make check`
+   again, then push and open a labeled Draft PR using the repository template.
 8. Resolve review conversations and CI failures. Mark the PR ready only after
    required checks are green.
 9. Squash-merge only with current user authorization, or under the standing
@@ -105,9 +111,9 @@ delivery.
   minute: what the PR is about, then what changed, one line per file or area.
 - Include an Evidence section with the actual output of the CLI commands that
   show the change working (and failing before the fix, for bug fixes). Paste
-  real output trimmed to the relevant lines, not just "tests pass". Label
-  author-reported or unrun evidence as such. Review-report PRs show the
-  commands they reran.
+  the `make check` coverage total and the changed-line coverage result, trimmed
+  to the relevant lines, not just "tests pass". Label author-reported or unrun
+  evidence as such. Review-report PRs show the commands they reran.
 - A PR that changes anything a person sees in the web UI (icons, logos, names,
   layout, pages) must show web screenshots of the running app with the change,
   not only CLI output or test results. Take them with the headless browser
@@ -125,8 +131,11 @@ delivery.
 ## Definition of done
 
 - Documentation, implementation, configuration, and examples agree.
-- Formatting, lint, types, unit tests, integration tests, and builds relevant
-  to the change pass without ignored failures.
+- `make check` passes locally before push. That run includes Ruff lint, unit
+  tests, integration tests, and changed-line coverage for `scripts/`. The
+  GitHub Actions job `checks` runs the same command again. Repo-wide
+  formatting and static types are not in this command yet; see
+  `docs/design/quality-gate.md`.
 - New behavior has deterministic regression coverage and meaningful negative
   cases.
 - Privacy, authorization, tenant isolation, secret handling, logging, and

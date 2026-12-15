@@ -33,13 +33,15 @@ Ubuntu x86_64 / Python 3.13.0；两者 wheel 哈希均已固定。以下安装�
 ```sh
 umask 077
 python3 -m venv .local/harness-lab/config-check-env
-.local/harness-lab/config-check-env/bin/python -m pip install --require-hashes -r requirements-config.txt
+.local/harness-lab/config-check-env/bin/python -m pip install --require-hashes --only-binary=:all: \
+  -r requirements-config.txt -r requirements-quality.txt
 .local/harness-lab/config-check-env/bin/python scripts/check_harness_config.py configs/local-hermes.json
-.local/harness-lab/config-check-env/bin/python -m unittest discover -s tests -v
+make check
 ```
 
-CI 配置位于 `.github/workflows/checks.yml`，与本地执行相同入口。
-依赖准备后，统一本地检查入口为 `make check`，命令内容见 [文档检查契约](docs/design/document-checks.zh-CN.md)。
+推送和提交 PR 之前先把 `make check` 跑到通过。GitHub Actions
+`.github/workflows/checks.yml` 的 `checks` 作业再执行同一命令。命令内容见
+[质量门禁](docs/design/quality-gate.md)。
 
 L1 首个 CLI 切片可检查已有本地输入（不下载、不安装、不启动）：
 

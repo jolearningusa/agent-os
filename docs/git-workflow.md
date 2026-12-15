@@ -67,10 +67,12 @@ GitHub 的合并后即时自动删除是另一个开关；本工作流不修改�
 
 ## 本地检查与当前仓库状态
 
-当前 `make check` 已串联文档检查、配置/事件 CLI、全部 unittest 和 Python 语法编译。
-先按 README 安装既有校验工具依赖，再运行该命令。独立 formatter、类型检查与应用
-构建随对应组件加入；CI 入口为 `.github/workflows/checks.yml`，执行同一命令，
-首次远端验证结果记录在本次 PR。
+推送和提交 PR 之前，先在本地把 `make check` 跑到通过，再推送。不要把未通过的
+树推上去，指望 GitHub 指出错误。该命令串联文档检查、配置/事件 CLI、Ruff、
+Coverage.py 下的单元与集成测试、变更行覆盖门禁和 Python 语法编译。安装与阅读
+覆盖率报告见 [质量门禁](design/quality-gate.md)。GitHub Actions
+`.github/workflows/checks.yml` 的作业名是 `checks`，在每个 PR 和 `main` 的 push
+上再跑同一命令。
 
 本仓库没有课程、幻灯片或 Pages 构建检查，不复制其他仓库的脚本名与状态检查名。
 已有 CI 时新增检查须同步接入；初始统一入口与首次 CI 按 L04a/L04b 连续切片交付，
@@ -93,8 +95,10 @@ CI 证据齐备后才关闭完整门禁。不能为了通过检查而跳过、�
   但仍禁止直接 push，并保留用户对合并的明确授权。
 - Block force pushes、Restrict deletions、Require linear history。
 - Require conversation resolution，并要求分支基于最新主干。
-- Require status checks to pass：在本仓库 CI 首次成功运行后选取实际作业名称。
-  不将不存在的作业配置为必需检查，以免所有 PR 无法合并。
+- Require status checks to pass：作业名是 `checks`（workflow `Checks`）。
+  2026-12-14 读取 ruleset `must PR first then merge main`（id 23524840），
+  其中还没有 required status checks。把 context `checks` 加为必需检查需要能
+  编辑 ruleset 的维护者。在此之前，Actions 会跑检查，但红色结果本身不挡住合并按钮。
 
 仓库规则集的适用计划/权限、现有必需检查和自动删除状态，需在设置执行时读取
 确认。设置变更属于独立的管理操作，不能把本页文字当成设置已经生效的证据。

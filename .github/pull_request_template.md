@@ -6,9 +6,12 @@ sentences), then what changed, one line per file or area.
 ## Evidence
 
 Paste the actual CLI output that shows the change working, trimmed to the
-relevant lines. If the PR changes anything visible in the web UI, attach
-screenshots of the running app showing the change (required). For a bug fix, also show
-the same check failing before the fix. Mark author-reported or unrun evidence.
+relevant lines. Include the local `make check` coverage total and the
+changed-line coverage result. GitHub Actions runs the same command again;
+do not push a locally failing tree. If the PR changes anything visible in
+the web UI, attach screenshots of the running app showing the change
+(required). For a bug fix, also show the same check failing before the fix.
+Mark author-reported or unrun evidence.
 
 ## Purpose and scope
 
@@ -25,6 +28,7 @@ Describe authorization, isolation, sensitive-data, and side-effect impact.
 ## Validation
 
 List commands and results, negative cases, and checks that could not run.
+Name the unit tests and any integration tests added or updated.
 
 ## Operations, data, and rollback
 

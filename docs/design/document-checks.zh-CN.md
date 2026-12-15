@@ -37,8 +37,11 @@ L06 本次交付脚本与正反例，L04 接入 make check 和 CI，并证明两
 
 ## L04a 统一入口与 PR #24 反馈
 
-根目录 `make check` 顺序运行文档检查、配置/事件 CLI、完整 unittest 和 Python
-语法编译。默认 Python 来自既有校验 venv，可用 `make check PYTHON=python3` 覆盖。
+L04a 接入时，`make check` 顺序运行文档检查、配置/事件 CLI、完整 unittest 和
+Python 语法编译。当前命令在此之上运行 Ruff、Coverage.py 下的单元与集成测试，以及
+变更行覆盖门禁，见 [质量门禁](quality-gate.md)。推送或提交 PR 之前在本地把
+`make check` 跑到通过；GitHub Actions 的 `checks` 作业再执行同一命令。
+默认 Python 来自既有校验 venv，可用 `make check PYTHON=python3` 覆盖。
 入口不安装依赖、不联网、不获取或运行 vendor 子模块。语法编译会产生被 Git 忽略的
 Python 缓存。CI 接入与远端失败/恢复证据在 L04b 单独交付。
 
