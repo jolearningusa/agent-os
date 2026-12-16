@@ -10,10 +10,15 @@
 # is cut off, as with any deploy. userd recreates the container on the next
 # visit (the page shows "starting" for a few seconds).
 #
-# Usage: restart-stale-user-dsh.sh [IMAGE]   (default: agent-os-dsh:local)
+# Usage: restart-stale-user-dsh.sh [IMAGE] [STACK]
+#   (defaults: agent-os-dsh:local, agent-os). Only containers of STACK are
+#   touched (label agent-os.stack; unlabeled ones are the live agent-os
+#   stack's), so a staging deploy never removes a live person's container
+#   (docs/dsh_specs/dsh-staging.md).
 set -euo pipefail
 
 image="${1:-agent-os-dsh:local}"
+stack="${2:-agent-os}"
 current="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
 if [ -z "$current" ]; then
   echo "restart-stale-user-dsh: image $image not found; nothing to do"
@@ -23,6 +28,8 @@ fi
 removed=0
 kept=0
 for name in $(docker ps -a --filter label=agent-os.role=user-dsh --format '{{.Names}}'); do
+  theirs="$(docker inspect -f '{{index .Config.Labels "agent-os.stack"}}' "$name" 2>/dev/null || true)"
+  [ "${theirs:-agent-os}" = "$stack" ] || continue
   used="$(docker inspect -f '{{.Image}}' "$name" 2>/dev/null || true)"
   if [ -n "$used" ] && [ "$used" != "$current" ]; then
     docker rm -f "$name" >/dev/null

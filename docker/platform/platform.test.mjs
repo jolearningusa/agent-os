@@ -129,6 +129,43 @@ test('ready only once healthy and DSH has written its browser secret', async () 
   assert.equal(browserSecret(credentials(secret32)), secret32.toString('base64url'))
 })
 
+test('a staging stack names, labels and counts only its own containers (dsh-staging AC-3)', async () => {
+  const { userd, docker, settle, usersDir } = userdFixture({
+    stack: 'agent-os-staging', maxRunning: 1,
+    attach: ['agent-os-staging-access-gate:gateway', 'agent-os-staging-model-proxy:model-proxy'],
+  })
+  // A live person's container from before the stack label existed.
+  docker.containers.set('dsh-ulive00000000', {
+    Name: 'dsh-ulive00000000', Config: { Labels: { 'agent-os.role': 'user-dsh', 'agent-os.user': 'ulive00000000' } }, State: { Running: true },
+  })
+  assert.deepEqual(await userd.runningUsers(), [], 'live containers are not staging\'s')
+  const { id } = await userd.ensure('alice-test@example.com')
+  await settle()
+  const c = docker.containers.get(`agent-os-staging-dsh-${id}`)
+  assert.ok(c, 'container named with the stack')
+  assert.equal(c.Config.Labels['agent-os.stack'], 'agent-os-staging')
+  assert.equal(c.HostConfig.NetworkMode, `agent-os-staging-u-${id}`)
+  assert.deepEqual(Object.keys(docker.networks.get(`agent-os-staging-u-${id}`).Containers).sort(),
+    ['agent-os-staging-access-gate', 'agent-os-staging-model-proxy'])
+  assert.equal(docker.containers.has('dsh-ulive00000000'), true)
+  // The live container does not use up staging's one slot, and the reaper leaves it alone.
+  assert.deepEqual(await userd.runningUsers(), [id])
+  writeFileSync(join(usersDir, id, 'home', '.credentials.yaml'), credentials(secret32))
+  assert.deepEqual(await userd.ensure('alice-test@example.com'), { id, state: 'ready', host: `agent-os-staging-dsh-${id}` })
+  await userd.reap(Date.now() + 2 * 60 * 60000)
+  assert.equal(docker.containers.get('dsh-ulive00000000').State.Running, true)
+  assert.equal(docker.containers.has(`agent-os-staging-dsh-${id}`), false, 'its own idle container is reaped')
+})
+
+test('the live stack keeps its names and reports the host to the gate', async () => {
+  const { userd, settle, usersDir } = userdFixture()
+  const { id } = await userd.ensure('carol-test@example.com')
+  await settle()
+  writeFileSync(join(usersDir, id, 'home', '.credentials.yaml'), credentials(secret32))
+  assert.deepEqual(await userd.ensure('carol-test@example.com'), { id, state: 'ready', host: `dsh-${id}` })
+  assert.equal(userd.containerConfig(id).Labels['agent-os.stack'], 'agent-os')
+})
+
 test('two people get two containers on two networks', async () => {
   const { userd, docker, settle } = userdFixture()
   const a = await userd.ensure('alice-test@example.com')

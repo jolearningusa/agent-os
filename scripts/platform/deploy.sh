@@ -81,6 +81,12 @@ env_value() {
 
 dsh_container() { docker compose ps -q dsh 2>/dev/null; }
 
+# STACK in .env names this copy of the platform (docs/dsh_specs/dsh-staging.md).
+stack_name() { local s; s="$(env_value STACK)"; echo "${s:-agent-os}"; }
+
+# 0 on a second copy of the stack (staging): it runs no Ollama of its own.
+ollama_on() { [ "$(env_value OLLAMA_REPLICAS)" != 0 ]; }
+
 has_profile() {
   case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in *" $1 "*) return 0 ;; esac
   return 1
@@ -89,7 +95,8 @@ has_profile() {
 # Services whose health decides that a deploy worked.
 watched_services() {
   if has_profile multiuser; then
-    echo userd model-proxy ollama
+    echo userd model-proxy
+    ollama_on && echo ollama
     has_profile tunnel && echo access-gate
   fi
   [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ] || echo dsh
@@ -114,12 +121,16 @@ enable_multiuser() {
   set_env PLATFORM_USERS_DIR "$data/users"
   set_env PLATFORM_USAGE_DIR "$data/usage"
   set_env PLATFORM_USERD_URL "http://userd:8070"
-  set_env OLLAMA_MODEL "qwen3:8b"
-  # GPU for ollama when Docker has the NVIDIA runtime (infra bootstrap's GPU step).
-  if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
-    set_env COMPOSE_FILE "compose.yaml:compose.gpu.yaml"
+  if ollama_on; then
+    set_env OLLAMA_MODEL "qwen3:8b"
+    # GPU for ollama when Docker has the NVIDIA runtime (infra bootstrap's GPU step).
+    if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia; then
+      set_env COMPOSE_FILE "compose.yaml:compose.gpu.yaml"
+    else
+      echo "no NVIDIA runtime in Docker: ollama will run on the CPU (slow)"
+    fi
   else
-    echo "no NVIDIA runtime in Docker: ollama will run on the CPU (slow)"
+    echo "OLLAMA_REPLICAS=0: no Ollama in this stack; people use DeepSeek"
   fi
   profiles="$(env_value COMPOSE_PROFILES)"
   if ! has_profile multiuser; then
@@ -142,7 +153,8 @@ report() {
   fi
   if has_profile multiuser; then
     say "people's DSH containers"
-    docker ps --filter label=agent-os.role=user-dsh --format '{{.Names}}  {{.Status}}  {{.Image}}'
+    docker ps --filter label=agent-os.role=user-dsh --format '{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Label "agent-os.stack"}}' \
+      | awk -F '\t' -v s="$(stack_name)" '($4 == "" ? "agent-os" : $4) == s { print $1"  "$2"  "$3 }'
     echo "registered people: $(docker compose exec -T userd node -e "const r=require(process.env.PLATFORM_USERS_DIR+'/registry.json');console.log(Object.keys(r.users).length)" 2>/dev/null || echo 0)"
   fi
   code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
@@ -247,7 +259,7 @@ if has_profile multiuser; then
   say "people's DSH containers on the old image"
   # userd never replaces a running container; without this, people keep the
   # previous build until they go idle.
-  bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(env_value USERD_IMAGE)"
+  bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(stack_name)-dsh:local" "$(stack_name)"
 fi
 
 deadline=$(( $(date +%s) + timeout ))
@@ -267,7 +279,7 @@ for svc in $(watched_services); do
 done
 
 model="$(env_value OLLAMA_MODEL)"
-if has_profile multiuser && [ -n "$model" ]; then
+if has_profile multiuser && ollama_on && [ -n "$model" ]; then
   say "ollama model $model (downloads once, about 5 GB)"
   # Its progress bar is terminal escape codes; print only the result.
   docker compose exec -T ollama ollama pull "$model" >/dev/null
