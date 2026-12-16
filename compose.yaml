@@ -169,6 +169,7 @@ services:
       MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
       # The real key lives only here, never in a person's DSH container.
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      # Staging reaches the live stack's Ollama by the same name (compose.staging.yaml).
       OLLAMA_URL: http://ollama:11434
       USAGE_FILE: /data/usage/usage.jsonl
     volumes:

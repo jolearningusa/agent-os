@@ -1,7 +1,7 @@
 # Staging copy of the platform, deployed by GitHub
 
-Status: Accepted (code and tests in this PR; the one-time server, Tailscale,
-Cloudflare and GitHub setup is done by the owner) · Owner: Claude (thread
+Status: Accepted (code and tests on main; the one-time server, Tailscale
+and GitHub setup is done by the owner) · Owner: Claude (thread
 "Continue multi-user platform slices") · Related:
 [Deploy DSH to a home server](dsh-server-deploy.md),
 [One DSH per person](dsh-per-user.md),
@@ -19,17 +19,17 @@ after every merge. The live site keeps its manual deploy.
 
 | | Live | Staging |
 |---|---|---|
-| Address | `agent-w.jolearning.com` | `agent-s.jolearning.com` |
+| Address | `agent-w.jolearning.com` (Cloudflare Tunnel, Google login) | `https://<server>.<tailnet>.ts.net:8443/`, only from the owner's tailnet (Tailscale login) |
 | Checkout and data | `~/agent-os`, `~/agent-os-data` | `~/agent-os-staging`, `~/agent-os-staging-data` |
 | Compose project, network, image | `agent-os`, `agent-os`, `agent-os-dsh:local` | `agent-os-staging` for all three names (`agent-os-staging-dsh:local`) |
 | Per-person containers, networks | `dsh-<id>`, `agent-os-u-<id>` | `agent-os-staging-dsh-<id>`, `agent-os-staging-u-<id>` |
-| Models | DeepSeek and local Qwen (Ollama on the GPU) | DeepSeek only. A second Ollama would not fit on the 8 GB GPU |
+| Models | DeepSeek and local Qwen (Ollama on the GPU) | Local Qwen only, from the live stack's Ollama (one 8 GB GPU, so no second Ollama). No DeepSeek key |
 | Deploy | `scripts/platform/deploy.sh` by hand | GitHub Actions on every push to `main`, or by hand from the Actions tab |
-| People | Everyone invited | The owner and testers (`PLATFORM_ALLOWED_EMAILS`) |
+| People | Everyone invited | Tailscale logins in `GATE_ALLOWED_LOGINS` (the owner) |
 
 ## Scope and non-goals
 
-- In: one `STACK` setting that renames everything a second copy would clash
+- In: Tailscale-only access (`compose.staging.yaml`, gate `GATE_AUTH=tailscale`), one `STACK` setting that renames everything a second copy would clash
   with, the per-person service (`userd`) and deploy scripts only touching their
   own stack, a switch to run without Ollama, a GitHub workflow, a
   forced-command SSH key on the server, and a one-time setup script.
@@ -52,13 +52,15 @@ this label existed count as `agent-os`. `restart-stale-user-dsh.sh` and the
 deploy report filter the same way, so a staging deploy never removes a live
 person's container.
 
-### Without Ollama
+### Models: the live Ollama, no DeepSeek
 
-`OLLAMA_REPLICAS=0` runs no Ollama container. The staging `.env` also leaves
-`OLLAMA_MODEL` empty, so people's DSH default to DeepSeek through the staging
-model proxy, which counts usage in the staging usage file. `deploy.sh
---multiuser` no longer fills in `OLLAMA_MODEL` or the GPU compose file when
-`OLLAMA_REPLICAS=0`, and does not wait for or pull into Ollama.
+The owner wants staging on the local model only (2026-12-16). `OLLAMA_REPLICAS=0`
+runs no Ollama in staging. `compose.staging.yaml` joins only the staging
+`model-proxy` to the live network (external, `agent-os`), where `ollama` is the
+live Ollama, and `OLLAMA_MODEL=qwen3:8b` makes it every staging person's
+default. `DEEPSEEK_API_KEY` stays empty, so the proxy answers 503 if DeepSeek is
+picked. Live and staging requests share the GPU queue (`OLLAMA_NUM_PARALLEL=1`).
+`deploy.sh` does not wait for or pull into Ollama when `OLLAMA_REPLICAS=0`.
 
 ### How GitHub reaches the server
 
@@ -70,7 +72,7 @@ The repository is public, so no self-hosted runner (decided 2026-12-13).
    sees its secrets. Secrets live in a GitHub environment named `staging`.
 2. It joins the owner's tailnet as an ephemeral node tagged `tag:ci` through a
    Tailscale OAuth client (`tailscale/github-action`). The tailnet policy lets
-   `tag:ci` reach only johome-desktop on port 22.
+   `tag:ci` reach only johome-desktop on ports 22 and 8443.
 3. It connects over SSH with a key that only does one thing. The key's line
    in `~/.ssh/authorized_keys` is
    `restrict,command="~/bin/agent-os-staging-deploy" ssh-ed25519 …`, so
@@ -87,30 +89,43 @@ and the people's containers run as uid 1000, so its folders would need
 shared ownership. The forced-command key plus the Tailscale rule is the real
 limit, so the deploy runs as the existing account.
 
-### Address and login
+### Address and login: Tailscale, no Cloudflare
 
-A second Cloudflare Tunnel (`agent-os-staging`) with the public hostname
-`agent-s.jolearning.com` → `http://access-gate:8080`, and its own Cloudflare
-Access application (Google login, `@jolearning.com`). Its token and the Access
-values go in the staging `.env`. `-s` = staging, single-level for the free
-certificate like `agent-w`.
+Decided with the owner 2026-12-16: no second Cloudflare tunnel. Staging is
+only reachable from the owner's tailnet.
+
+- On the server, `tailscale serve --bg --https=8443 http://127.0.0.1:3181`
+  serves the staging gate at `https://<server>.<tailnet>.ts.net:8443/` with a
+  Tailscale certificate.
+- `compose.staging.yaml` publishes the staging gate on the host's loopback
+  only (`127.0.0.1:3181`) and sets `GATE_AUTH=tailscale`. The gate then takes
+  the person from the `Tailscale-User-Login` header that Serve adds, and lets
+  in only logins in `GATE_ALLOWED_LOGINS`. Serve strips client-sent copies of
+  that header and leaves it empty for tagged devices
+  ([Tailscale docs](https://tailscale.com/docs/features/tailscale-serve)), so
+  CI (`tag:ci`) gets `403` and cannot open a workspace. The gate drops
+  `Tailscale-*` headers before DSH.
+- `cloudflared` runs no replica in staging, and `deploy.sh` skips the
+  Cloudflare checks when `COMPOSE_FILE` has `compose.staging.yaml`.
+- CI checks the result over Tailscale: `/__gate/health` must answer `200`
+  and `/` must answer `403` without a person's login.
 
 ## Interfaces
 
 | Item | Value |
 |---|---|
-| `.env` keys (staging) | `STACK=agent-os-staging`, `DSH_PORT=3180`, `DSH_SINGLE_REPLICAS=0`, `OLLAMA_REPLICAS=0`, `OLLAMA_MODEL=`, `PLATFORM_ALLOWED_EMAILS`, tunnel and Access keys, `DEEPSEEK_API_KEY` |
+| `.env` keys (staging) | `STACK=agent-os-staging`, `COMPOSE_FILE=compose.yaml:compose.staging.yaml`, `DSH_PORT=3180`, `DSH_SINGLE_REPLICAS=0`, `OLLAMA_REPLICAS=0`, `OLLAMA_MODEL=qwen3:8b`, empty `DEEPSEEK_API_KEY`, `GATE_HOST_PORT=3181`, `GATE_ALLOWED_LOGINS`, `DSH_PUBLIC_URL` and `DSH_TRUSTED_HOSTS` (the ts.net name) |
 | Server setup, once | `scripts/platform/setup-staging.sh` (on the server) |
 | SSH wrapper | `scripts/platform/staging-ssh-command.sh`, copied by setup to `~/bin/agent-os-staging-deploy` |
 | GitHub variable | `STAGING_ENABLED=true` |
-| GitHub `staging` environment secrets | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `STAGING_SSH_KEY`, `STAGING_KNOWN_HOSTS`, `STAGING_SSH_TARGET` (`zxd@johome-desktop`) |
+| GitHub `staging` environment secrets | `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `STAGING_SSH_KEY`, `STAGING_KNOWN_HOSTS`, `STAGING_SSH_TARGET` (`zxd@johome-desktop`), `STAGING_URL` |
 
 ## Boundaries: security, privacy, data
 
 - Staging has its own users folder, usage file and secrets (`USERD_TOKEN`,
   `MODEL_PROXY_SECRET`), so a staging token is useless on the live stack.
-- The DeepSeek key is the same one, copied into the staging `.env` by the
-  owner; usage is counted separately.
+- No DeepSeek key in staging. Staging's model proxy is on the live network
+  to reach Ollama; it holds only staging's own secret.
 - The CI key can only start a staging deploy. A stolen key plus Tailscale
   access could redeploy staging from `main`, nothing else.
 - Staging and live share the host's CPU, memory and Docker. Staging caps:
@@ -123,6 +138,7 @@ certificate like `agent-w`.
 | Staging not set up yet | `STAGING_ENABLED` is unset, the job is skipped (shown grey, not red) |
 | Server off (booted into Windows) | The SSH step times out; the job fails; the next push retries |
 | Deploy fails health checks | Job fails with the service's last 50 log lines; live is untouched |
+| Live stack down or its network recreated | Staging gets no model answers (proxy 502); a staging deploy reconnects it. A live `down` removes the `agent-os` network, so redeploy staging after the live stack is back |
 | Two merges close together | `concurrency: deploy-staging`, the later one waits |
 
 ## Acceptance criteria
@@ -139,9 +155,12 @@ certificate like `agent-w`.
 - AC-5: The SSH wrapper refuses anything but `main` or a 40-character SHA and
   always deploys the staging folders.
 - AC-6: The workflow runs only on push to `main` or dispatch, only with
-  `STAGING_ENABLED`, pins actions by SHA and the host key.
+  `STAGING_ENABLED`, pins actions by SHA and the host key, and checks the
+  staging gate over Tailscale.
+- AC-8: In Tailscale mode the gate lets in only listed logins, refuses a
+  request with no login (tagged CI) and strips `Tailscale-*` headers.
 - AC-7 (server, after setup): a merge to `main` shows up on
-  `agent-s.jolearning.com` without manual steps, and the live site's
+  the staging address without manual steps, and the live site's
   containers keep running (same container ids before and after).
 
 ## Verification
@@ -149,14 +168,15 @@ certificate like `agent-w`.
 ```sh
 python3 -m unittest tests.test_platform_staging -v       # AC-1, AC-2, AC-4..AC-6
 node --test docker/platform/platform.test.mjs             # AC-3
+node --test docker/platform/staging.test.mjs              # AC-8
 make check
 ```
 
 ## Rollout and rollback
 
 1. Merge this PR. The live site is unchanged (AC-1); deploy it whenever.
-2. Owner does the one-time setup in the PR description (server script,
-   Tailscale, Cloudflare, GitHub).
+2. Owner does the one-time setup (server script, Tailscale policy and
+   OAuth client, GitHub secrets). No Cloudflare step.
 3. Run the workflow from the Actions tab once, then let merges deploy.
 
 Rollback: set `STAGING_ENABLED=false`; on the server

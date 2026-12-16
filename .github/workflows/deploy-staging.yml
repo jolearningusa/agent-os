@@ -1,7 +1,7 @@
 name: Deploy staging
 
-# Deploys main to the staging copy of the platform on the home server
-# (agent-s.jolearning.com). Spec: docs/dsh_specs/dsh-staging.md
+# Deploys main to the staging copy of the platform on the home server,
+# reached over Tailscale only. Spec: docs/dsh_specs/dsh-staging.md
 # Skipped until the owner sets the repository variable STAGING_ENABLED=true.
 # Never runs for pull requests, so fork code never sees these secrets.
 
@@ -25,7 +25,7 @@ jobs:
     environment: staging
     steps:
       # Joins the tailnet as an ephemeral node tagged tag:ci; the tailnet
-      # policy lets tag:ci reach only the server's SSH port.
+      # policy lets tag:ci reach only the server's ports 22 and 8443.
       - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
@@ -47,6 +47,16 @@ jobs:
           ssh -i ~/.ssh/staging -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
             "$TARGET" "$SHA"
+      - name: Check staging answers over Tailscale
+        env:
+          STAGING_URL: ${{ secrets.STAGING_URL }}
+        run: |
+          # Through tailscale serve to the staging gate. CI is a tagged device,
+          # so it gets no login: only the unauthenticated health check answers.
+          curl -fsS --retry 10 --retry-delay 6 --retry-all-errors "${STAGING_URL%/}/__gate/health"
+          code="$(curl -s -o /dev/null -w '%{http_code}' "${STAGING_URL%/}/")"
+          echo "GET / without a person's login -> $code (403 expected)"
+          test "$code" = 403
       - name: Remove the key
         if: always()
         run: rm -f ~/.ssh/staging

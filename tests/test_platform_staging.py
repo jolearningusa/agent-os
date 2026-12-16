@@ -29,7 +29,7 @@ def has_compose():
 
 @unittest.skipUnless(has_compose(), 'docker compose is not installed')
 class ComposeNamesTest(unittest.TestCase):
-    def config(self, **env):
+    def config(self, overlay='compose.gpu.yaml', **env):
         base = {
             k: v
             for k, v in os.environ.items()
@@ -42,7 +42,7 @@ class ComposeNamesTest(unittest.TestCase):
                 '-f',
                 'compose.yaml',
                 '-f',
-                'compose.gpu.yaml',
+                overlay,
                 '--profile',
                 'multiuser',
                 '--profile',
@@ -99,6 +99,27 @@ class ComposeNamesTest(unittest.TestCase):
         self.assertEqual(cfg['services']['ollama']['deploy']['replicas'], 0)
         for svc in ('dsh', 'access-gate', 'userd', 'model-proxy'):
             self.assertEqual(cfg['services'][svc]['image'], 'agent-os-staging-dsh:local', svc)
+
+    def test_staging_overlay_uses_tailscale_and_the_live_ollama(self):
+        cfg = self.config(
+            overlay='compose.staging.yaml', STACK='agent-os-staging', OLLAMA_REPLICAS='0'
+        )
+        svc = cfg['services']
+        gate = svc['access-gate']
+        self.assertEqual(gate['environment']['GATE_AUTH'], 'tailscale')
+        self.assertEqual(
+            [(p['host_ip'], p['target']) for p in gate['ports']], [('127.0.0.1', 8080)]
+        )
+        self.assertEqual(svc['cloudflared']['deploy']['replicas'], 0)
+        self.assertEqual(svc['ollama']['deploy']['replicas'], 0)
+        self.assertEqual(sorted(svc['model-proxy']['networks']), ['agent-os', 'live'])
+        self.assertEqual(
+            cfg['networks']['live'], {'name': 'agent-os', 'ipam': {}, 'external': True}
+        )
+        for name in ('userd', 'dsh'):
+            self.assertEqual(
+                list(svc[name]['networks']), ['agent-os'], f'{name} stays off the live network'
+            )
 
 
 class SshWrapperTest(unittest.TestCase):  # AC-5
@@ -165,12 +186,23 @@ class WorkflowTest(unittest.TestCase):  # AC-6
         self.assertIn('StrictHostKeyChecking=yes', self.text)
         self.assertIn('tags: tag:ci', self.text)
         self.assertIn('"$TARGET" "$SHA"', self.text)
+        self.assertIn('"${STAGING_URL%/}/__gate/health"', self.text)
+        self.assertIn('test "$code" = 403', self.text)
 
     def test_secrets_only_through_env(self):
         run_blocks = re.findall(r'run: \|\n((?:          .*\n)+)', self.text)
         self.assertTrue(run_blocks)
         for block in run_blocks:
             self.assertNotIn('${{', block)
+
+
+class DeployTest(unittest.TestCase):
+    def test_staging_over_tailscale_needs_allowed_logins_not_cloudflare(self):
+        text = DEPLOY.read_text(encoding='utf-8')
+        self.assertIn('*:compose.staging.yaml:*) return 0', text)
+        self.assertIn('needs GATE_ALLOWED_LOGINS', text)
+        skip = text.index('if staging_over_tailscale; then')
+        self.assertLess(skip, text.index('CLOUDFLARE_TUNNEL_TOKEN is empty'))
 
 
 class ScriptsTest(unittest.TestCase):
@@ -183,7 +215,12 @@ class ScriptsTest(unittest.TestCase):
         text = SETUP.read_text(encoding='utf-8')
         self.assertIn('restrict,command=\\"$wrapper\\"', text)
         self.assertIn('STACK=agent-os-staging', text)
+        self.assertIn('COMPOSE_FILE=compose.yaml:compose.staging.yaml', text)
         self.assertIn('OLLAMA_REPLICAS=0', text)
+        self.assertIn('OLLAMA_MODEL=qwen3:8b', text)
+        self.assertIn('DEEPSEEK_API_KEY=\n', text)
+        self.assertNotIn('CLOUDFLARE_TUNNEL_TOKEN', text)
+        self.assertIn('tailscale serve --bg --https=8443 "http://127.0.0.1:${port:-3181}"', text)
         # The .env (keys, tokens) is written with umask 077 and never read back out.
         self.assertIn('umask 077', text)
         self.assertNotIn('cat "$dir/.env"', text)
