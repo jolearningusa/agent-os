@@ -84,6 +84,9 @@ dsh_container() { docker compose ps -q dsh 2>/dev/null; }
 # STACK in .env names this copy of the platform (docs/dsh_specs/dsh-staging.md).
 stack_name() { local s; s="$(env_value STACK)"; echo "${s:-agent-os}"; }
 
+# Staging over Tailscale (compose.staging.yaml) instead of Cloudflare.
+staging_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.staging.yaml:*) return 0 ;; esac; return 1; }
+
 # 0 on a second copy of the stack (staging): it runs no Ollama of its own.
 ollama_on() { [ "$(env_value OLLAMA_REPLICAS)" != 0 ]; }
 
@@ -221,6 +224,10 @@ EOF
   echo "wrote $dir/.env (mode 600); data in $data"
 fi
 chmod 600 .env
+if staging_over_tailscale; then
+  # Staging: no Cloudflare; the gate trusts tailscale serve's login header.
+  [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "compose.staging.yaml needs GATE_ALLOWED_LOGINS (your Tailscale login) in .env"
+else
 case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
   *" tunnel "*)
     # Check the token's shape without printing it. A common mistake is the
@@ -237,6 +244,7 @@ case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
     done
     ;;
 esac
+fi
 if [ "$multiuser" = 1 ]; then
   enable_multiuser
 fi

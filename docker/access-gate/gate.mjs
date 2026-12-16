@@ -30,19 +30,35 @@ const env = (name, fallback) => {
   return value
 }
 
-export const config = () => ({
-  listenPort: Number(env('GATE_PORT', '8080')),
-  upstreamHost: env('GATE_UPSTREAM_HOST', 'dsh'),
-  upstreamPort: Number(env('GATE_UPSTREAM_PORT', '3080')),
-  teamDomain: env('ACCESS_TEAM_DOMAIN'),
-  audience: env('ACCESS_AUD'),
-  emailDomain: env('ACCESS_ALLOWED_EMAIL_DOMAIN').toLowerCase().replace(/^@/, ''),
-  credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
-  userdUrl: process.env.USERD_URL || '',
-  userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
-  // Only tests override this; production always uses the team's own keys.
-  certsUrl: process.env.ACCESS_CERTS_URL || `https://${env('ACCESS_TEAM_DOMAIN')}/cdn-cgi/access/certs`,
-})
+const list = (text) => String(text ?? '').split(/[\s,]+/).map((v) => v.trim().toLowerCase()).filter(Boolean)
+
+export const config = () => {
+  // access (default): Cloudflare Access JWT. tailscale: the login that
+  // `tailscale serve` on the host puts in Tailscale-User-Login (staging,
+  // docs/dsh_specs/dsh-staging.md); the gate is then published on the host's
+  // loopback only, so nothing but tailscale serve can reach it.
+  const authMode = process.env.GATE_AUTH || 'access'
+  if (authMode !== 'access' && authMode !== 'tailscale') {
+    console.error(`access-gate: GATE_AUTH must be access or tailscale, not ${authMode}`)
+    process.exit(1)
+  }
+  const access = authMode === 'access'
+  return {
+    authMode,
+    listenPort: Number(env('GATE_PORT', '8080')),
+    upstreamHost: env('GATE_UPSTREAM_HOST', 'dsh'),
+    upstreamPort: Number(env('GATE_UPSTREAM_PORT', '3080')),
+    teamDomain: access ? env('ACCESS_TEAM_DOMAIN') : '',
+    audience: access ? env('ACCESS_AUD') : '',
+    emailDomain: access ? env('ACCESS_ALLOWED_EMAIL_DOMAIN').toLowerCase().replace(/^@/, '') : '',
+    allowedLogins: access ? [] : list(env('GATE_ALLOWED_LOGINS')),
+    credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
+    userdUrl: process.env.USERD_URL || '',
+    userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
+    // Only tests override this; production always uses the team's own keys.
+    certsUrl: access ? process.env.ACCESS_CERTS_URL || `https://${env('ACCESS_TEAM_DOMAIN')}/cdn-cgi/access/certs` : '',
+  }
+}
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url')
 const fromB64url = (text) => Buffer.from(text, 'base64url')
@@ -94,7 +110,21 @@ async function accessKeys(certsUrl, force = false) {
   return cachedKeys
 }
 
+/**
+ * The person `tailscale serve` vouches for. Serve strips client-sent copies
+ * of this header and leaves it empty for tagged devices (CI), so an empty or
+ * unlisted login is refused. Only a login on GATE_ALLOWED_LOGINS gets in:
+ * people a device is shared with also get the header.
+ */
+export function tailscaleLogin(req, allowedLogins) {
+  const login = String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()
+  if (!login) return 'deny:no-tailscale-login'
+  if (!login.includes('@')) return 'deny:bad-tailscale-login'
+  return allowedLogins.includes(login) ? login : 'deny:login-not-allowed'
+}
+
 async function authenticate(req, cfg) {
+  if (cfg.authMode === 'tailscale') return tailscaleLogin(req, cfg.allowedLogins)
   const token = req.headers['cf-access-jwt-assertion']
   let result = verifyAccessJwt(token, await accessKeys(cfg.certsUrl), cfg)
   if (result === 'deny:unknown-kid') {
@@ -141,7 +171,7 @@ export function rewriteCookies(cookieHeader, authority, secret) {
 
 function deny(res, reason) {
   res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
-  res.end('Forbidden: sign in through https://agent-w.jolearning.com with an allowed account.\n')
+  res.end('Forbidden: sign in with an allowed account.\n')
   console.log(`access-gate: denied ${reason}`)
 }
 
@@ -151,6 +181,7 @@ function forwardHeaders(req, email, secret) {
   headers.cookie = rewriteCookies(req.headers.cookie, req.headers.host ?? '', secret)
   headers['x-agent-os-user'] = email
   delete headers['cf-access-jwt-assertion']
+  for (const name of Object.keys(headers)) if (name.startsWith('tailscale-')) delete headers[name]
   return headers
 }
 
@@ -371,7 +402,8 @@ export function start(cfg = config()) {
 
   server.listen(cfg.listenPort, () => {
     const where = multi ? `per-person DSH via userd ${cfg.userdUrl}` : `upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`
-    console.log(`access-gate: listening on :${cfg.listenPort}, team ${cfg.teamDomain}, emails @${cfg.emailDomain}, ${where}`)
+    const who = cfg.authMode === 'tailscale' ? `Tailscale logins (${cfg.allowedLogins.length} allowed)` : `team ${cfg.teamDomain}, emails @${cfg.emailDomain}`
+    console.log(`access-gate: listening on :${cfg.listenPort}, ${who}, ${where}`)
   })
   return server
 }

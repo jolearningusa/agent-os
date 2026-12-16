@@ -4,11 +4,11 @@
 #   bash ~/agent-os/scripts/platform/setup-staging.sh
 # Spec: docs/dsh_specs/dsh-staging.md
 #
-# It clones ~/agent-os-staging, writes its .env (staging names, no Ollama,
-# DeepSeek only), installs the CI forced-command wrapper, makes a deploy key
-# and prints what to paste into GitHub. It never prints or copies secrets:
-# you paste the DeepSeek key, tunnel token and Access values into the .env.
-# Safe to run again: it keeps an existing .env and key.
+# It clones ~/agent-os-staging, writes its .env (staging names, reached over
+# Tailscale, the live stack's Ollama, no DeepSeek), installs the CI
+# forced-command wrapper, makes a deploy key and prints what to paste into
+# GitHub. It never prints secrets. Safe to run again: it keeps an existing
+# .env and key. Needs the live stack running (its network and Ollama).
 set -euo pipefail
 
 repo="${REPO:-https://github.com/jolearningusa/agent-os.git}"
@@ -25,6 +25,11 @@ git -C "$dir" fetch --quiet origin main
 git -C "$dir" checkout --quiet --detach FETCH_HEAD
 git -C "$dir" log -1 --format='%h %s'
 
+# This machine's name on the tailnet, e.g. johome-desktop.tailXXXX.ts.net
+ts_name="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
+[ -n "$ts_name" ] || { echo "setup-staging: cannot read this machine's Tailscale name; is Tailscale up?" >&2; exit 1; }
+docker network inspect agent-os >/dev/null 2>&1 || { echo "setup-staging: the live stack (network agent-os) is not running; staging uses its Ollama" >&2; exit 1; }
+
 say "staging .env"
 mkdir -p "$data/users" "$data/usage" "$data/dsh-home" "$data/workspace"
 chmod 700 "$data/users"
@@ -32,16 +37,21 @@ if [ -f "$dir/.env" ]; then
   echo "kept existing $dir/.env"
 else
   umask 077
+  ts_login="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["User"][str(d["Self"]["UserID"])]["LoginName"])' 2>/dev/null || true)"
   cat > "$dir/.env" <<ENV
 # Staging copy of the platform (docs/dsh_specs/dsh-staging.md). Never committed.
 STACK=agent-os-staging
+COMPOSE_FILE=compose.yaml:compose.staging.yaml
 COMPOSE_PROFILES=tunnel,multiuser
 DSH_PORT=3180
 DSH_HOME_DIR=$data/dsh-home
 DSH_WORKSPACE=$data/workspace
 DSH_SINGLE_REPLICAS=0
+# The live stack's Ollama (its network is agent-os); no DeepSeek key here.
 OLLAMA_REPLICAS=0
-OLLAMA_MODEL=
+OLLAMA_MODEL=qwen3:8b
+DEEPSEEK_BASE_URL=
+DEEPSEEK_API_KEY=
 USERD_MAX_RUNNING=2
 PLATFORM_USERS_DIR=$data/users
 PLATFORM_USAGE_DIR=$data/usage
@@ -49,21 +59,22 @@ PLATFORM_USERD_URL=http://userd:8070
 DOCKER_GID=$(stat -c %g /var/run/docker.sock)
 USERD_TOKEN=$(openssl rand -hex 32)
 MODEL_PROXY_SECRET=$(openssl rand -hex 32)
-# Fill these in (same steps as the live site, with the staging tunnel and
-# the agent-s.jolearning.com Access application):
-DSH_PUBLIC_URL=https://agent-s.jolearning.com/
-DSH_TRUSTED_HOSTS=agent-s.jolearning.com
-CLOUDFLARE_TUNNEL_TOKEN=
-ACCESS_TEAM_DOMAIN=
-ACCESS_AUD=
-ACCESS_ALLOWED_EMAIL_DOMAIN=jolearning.com
-# Only these people get a staging workspace (comma separated).
-PLATFORM_ALLOWED_EMAILS=
-DEEPSEEK_BASE_URL=
-DEEPSEEK_API_KEY=
+# Reached at https://$ts_name:8443/ through tailscale serve.
+GATE_HOST_PORT=3181
+GATE_ALLOWED_LOGINS=$ts_login
+DSH_PUBLIC_URL=https://$ts_name:8443/
+DSH_TRUSTED_HOSTS="$ts_name:8443 $ts_name"
 ENV
   umask 022
-  echo "wrote $dir/.env (mode 600). Fill in the empty values, then run the first deploy."
+  echo "wrote $dir/.env (mode 600). Staging lets in: ${ts_login:-nobody yet; set GATE_ALLOWED_LOGINS}"
+fi
+
+say "tailscale serve: https://<this machine>.ts.net:8443 -> the staging gate"
+port="$(sed -n 's/^GATE_HOST_PORT=//p' "$dir/.env" | tail -n 1)"
+if tailscale serve --bg --https=8443 "http://127.0.0.1:${port:-3181}"; then
+  echo "serving"
+else
+  echo "could not set it up; run once: sudo tailscale set --operator=$(id -un), then run this script again"
 fi
 
 say "CI wrapper $wrapper"
@@ -86,13 +97,13 @@ fi
 cat <<NEXT
 
 == next steps
-1. Fill in the empty values in $dir/.env.
-2. First deploy (here on the server): $wrapper
-   (or: SSH_ORIGINAL_COMMAND=main $wrapper)
+1. First deploy (here on the server): $wrapper
+2. Open https://$ts_name:8443/ from a device on your tailnet.
 3. In GitHub (repo Settings -> Environments -> staging -> secrets):
    STAGING_SSH_KEY     = the private key: cat $key
    STAGING_KNOWN_HOSTS = output of: ssh-keyscan -t ed25519 $(hostname)
    STAGING_SSH_TARGET  = $(id -un)@$(hostname)
+   STAGING_URL         = https://$ts_name:8443/
    TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET = Tailscale OAuth client (tag:ci)
    and the repository variable STAGING_ENABLED = true
 4. Delete the private key file here once it is in GitHub: rm $key
