@@ -215,8 +215,52 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       return { state: 'ready', id, host: hostFor(id), secret }
     },
     forget(email) { cache.delete(email) },
+    /** The person's conversations from userd (never starts their DSH). */
+    async conversations(email) {
+      const got = await call('POST', '/conversations', { email })
+      if (got.json.error) return { state: got.json.error }
+      return { state: 'ready', conversations: got.json.conversations ?? [] }
+    },
     activity(id) { return call('POST', `/users/${id}/activity`).catch(() => {}) },
   }
+}
+
+// ---- conversation list (slice M2, docs/dsh_specs/dsh-conversation-list.md) --
+
+const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+/** The person's conversation list: an HTML page for a browser, JSON otherwise. */
+export function conversationsPage(req, res, rows) {
+  if (!(req.headers.accept ?? '').includes('text/html')) {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ conversations: rows }) + '\n')
+    return
+  }
+  const body = rows.length === 0
+    ? '<p class="empty">No conversations yet. Start one in Agent Cloud.</p>'
+    : `<table><thead><tr><th>Conversation</th><th>Folder</th><th class="n">Messages</th><th>Last active</th></tr></thead><tbody>
+${rows.map((r) => `<tr><td class="t">${escapeHtml(r.title)}<span class="src">${escapeHtml(r.source)}</span></td><td class="f">${escapeHtml(r.cwd ?? '')}</td><td class="n">${Number(r.messages) || 0}</td><td><time datetime="${escapeHtml(r.updated_at)}">${escapeHtml(r.updated_at)}</time></td></tr>`).join('\n')}
+</tbody></table>`
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'",
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Your conversations · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:60rem;margin:2.5rem auto;padding:0 1.25rem}
+header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.25rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
+a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:.75rem;overflow:hidden;box-shadow:0 1px 3px #0001}
+th,td{text-align:left;padding:.65rem .9rem;border-bottom:1px solid #eef0f2;vertical-align:top}th{font-size:.8rem;color:#59636e;font-weight:600;background:#fafbfc}
+td.t{font-weight:500}td.f{color:#59636e;font-family:ui-monospace,monospace;font-size:.85rem;word-break:break-all}.n{text-align:right}
+.src{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem;font-weight:400}
+.empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
+<body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, newest first. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>
+<a class="btn" href="/">Open Agent Cloud</a></header>
+${body}</main>
+<script>for(const t of document.querySelectorAll('time'))t.textContent=new Date(t.dateTime).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})</script>
+</body></html>\n`)
 }
 
 // ---- proxy -----------------------------------------------------------------
@@ -249,6 +293,17 @@ export function start(cfg = config()) {
       return
     }
     if (email.startsWith('deny:')) return deny(res, email)
+    if (multi && req.method === 'GET' && req.url.split('?')[0] === '/__gate/conversations') {
+      let list
+      try {
+        list = await router.conversations(email)
+      } catch (err) {
+        console.error(`access-gate: userd: ${err.message}`)
+        return statusPage(req, res, 'failed')
+      }
+      if (list.state !== 'ready') return statusPage(req, res, list.state)
+      return conversationsPage(req, res, list.conversations)
+    }
     let to
     try {
       to = await target(email)

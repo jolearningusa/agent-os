@@ -516,7 +516,7 @@ Build order, each slice its own PR:
 |---|---|---|---|
 | M0 | Home host set up, `compose.platform.yaml` with today's single `dsh` behind Caddy, Cloudflare Tunnel with Cloudflare Access, auto-deploy over Tailscale | `jolearning.com` on Cloudflare DNS | DSH reachable from anywhere, deployed automatically |
 | M1 | Gateway login + `userd` + per-person on-demand DSH ([as built](dsh-per-user.md): Cloudflare Access login, model proxy, Ollama default) | M0 | Several people, each with their own DSH |
-| M2 | Session indexer (sandboxes spec T1) with owners, conversation list page | M1 | One list of everyone's conversations |
+| M2 | Session indexer (sandboxes spec T1) with owners, conversation list page ([first part](dsh-conversation-list.md): each person's own list, read from their logs) | M1 | One list of everyone's conversations |
 | M3 | Teams, visibility, workspace and home snapshots to MinIO | M2 | Team view, backups |
 | M4 | Sandbox farm (sandboxes spec D, C, S1, S2) with per-person quotas; drop the seccomp exception | M1 | Heavy work off the per-person container; safer for outsiders |
 | M5 | Sharing (sandboxes spec), other agents in the list via `remote.mux` | M2, M4 | Share links, Hermes and others in one UI |

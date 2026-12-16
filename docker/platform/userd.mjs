@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import http from 'node:http'
 import { join } from 'node:path'
 import { dockerClient } from './docker-api.mjs'
+import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
 
 const env = (name, fallback) => {
@@ -141,6 +142,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const failedAt = new Map() // id -> ms of the last failed start
 
   const homeOf = (id) => join(cfg.usersDir, id, 'home')
+  const conversations = conversationIndex({ log })
   const secretOf = (id) => {
     try { return browserSecret(readFileSync(join(homeOf(id), '.credentials.yaml'), 'utf8')) } catch { return undefined }
   }
@@ -276,6 +278,19 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return { id, state: 'starting' }
   }
 
+  /**
+   * A person's conversations, read from their DSH chat logs. Never starts
+   * their container, and never reads anyone else's home.
+   */
+  function conversationsOf(email) {
+    email = String(email ?? '').trim().toLowerCase()
+    if (!email.includes('@')) return { error: 'bad_request' }
+    if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
+    const id = registry.idFor(email)
+    if (!id) return { id: null, conversations: [] }
+    return { id, conversations: conversations.list(homeOf(id)) }
+  }
+
   async function stop(id, why) {
     const name = containerName(id)
     try { await docker.stopContainer(name, 30) } catch (err) { if (err.status !== 404 && err.status !== 304) throw err }
@@ -348,6 +363,12 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         }
         return sendJson(res, 200, { max_running: cfg.maxRunning, users: rows })
       }
+      if (req.method === 'POST' && url.pathname === '/conversations') {
+        // Email in the body, not the URL, so it stays out of access logs.
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = conversationsOf(body.email)
+        return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
+      }
       if (req.method === 'GET' && url.pathname === '/usage') {
         return sendJson(res, 200, { usage: usage(Number(url.searchParams.get('days') ?? 30)) })
       }
@@ -375,7 +396,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   })
 
-  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity }
+  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
