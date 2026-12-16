@@ -158,7 +158,21 @@ report() {
     say "people's DSH containers"
     docker ps --filter label=agent-os.role=user-dsh --format '{{.Names}}\t{{.Status}}\t{{.Image}}\t{{.Label "agent-os.stack"}}' \
       | awk -F '\t' -v s="$(stack_name)" '($4 == "" ? "agent-os" : $4) == s { print $1"  "$2"  "$3 }'
-    echo "registered people: $(docker compose exec -T userd node -e "const r=require(process.env.PLATFORM_USERS_DIR+'/registry.json');console.log(Object.keys(r.users).length)" 2>/dev/null || echo 0)"
+    echo "registered people: $(docker compose exec -T userd node -e "const r=require(process.env.PLATFORM_USERS_DIR+'/registry.json');console.log(Object.keys(r.users).length)" 2>/dev/null || echo "0 (no one has signed in yet)")"
+  fi
+  if staging_over_tailscale; then
+    port="$(env_value GATE_HOST_PORT)"; port="${port:-3181}"
+    code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/__gate/health" || true)"
+    echo "GET http://127.0.0.1:$port/__gate/health (staging gate) -> $code"
+    echo
+    echo "Open staging from a device on your tailnet: $(env_value DSH_PUBLIC_URL)"
+    echo "Allowed Tailscale logins: GATE_ALLOWED_LOGINS in $dir/.env"
+    return
+  fi
+  if [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ]; then
+    url="$(env_value DSH_PUBLIC_URL)"
+    [ -n "$url" ] && printf '\nOpen: %s\n' "$url"
+    return
   fi
   code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/" || true)"
   echo "GET http://127.0.0.1:$port/ -> $code (401 means DSH is up and wants its login token)"

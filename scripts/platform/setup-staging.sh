@@ -37,7 +37,10 @@ if [ -f "$dir/.env" ]; then
   echo "kept existing $dir/.env"
 else
   umask 077
-  ts_login="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["User"][str(d["Self"]["UserID"])]["LoginName"])' 2>/dev/null || true)"
+  # Who may open staging: GATE_ALLOWED_LOGINS if given, else the person this
+  # server is logged in as. A tagged server (tag:...) belongs to no person,
+  # and Tailscale reports a placeholder there, so then nobody is filled in.
+  ts_login="${GATE_ALLOWED_LOGINS:-$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); s=d["Self"]; l=d["User"][str(s["UserID"])]["LoginName"]; print("" if s.get("Tags") or "@" not in l else l)' 2>/dev/null || true)}"
   cat > "$dir/.env" <<ENV
 # Staging copy of the platform (docs/dsh_specs/dsh-staging.md). Never committed.
 STACK=agent-os-staging
@@ -66,7 +69,12 @@ DSH_PUBLIC_URL=https://$ts_name:8443/
 DSH_TRUSTED_HOSTS="$ts_name:8443 $ts_name"
 ENV
   umask 022
-  echo "wrote $dir/.env (mode 600). Staging lets in: ${ts_login:-nobody yet; set GATE_ALLOWED_LOGINS}"
+  if [ -n "$ts_login" ]; then
+    echo "wrote $dir/.env (mode 600). Staging lets in: $ts_login"
+  else
+    echo "wrote $dir/.env (mode 600). This server is a tagged Tailscale node, so it has no person's login:"
+    echo "  set GATE_ALLOWED_LOGINS in $dir/.env to your Tailscale login (comma separated), or rerun with GATE_ALLOWED_LOGINS=you@example.com"
+  fi
 fi
 
 say "tailscale serve: https://<this machine>.ts.net:8443 -> the staging gate"
