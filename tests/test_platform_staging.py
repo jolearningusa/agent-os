@@ -201,6 +201,7 @@ class DeployTest(unittest.TestCase):
         text = DEPLOY.read_text(encoding='utf-8')
         self.assertIn('*:compose.staging.yaml:*) return 0', text)
         self.assertIn('needs GATE_ALLOWED_LOGINS', text)
+        self.assertIn('Open staging from a device on your tailnet: $(env_value DSH_PUBLIC_URL)', text)
         skip = text.index('if staging_over_tailscale; then')
         self.assertLess(skip, text.index('CLOUDFLARE_TUNNEL_TOKEN is empty'))
 
@@ -221,6 +222,9 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn('DEEPSEEK_API_KEY=\n', text)
         self.assertNotIn('CLOUDFLARE_TUNNEL_TOKEN', text)
         self.assertIn('tailscale serve --bg --https=8443 "http://127.0.0.1:${port:-3181}"', text)
+        # A tagged server has no person's login: never fill in a placeholder.
+        self.assertIn('print("" if s.get("Tags") or "@" not in l else l)', text)
+        self.assertIn('ts_login="${GATE_ALLOWED_LOGINS:-', text)
         # The .env (keys, tokens) is written with umask 077 and never read back out.
         self.assertIn('umask 077', text)
         self.assertNotIn('cat "$dir/.env"', text)
