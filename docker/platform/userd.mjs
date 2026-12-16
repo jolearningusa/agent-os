@@ -37,6 +37,7 @@ export function config() {
     token: env('USERD_TOKEN'),
     usersDir: env('PLATFORM_USERS_DIR'),
     image: env('USERD_IMAGE', 'agent-os-dsh:local'),
+    stack: env('USERD_STACK', DEFAULT_STACK),
     dockerSocket: env('DOCKER_SOCKET', '/var/run/docker.sock'),
     maxRunning: Number(env('USERD_MAX_RUNNING', '8')),
     idleMs: Number(env('USERD_IDLE_MINUTES', '30')) * 60 * 1000,
@@ -63,8 +64,13 @@ export function newUserId() {
   return 'u' + [...bytes].map((b) => BASE32[b % 32]).join('')
 }
 
-const containerName = (id) => `dsh-${id}`
-const networkName = (id) => `agent-os-u-${id}`
+// STACK (docs/dsh_specs/dsh-staging.md) keeps a second copy of the platform
+// on the same host apart. The live stack, agent-os, keeps its original names.
+export const DEFAULT_STACK = 'agent-os'
+export const containerNameFor = (stack, id) => (stack === DEFAULT_STACK ? `dsh-${id}` : `${stack}-dsh-${id}`)
+export const networkNameFor = (stack, id) => `${stack}-u-${id}`
+/** The stack a person's container belongs to; containers from before the label are the live stack's. */
+export const stackOf = (labels) => labels?.['agent-os.stack'] ?? DEFAULT_STACK
 
 // ---- registry: email -> user id ---------------------------------------------
 
@@ -141,6 +147,9 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const starting = new Map() // id -> promise
   const failedAt = new Map() // id -> ms of the last failed start
 
+  const stack = cfg.stack ?? DEFAULT_STACK
+  const containerName = (id) => containerNameFor(stack, id)
+  const networkName = (id) => networkNameFor(stack, id)
   const homeOf = (id) => join(cfg.usersDir, id, 'home')
   const conversations = conversationIndex({ log })
   const secretOf = (id) => {
@@ -168,7 +177,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
           `OLLAMA_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
         ] : [],
       ],
-      Labels: { 'agent-os.role': 'user-dsh', 'agent-os.user': id, 'agent-os.image': cfg.image },
+      Labels: { 'agent-os.role': 'user-dsh', 'agent-os.stack': stack, 'agent-os.user': id, 'agent-os.image': cfg.image },
       Healthcheck: {
         Test: ['CMD', 'node', '/usr/local/lib/dsh-healthcheck.mjs'],
         Interval: 10e9, Timeout: 5e9, Retries: 5, StartPeriod: 120e9, StartInterval: 1e9,
@@ -211,7 +220,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   }
 
   async function runningUsers() {
-    const all = await docker.listContainers(['agent-os.role=user-dsh'])
+    const all = (await docker.listContainers(['agent-os.role=user-dsh'])).filter((c) => stackOf(c.Labels) === stack)
     // A restarting container still holds its memory: it counts.
     return all.filter((c) => c.State === 'running' || c.State === 'restarting').map((c) => c.Labels['agent-os.user'])
   }
@@ -219,7 +228,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   async function start(id) {
     const net = networkName(id)
     if (!await docker.inspectNetwork(net)) {
-      await docker.createNetwork(net, { 'agent-os.role': 'user-net', 'agent-os.user': id })
+      await docker.createNetwork(net, { 'agent-os.role': 'user-net', 'agent-os.stack': stack, 'agent-os.user': id })
     }
     const name = containerName(id)
     if (await docker.inspectContainer(name)) await docker.removeContainer(name)
@@ -256,7 +265,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const now = await state(id)
     if (now.state === 'ready') {
       await attachShared(id)
-      return { id, state: 'ready' }
+      return { id, state: 'ready', host: containerName(id) }
     }
     if (now.state === 'starting') return { id, state: 'starting' }
     if (now.state === 'failed' || Date.now() - (failedAt.get(id) ?? 0) < 60000) {
@@ -396,7 +405,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   })
 
-  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf }
+  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, runningUsers }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -410,6 +419,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   setTimeout(reap, 2000).unref()
   setInterval(reap, 30000).unref()
   userd.server.listen(cfg.port, () => {
-    console.log(`userd: listening on :${cfg.port}, image ${cfg.image}, max ${cfg.maxRunning} running, idle ${cfg.idleMs / 60000} min, users in ${cfg.usersDir}`)
+    console.log(`userd: listening on :${cfg.port}, stack ${cfg.stack}, image ${cfg.image}, max ${cfg.maxRunning} running, idle ${cfg.idleMs / 60000} min, users in ${cfg.usersDir}`)
   })
 }

@@ -126,13 +126,17 @@ if __name__ == "__main__":
 
 RESTART = ROOT / "scripts" / "platform" / "restart-stale-user-dsh.sh"
 FAKE_DOCKER = """#!/usr/bin/env bash
-# Fake docker CLI: two people on the old image, one on the current one.
+# Fake docker CLI: two live people on the old image, one on the current one,
+# and one staging person (label agent-os.stack) on an old image.
 echo "$*" >> "$LOG"
 case "$1 $2" in
   "image inspect") [ -n "$CURRENT" ] && echo "$CURRENT" || exit 1 ;;
-  "ps -a") printf 'dsh-alice\\ndsh-bob\\ndsh-carol\\n' ;;
+  "ps -a") printf 'dsh-alice\\ndsh-bob\\ndsh-carol\\nagent-os-staging-dsh-dave\\n' ;;
   "inspect -f")
-    case "$4" in dsh-carol) echo "$CURRENT" ;; *) echo sha256:old ;; esac ;;
+    case "$3" in
+      *agent-os.stack*) case "$4" in agent-os-staging-dsh-dave) echo agent-os-staging ;; dsh-bob) echo agent-os ;; *) echo ;; esac ;;
+      *) case "$4" in dsh-carol) echo "$CURRENT" ;; *) echo sha256:old ;; esac ;;
+    esac ;;
   "rm -f") ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
@@ -140,14 +144,14 @@ esac
 
 
 class RestartStaleUserDshTest(unittest.TestCase):
-    def run_script(self, current):
+    def run_script(self, current, *args):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "docker"
             fake.write_text(FAKE_DOCKER, encoding="utf-8")
             fake.chmod(0o755)
             log = Path(tmp) / "log"
             env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), CURRENT=current)
-            out = subprocess.run(["bash", str(RESTART)], check=True, capture_output=True, text=True, env=env).stdout
+            out = subprocess.run(["bash", str(RESTART), *args], check=True, capture_output=True, text=True, env=env).stdout
             calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
             return out, calls
 
@@ -157,6 +161,12 @@ class RestartStaleUserDshTest(unittest.TestCase):
         self.assertEqual(removed, ["rm -f dsh-alice", "rm -f dsh-bob"])
         self.assertIn("2 on an old image removed, 1 already current", out)
         self.assertIn("image inspect -f {{.Id}} agent-os-dsh:local", calls)
+
+    def test_staging_touches_only_its_own_stack(self):
+        out, calls = self.run_script("sha256:new", "agent-os-staging-dsh:local", "agent-os-staging")
+        removed = [c for c in calls if c.startswith("rm -f")]
+        self.assertEqual(removed, ["rm -f agent-os-staging-dsh-dave"])
+        self.assertIn("1 on an old image removed, 0 already current", out)
 
     def test_missing_image_removes_nothing(self):
         out, calls = self.run_script("")

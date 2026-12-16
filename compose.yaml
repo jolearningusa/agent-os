@@ -3,7 +3,9 @@
 # backend) go beside it as new blocks under `services:` and reach each other
 # by service name on the `agent-os` network.
 # Spec: docs/dsh_specs/dsh-docker.md
-name: agent-os
+# STACK renames everything a second copy on the same host would clash with
+# (docs/dsh_specs/dsh-staging.md). The default keeps the live names.
+name: ${STACK:-agent-os}
 
 x-logging: &default-logging
   driver: json-file
@@ -13,7 +15,7 @@ x-logging: &default-logging
 
 services:
   dsh:
-    image: agent-os-dsh:local
+    image: ${STACK:-agent-os}-dsh:local
     build:
       context: .
       dockerfile: docker/dsh/Dockerfile
@@ -71,10 +73,10 @@ services:
   # logs the browser in to DSH, so no DSH token link is needed. Runs from the
   # DSH image; reads only DSH's browser-session secret. Profile `tunnel`.
   access-gate:
-    image: agent-os-dsh:local
+    image: ${STACK:-agent-os}-dsh:local
     profiles: ["tunnel"]
     # Fixed name: userd joins it to each person's network by this name.
-    container_name: agent-os-access-gate
+    container_name: ${STACK:-agent-os}-access-gate
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/access-gate.mjs"]
     environment:
@@ -111,7 +113,7 @@ services:
   # tokens per person; ollama serves a small local model on the server's GPU.
 
   userd:
-    image: agent-os-dsh:local
+    image: ${STACK:-agent-os}-dsh:local
     profiles: ["multiuser"]
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/platform/userd.mjs"]
@@ -124,7 +126,7 @@ services:
       MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
       PLATFORM_USERS_DIR: ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
       PLATFORM_ALLOWED_EMAILS: ${PLATFORM_ALLOWED_EMAILS:-}
-      USERD_IMAGE: agent-os-dsh:local
+      USERD_IMAGE: ${STACK:-agent-os}-dsh:local
       USERD_MAX_RUNNING: ${USERD_MAX_RUNNING:-8}
       USERD_IDLE_MINUTES: ${USERD_IDLE_MINUTES:-30}
       USERD_CPUS: ${USERD_CPUS:-2}
@@ -135,6 +137,8 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}
       OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
       USAGE_FILE: /usage/usage.jsonl
+      USERD_STACK: ${STACK:-agent-os}
+      USERD_ATTACH: ${STACK:-agent-os}-access-gate:gateway ${STACK:-agent-os}-model-proxy:model-proxy
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path inside as on the host: userd hands these paths to Docker.
@@ -156,9 +160,9 @@ services:
     logging: *default-logging
 
   model-proxy:
-    image: agent-os-dsh:local
+    image: ${STACK:-agent-os}-dsh:local
     profiles: ["multiuser"]
-    container_name: agent-os-model-proxy
+    container_name: ${STACK:-agent-os}-model-proxy
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/platform/model-proxy.mjs"]
     environment:
@@ -192,6 +196,9 @@ services:
     image: ollama/ollama:0.40.22
     profiles: ["multiuser"]
     restart: unless-stopped
+    # 0 on a second copy of the stack (staging): one GPU, one Ollama.
+    deploy:
+      replicas: ${OLLAMA_REPLICAS:-1}
     environment:
       OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
       OLLAMA_FLASH_ATTENTION: "1"
@@ -238,7 +245,7 @@ services:
 
 networks:
   agent-os:
-    name: agent-os
+    name: ${STACK:-agent-os}
 
 volumes:
   ollama-models:

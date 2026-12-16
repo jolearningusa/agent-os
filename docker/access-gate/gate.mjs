@@ -183,8 +183,9 @@ export function statusPage(req, res, state) {
 
 /** Asks userd for a person's DSH; caches ready answers for a few seconds. */
 export function userdRouter(cfg, fetchImpl = fetch) {
-  const cache = new Map() // email -> { id, secret, checkedAt }
-  const hostFor = cfg.hostFor ?? ((id) => `dsh-${id}`) // tests map ids to 127.0.0.1
+  const cache = new Map() // email -> { id, host, secret, checkedAt }
+  // userd names the container (its name depends on the stack); tests map ids to 127.0.0.1.
+  const hostFor = cfg.hostFor ?? ((id, host) => (/^[a-z0-9][a-z0-9-]{0,62}$/.test(host ?? '') ? host : `dsh-${id}`))
   const call = async (method, path, body) => {
     const res = await fetchImpl(`${cfg.userdUrl}${path}`, {
       method,
@@ -199,10 +200,10 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     /** @returns {Promise<{state:'ready', id, host, secret} | {state:string}>} */
     async resolve(email) {
       const hit = cache.get(email)
-      if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: hostFor(hit.id), secret: hit.secret }
+      if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: hostFor(hit.id, hit.host), secret: hit.secret }
       const ensured = await call('POST', '/ensure', { email })
       if (ensured.json.error) return { state: ensured.json.error }
-      const { id, state } = ensured.json
+      const { id, state, host } = ensured.json
       if (state !== 'ready') return { state }
       // DSH keeps its secret in the person's home, so it survives restarts.
       let secret = hit?.id === id ? hit.secret : undefined
@@ -211,8 +212,8 @@ export function userdRouter(cfg, fetchImpl = fetch) {
         if (got.status !== 200) return { state: 'starting' }
         secret = fromB64url(got.json.secret)
       }
-      cache.set(email, { id, secret, checkedAt: Date.now() })
-      return { state: 'ready', id, host: hostFor(id), secret }
+      cache.set(email, { id, host, secret, checkedAt: Date.now() })
+      return { state: 'ready', id, host: hostFor(id, host), secret }
     },
     forget(email) { cache.delete(email) },
     /** The person's conversations from userd (never starts their DSH). */

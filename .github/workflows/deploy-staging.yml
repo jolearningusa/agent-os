@@ -1,0 +1,52 @@
+name: Deploy staging
+
+# Deploys main to the staging copy of the platform on the home server
+# (agent-s.jolearning.com). Spec: docs/dsh_specs/dsh-staging.md
+# Skipped until the owner sets the repository variable STAGING_ENABLED=true.
+# Never runs for pull requests, so fork code never sees these secrets.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.STAGING_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: staging
+    steps:
+      # Joins the tailnet as an ephemeral node tagged tag:ci; the tailnet
+      # policy lets tag:ci reach only the server's SSH port.
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Deploy this commit to staging
+        env:
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.STAGING_SSH_TARGET }}
+          SHA: ${{ github.sha }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging
+          chmod 600 ~/.ssh/staging
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The key is a forced command on the server: it only accepts main or a
+          # commit SHA and always deploys the staging folders.
+          ssh -i ~/.ssh/staging -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+            "$TARGET" "$SHA"
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/staging
