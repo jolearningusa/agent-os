@@ -1,12 +1,12 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
 
-Date: 2026-12-17. Design only: no implementation code in this change.
+Date: 2026-12-17.
 
 ## Terms
 
@@ -219,15 +219,25 @@ live, `~/agent-os-staging-data/catalog/` staging), filled by
 
 ```text
 <data>/catalog/
-  repo/      git checkout of llm-agents at CATALOG_REF (default main)
-  skills/    copy of each valid skill from repo/shared/skills, without logs/
+  repo/              git checkout of llm-agents at CATALOG_REF (default main)
+  skills/            copy of each valid skill from repo/shared/skills and unpacked plugins, without logs/
+  plugins/           copy of each valid plugin from repo/catalog/plugins (read-only mount for ${CLAUDE_PLUGIN_ROOT} and hooks)
+  plugins.patch.yml  generated Cordis --patch overlay for unpacked MCP servers, hooks and agent presets (present only when non-empty)
 ```
 
 Only folders DSH accepts are copied: a kebab-case name, a `SKILL.md`, and the
 same `name:` in its front matter. `README.md` and `_template` are left out.
-Both folders are updated in place, so running containers see new skills
-without a restart. A failed fetch keeps the current catalog and does not stop
-the deploy.
+Plugins under `repo/catalog/plugins/<name>/` must carry either
+`.claude-plugin/plugin.json` (Claude Code) or `.codex-plugin/plugin.json`
+(OpenAI Codex / ChatGPT) and pass path-safety checks (no symlinks escaping the
+plugin root). `scripts/platform/unpack_plugins.py` unpacks each default-enabled
+plugin into `skills/`, `plugins/<name>/` and plain-YAML `- insert:` rows in
+`plugins.patch.yml` (no `!!js` tags; MCP rows set `failOnStartupError: false`;
+Claude hooks use `@deepseek-ai/dsh-hooks-claude-code` and Codex hooks use
+`@deepseek-ai/dsh-hooks-codex`). Loose skills in `shared/skills/` win on a
+skill-name clash. Folders are updated in place, so running containers see new
+skills without a restart. A failed fetch keeps the current catalog and does not
+stop the deploy.
 
 An entry in `catalog/catalog.json` (W2 onward):
 
@@ -270,25 +280,36 @@ leans on the portable formats:
 | npm packages with harness plugins | Harness plugins | Pinned `name@version` in `index.json`; installed from npm, later from the local registry (W5) |
 | MCP server projects | MCP servers | A definition file written by the admin; the server binary goes in the DSH image or a sandbox |
 
-Pulling from outside is a script in llm-agents (`scripts/catalog-sync`, W2)
-that a person or agent runs; its result is a pull request, so nothing new
-reaches people without review. The server itself only ever reads llm-agents.
+Pulling from outside is a script (`scripts/platform/catalog_sync.py`)
+that a person or agent runs against an `llm-agents` checkout to download an
+open-source Claude Code or OpenAI Codex/ChatGPT plugin (a whole repo or a
+subpath in a marketplace repo), pin its commit in `catalog/catalog.json`, and
+copy it into `catalog/plugins/<name>/`. Its result is a pull request to
+`llm-agents`, so nothing new reaches people without review. The server itself
+only ever reads `llm-agents`.
 
 ### How people's containers see it
 
 - `userd` mounts `<data>/catalog/` read-only at `/opt/agent-os/catalog` in
-  every `dsh-<id>` container, once `skills/` exists (W0).
+  every `dsh-<id>` container, once `skills/` exists (W0), and sets
+  `DSH_CATALOG_PATCH=/opt/agent-os/catalog/plugins.patch.yml`.
+- `docker/dsh/entrypoint.sh` passes `--patch "$DSH_CATALOG_PATCH"` to DSH when
+  that file exists and is non-empty, alongside any platform model patch.
 - W0: `DSH_BUNDLED_SKILL_DIR=/opt/agent-os/catalog/skills`, so everyone gets
-  every catalog skill.
-- W2: `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a folder of links
-  in the person's own home that `catalogd` keeps up to date. Each link points
-  into `/opt/agent-os/catalog/skills/`: entries with `default_for: everyone`
-  plus the ones the person enabled. The model's skill list then holds only
-  what the person chose, and no person can see what others enabled.
-- Plugins (bundles) are unpacked by `userd` for each person (W2): their
-  skills join the catalog skill folder, `.mcp.json` servers become
+  every default catalog skill (both loose skills and skills unpacked from
+  plugins).
+- W2 (per-person): `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a
+  folder of links in the person's own home that `catalogd` keeps up to date.
+  Each link points into `/opt/agent-os/catalog/skills/`: entries with
+  `default_for: everyone` plus the ones the person enabled. The model's skill
+  list then holds only what the person chose, and no person can see what others
+  enabled.
+- Plugins (bundles) are unpacked by `scripts/platform/unpack_plugins.py` during
+  `fetch-catalog.sh` (and per-person by `userd` once W2 `catalogd` lands):
+  their skills join the catalog skill folder, `.mcp.json` servers become
   `dsh-mcp-client` rows, `hooks/hooks.json` is loaded by
-  `dsh-hooks-claude-code`, and `agents/*.md` become specialists.
+  `dsh-hooks-claude-code` (Claude) or `dsh-hooks-codex` (Codex), and
+  `agents/*.md` become `@deepseek-ai/dsh-agent-preset` rows.
 - For harness plugins, the `plugin-market` row (DSH's custom plugin indexes bundle) is turned on
   with `indexes: [http://catalogd:8075/index.json]`, so DSH's own Plugins page
   ("Discover") lists the catalog's harness plugins and installs exact pinned

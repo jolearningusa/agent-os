@@ -22,6 +22,7 @@
 set -euo pipefail
 
 usage="usage: fetch-catalog.sh CATALOG_DIR [REPO] [REF]"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 dir="${1:?$usage}"
 repo="${2:-}"; repo="${repo:-https://github.com/jolearningusa/llm-agents.git}"
 ref="${3:-}"; ref="${ref:-main}"
@@ -71,7 +72,7 @@ else
   warn "$skills_path is not in the repo; the catalog has no skills"
 fi
 
-# Refresh skills/ in place: remove what is gone, then copy each skill.
+# Refresh skills/ in place: remove what is gone, then copy each loose skill.
 for old in "$dir"/skills/* "$dir"/skills/.[!.]*; do
   [ -e "$old" ] || continue
   rm -rf "$old"
@@ -80,6 +81,21 @@ for name in ${valid[@]+"${valid[@]}"}; do
   cp -R "$skills_path/$name" "$dir/skills/$name"
   rm -rf "$dir/skills/$name/logs"  # run logs of the skill, not instructions
 done
-chmod -R a+rX "$dir/skills"
 
-echo "catalog: was $before, now $(git rev-parse --short HEAD) (${#valid[@]} skills: ${valid[*]-none})"
+# Unpack Claude Code / OpenAI Codex plugins from repo/catalog/plugins/ into
+# plugins/, skills/ and plugins.patch.yml (pure YAML, no !!js).
+plugin_summary=""
+if [ -f "$script_dir/unpack_plugins.py" ]; then
+  py="${CATALOG_PYTHON:-python3}"
+  if command -v "$py" >/dev/null 2>&1; then
+    plugin_summary="$("$py" "$script_dir/unpack_plugins.py" "$dir/repo" "$dir")"
+  else
+    warn "$py not found; skipping catalog plugin unpacking"
+  fi
+fi
+
+chmod -R a+rX "$dir/skills"
+[ -d "$dir/plugins" ] && chmod -R a+rX "$dir/plugins"
+[ -f "$dir/plugins.patch.yml" ] && chmod a+r "$dir/plugins.patch.yml"
+
+echo "catalog: was $before, now $(git rev-parse --short HEAD) (${#valid[@]} skills: ${valid[*]-none})${plugin_summary:+; $plugin_summary}"

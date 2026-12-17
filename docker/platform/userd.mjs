@@ -179,7 +179,10 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         `DEEPSEEK_SEARCH_BASE_URL=${base}/anthropic/v1`,
         `DEEPSEEK_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
         `AGENT_OS_USER=${id}`,
-        ...catalog ? [`DSH_BUNDLED_SKILL_DIR=${CATALOG_MOUNT}/skills`] : [],
+        ...catalog ? [
+          `DSH_BUNDLED_SKILL_DIR=${CATALOG_MOUNT}/skills`,
+          `DSH_CATALOG_PATCH=${CATALOG_MOUNT}/plugins.patch.yml`,
+        ] : [],
         ...cfg.ollamaModel ? [
           `OLLAMA_BASE_URL=${base}/ollama/v1`,
           `OLLAMA_MODEL=${cfg.ollamaModel}`,

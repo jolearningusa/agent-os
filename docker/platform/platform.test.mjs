@@ -129,7 +129,8 @@ test('the platform catalog is mounted read-only as DSH bundled skills, only when
   let c = f.docker.containers.get(`dsh-${id}`)
   assert.equal(c.HostConfig.Binds.length, 2)
   assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, undefined)
-  // After a fetch: mounted read-only, and DSH reads its skills/ folder.
+  assert.equal(envOf(c).DSH_CATALOG_PATCH, undefined)
+  // After a fetch: mounted read-only, and DSH reads its skills/ folder and plugins patch.
   mkdirSync(join(catalogDir, 'skills'))
   f = userdFixture({ catalogDir })
   ;({ id } = await f.userd.ensure('dave-test@example.com'))
@@ -137,6 +138,7 @@ test('the platform catalog is mounted read-only as DSH bundled skills, only when
   c = f.docker.containers.get(`dsh-${id}`)
   assert.equal(c.HostConfig.Binds[2], `${catalogDir}:/opt/agent-os/catalog:ro`)
   assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, '/opt/agent-os/catalog/skills')
+  assert.equal(envOf(c).DSH_CATALOG_PATCH, '/opt/agent-os/catalog/plugins.patch.yml')
 })
 
 test('ready only once healthy and DSH has written its browser secret', async () => {
