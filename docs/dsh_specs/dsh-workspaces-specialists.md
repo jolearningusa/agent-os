@@ -156,6 +156,20 @@ An entry in `catalog.yaml`:
   default_for: [everyone]   # or [] = opt-in
 ```
 
+### Which formats are portable
+
+There is no public open-source plugin store for DSH: DSH plugins are Cordis
+bundles (npm packages or git folders) that only DSH runs, and the market
+index format is a JSON file anyone hosts. The catalog therefore leans on the
+two formats that work across agents:
+
+| Format | Works in | Catalog use |
+|---|---|---|
+| Skills (`SKILL.md` folders) | DSH, Claude Code, Codex and others | Main content; most entries |
+| MCP servers | Any MCP client (DSH, Claude Code, Hermes, ...); listed in the open MCP Registry | Tools such as memory |
+| Claude Code mods | Claude Code; DSH through its mods bridge (with the gaps in its `claude-code-mods` doc) | Only after review |
+| DSH plugins (Cordis bundles) | DSH only | Only where nothing portable does the job |
+
 ### Where items come from
 
 | Source | Kind | How `catalogd sync` reads it |
@@ -348,6 +362,32 @@ the same layering (for example a notes or tasks tool) follow this pattern: an
 MCP server in the image, a definition in the catalog, scoped folders per
 person and per workspace.
 
+## Management UI
+
+People manage all of this in the browser, not in files. The files above are
+what the pages write. Where DSH already has a page, we use it and fill it
+with our data. We add our own pages only where DSH has nothing.
+
+| Task | Page | Who builds it |
+|---|---|---|
+| Browse and install DSH plugins | DSH's **Plugins** page, **Discover** tab, reading the catalog's market index | DSH (we turn on the `plugin-market` bundle and set the index URL) |
+| Switch catalog skills and tools on or off for yourself | **Agent Cloud → Catalog** (`/__gate/catalog`) | Us (W2) |
+| See, create and edit workspaces: title, icon, default specialist, skills, tools | **Agent Cloud → Workspaces** (`/__gate/workspaces`), plus the icon in DSH's sidebar | Us (W1); sidebar icon by a small DSH UI patch (W4) |
+| Create and edit specialists: persona, model, skills, tools, who it delegates to | **Agent Cloud → Specialists** (`/__gate/specialists`), a form that writes `specialist.<name>.yaml` | Us (W3) |
+| Pick the specialist for a new thread | DSH's preset picker (new chat) | DSH; filtered by workspace in W4 |
+| Accept a catalog sync (admin) | **Agent Cloud → Catalog → Updates** | Us (W2) |
+
+Our pages are plain server-rendered HTML in the gate, like the conversation
+list (no new frontend stack). Agent Cloud gets one menu entry in DSH's
+sidebar that opens them (the "link from inside Agent Cloud" item of the
+conversation list spec), added with the W1 patch.
+
+Why DSH's Plugins page looks empty today: it lists only the plugins of the
+person's own DSH profile, and its **Discover** tab needs the optional
+`plugin-market` bundle with at least one index URL. Shipped profiles leave
+that bundle off and DSH has no public index, so there is nothing to discover
+until W5 points it at our catalog.
+
 ## How sessions are organized in Docker
 
 One container per person (`dsh-<id>`, from [One DSH per person](dsh-per-user.md)).
@@ -456,6 +496,8 @@ host: ~/agent-os-data/
   clear error and does not change the rendered presets.
 - AC-10: `memory_write` with scope `workspace` writes only inside the
   thread's own workspace.
+- AC-11: A person can do every task in the Management UI table in the
+  browser, with no file editing; each page has screenshots in its slice's PR.
 
 ## Verification
 
@@ -476,11 +518,11 @@ before the live site.
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
 | W0 | Catalog folder and `catalog.yaml`, read-only mount, `DSH_BUNDLED_SKILL_DIR`, `llm-agents` skills synced in (AC-1, AC-8) | No |
-| W1 | Workspaces as projects: manifest schema, `/__gate/workspaces`, create workspace, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7) | No |
-| W2 | Per-person enable/disable, `/__gate/catalog` page, `.catalog-skills` links (AC-2, AC-3) | No |
-| W3 | Specialists: schema, preset rendering, workspace default specialist (AC-5, AC-9) | No |
+| W1 | Workspaces as projects: manifest schema, Workspaces page (`/__gate/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
+| W2 | Catalog page (`/__gate/catalog`): per-person on/off, admin sync review; `.catalog-skills` links (AC-2, AC-3) | No |
+| W3 | Specialists: schema, Specialists page (`/__gate/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
-| W5 | DSH plugins in the market index; local npm registry if a non-git plugin is adopted | No |
+| W5 | DSH plugins in the market index, so DSH's Plugins page Discover tab lists the catalog; local npm registry if a non-git plugin is adopted | No |
 | W6 | `agent-os-memory` MCP server and layered memory (AC-10) | No |
 
 Rollback for every slice: revert the PR. The catalog folder, manifests and
