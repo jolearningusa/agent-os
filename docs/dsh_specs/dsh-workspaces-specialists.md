@@ -93,7 +93,8 @@ In scope:
   configured, browsed, unpacked and updated, and how people's DSH containers
   see it.
 - Team skill/plugin publishing and maintenance: both git-backed (checking into
-  `llm-agents` or a team git repo) and `catalogd`-managed self-service.
+  `llm-agents` or a git repo an admin has registered as a source) and
+  `catalogd`-managed self-service.
 - Layering and inheritance: platform, team, person, workspace, specialist.
 - The workspace manifest, workspace icons, and specialists.
 - Delegation between specialists and how sub-agent work is reported.
@@ -105,9 +106,12 @@ Non-goals:
 
 - Team (shared) workspaces. Workspaces belong to one person until the team
   slice (M3) of the platform spec. The manifest format is ready for it.
-- Public sign-up or an uncurated public plugin store. Only admins register
-  external repo sources or promote plugins to server-wide scope; team
-  maintainers publish only to their own team.
+- Public sign-up or an uncurated public plugin store. In W2 only server
+  admins register external repo sources or promote plugins to server-wide
+  scope. Team maintainers publish only to their own team, through `catalogd`
+  or by checking into `llm-agents` or a repo source an admin has registered.
+- Slack, email, or other push channels for plugin update notices. W2 shows
+  those notices only on `/__gate/catalog`.
 - Running untrusted harness plugin code. Harness plugins and mods run in-process with the
   DSH container's full authority (`docs/subsystems/claude-code-mods.md` in DSH),
   so only reviewed harness plugins enter the catalog. Plugin hooks run as
@@ -284,7 +288,7 @@ leans on the portable formats:
 |---|---|---|
 | Our own skills | Skills | Written in `llm-agents` `shared/skills/` directly |
 | Claude Code and OpenAI Codex plugin marketplaces, other skill repos | Plugins, skills; mods only after review | Either (a) `scripts/platform/catalog_sync.py` copies a pinned commit's plugin folders into `llm-agents` `catalog/plugins/` in a PR, or (b) an admin registers the repo as a configured source in `catalogd`, browses its plugins on `/__gate/catalog`, and explicitly unpacks a pinned commit onto the server |
-| Team skill sets & plugins | Skills, plugins | Either (a) checked directly into `llm-agents` (or a team's configured git repo source) via PR and synced by `catalogd`, or (b) published and maintained by team maintainers via `catalogd` / `/__gate/catalog` (see [Team skill and plugin publishing](#team-skill-and-plugin-publishing)) |
+| Team skill sets & plugins | Skills, plugins | Either (a) checked directly into `llm-agents`, or into another git repo an admin has registered as a source, via PR and synced by `catalogd`, or (b) published and maintained by team maintainers via `catalogd` / `/__gate/catalog` (see [Team skill and plugin publishing](#team-skill-and-plugin-publishing)). Team maintainers do not register repo sources in W2 |
 | npm packages with harness plugins | Harness plugins | Pinned `name@version` in `index.json`; installed from npm, later from the local registry (W5) |
 | MCP server projects | MCP servers | A definition file written by the admin; the server binary goes in the DSH image or a sandbox |
 
@@ -305,12 +309,17 @@ or letting user containers reach the internet.
 
 **Source configuration and pinning:**
 
-- Admins register a source via `/__gate/catalog` (`POST /sources`) with:
+- Decided 2026-12-16: registering a source is server-admin-only in W2.
+  Team maintainers cannot call `POST /sources`. They still publish through
+  `catalogd` (Path B) or by checking into `llm-agents` or a repo an admin
+  has already registered (Path A).
+- An admin registers a source via `/__gate/catalog` (`POST /sources`) with:
   `id` (slug), `url` (https or ssh git URL), `ref` (branch or tag to track,
   default `main`), optional `subpath` (for marketplace monorepos), `scope`
   (`platform` or `team:<team-id>`), and optional `auth_env` (name of an
   environment variable holding a read-only deploy key or token; secrets are
-  never stored in `sources.json`).
+  never stored in `sources.json`). `scope: team:<team-id>` limits who can
+  see the unpacked plugins; it does not let that team register the source.
 - `catalogd` maintains a read-only git mirror per source under
   `<data>/catalog/sources/<source-id>/` and records source metadata and pinned
   installs in `<data>/catalog/sources.json`.
@@ -348,7 +357,9 @@ or letting user containers reach the internet.
 - When newer commits exist, `catalogd` exposes them via `GET /updates` and
   `/__gate/catalog` displays an update badge and summary (installed SHA vs
   available SHA, commit subjects, changed file list, and a flag if
-  `hooks/hooks.json` or `.mcp.json` changed).
+  `hooks/hooks.json` or `.mcp.json` changed). Decided 2026-12-16: that page
+  is the only notice in W2. `catalogd` does not send Slack, email, or any
+  other push.
 - **No silent unreviewed code execution:** `catalogd` never auto-unpacks or
   auto-upgrades installed plugins. An admin must explicitly trigger
   `POST /plugins/{name}/upgrade {commit}`, which re-runs validation and
@@ -362,7 +373,7 @@ complementary paths** that share the same DSH formats and validation pipeline:
 
 | Path | How it works | Best for | Executable hooks / MCP / harness plugins |
 |---|---|---|---|
-| **Path A: Git-backed (recommended for shared/reviewed bundles)** | Team members check skills (`shared/skills/<name>/`) or plugins (`catalog/plugins/<name>/`) directly into `llm-agents` or into a team-owned git repo registered as a `catalogd` source (`scope: team:<team-id>`). PR merge is the review step; `catalogd` syncs and unpacks it. | Version-controlled team standards, PR code review, CI checks, cross-team reuse, or any plugin with hooks/MCP servers. | Allowed after PR review and admin approval when unpacking. |
+| **Path A: Git-backed (recommended for shared/reviewed bundles)** | Team members check skills (`shared/skills/<name>/`) or plugins (`catalog/plugins/<name>/`) directly into `llm-agents`, or into another git repo a server admin has registered as a `catalogd` source (`scope: team:<team-id>` or `platform`). Team maintainers do not register that source in W2. PR merge is the review step; `catalogd` syncs and unpacks it. | Version-controlled team standards, PR code review, CI checks, cross-team reuse, or any plugin with hooks/MCP servers. | Allowed after PR review and admin approval when unpacking. |
 | **Path B: `catalogd`-managed self-service** | Team maintainers upload, edit, and version team skill sets or plugins directly via `/__gate/catalog` (`POST /teams/{team}/plugins`, `PUT /teams/{team}/plugins/{name}`). `catalogd` validates and stores immutable revisions under `<data>/catalog/teams/<team-id>/plugins/<name>/v<N>/` with an `active` pointer. | Fast iteration on prompt/skill workflows by non-git users or small teams without waiting on repo PRs. | **Skill-only by default** (`SKILL.md` + references). Revisions adding hooks or `.mcp.json` are quarantined until a server admin approves them. |
 
 **Ownership, scoping, permissions and precedence:**
@@ -370,8 +381,9 @@ complementary paths** that share the same DSH formats and validation pipeline:
 - **Ownership & permissions:** Team membership and maintainer roles come from
   the gate's authenticated identity (never from the request body). Only a
   team's maintainers can publish, update, roll back, or unpublish that team's
-  `catalogd`-managed plugins. Only server admins can promote a team plugin to
-  `platform` (server-wide) scope.
+  `catalogd`-managed plugins. Only server admins can register a git repo
+  source or promote a team plugin to `platform` (server-wide) scope. In W2 a
+  team maintainer cannot register a source.
 - **Scoping:** Team-scoped plugins (`team:<team-id>`) are visible and
   enable-able only to members of that team; `catalogd` links only the person's
   enabled platform + own-team skills into `/data/dsh-home/.catalog-skills`.
@@ -425,7 +437,7 @@ complementary paths** that share the same DSH formats and validation pipeline:
 | `GET /index.json` | People containers | DSH market index (no token; read-only, on the people networks only) |
 | `GET /entries?kind=&scope=` | Any user (filtered to platform + own teams) | Catalog entries with pins, provenance, and who has enabled them |
 | `POST /people/{id}/enable {name}` / `POST /people/{id}/disable {name}` | Self (id from gate) | `204`; updates the links in the person's `.catalog-skills` |
-| `GET /sources`, `POST /sources`, `DELETE /sources/{id}` | Admin | List, register, or remove configured external git plugin repo sources |
+| `GET /sources`, `POST /sources`, `DELETE /sources/{id}` | Server admin only (W2) | List, register, or remove configured external git plugin repo sources. Team maintainers cannot register a source |
 | `POST /sources/{id}/refresh` | Admin | Fetches latest upstream refs for the source and refreshes update status |
 | `GET /sources/{id}/plugins` | Admin | Browse plugins/skills discovered in the source with install & pin status |
 | `POST /sources/{id}/install {plugin, commit, default_for?}` | Admin | Validates and unpacks the plugin at the pinned commit onto the server |
@@ -438,7 +450,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
 gate adds `/__gate/catalog`, a page where a person sees the catalog and
 switches items on or off for themselves, team maintainers publish and maintain
 their team's plugins, and admins manage external repo sources, browse/unpack
-plugins, and review update notifications.
+plugins, and review in-app update notifications. W2 does not send those
+notices to Slack or email.
 
 ## Workspaces as projects
 
@@ -605,7 +618,7 @@ with our data. We add our own pages only where DSH has nothing.
 | Create and edit specialists: persona, model, skills, tools, who it delegates to | **Agent Cloud → Specialists** (`/__gate/specialists`), a form that writes `specialist.<name>.yaml` | Us (W3) |
 | Pick the specialist for a new thread | DSH's preset picker (new chat) | DSH; filtered by workspace in W4 |
 | Accept new catalog content (admin) | A pull request to `llm-agents`, or register an external repo source, browse its plugins, unpack a pinned commit, and review update notifications on **Agent Cloud → Catalog** (`/__gate/catalog`) | GitHub; us (W2) |
-| Publish and maintain team skill sets / plugins (team maintainer) | Either a PR to `llm-agents` / a team git repo source, or the Team Publishing panel on **Agent Cloud → Catalog** (`/__gate/catalog`) | GitHub; us (W2) |
+| Publish and maintain team skill sets / plugins (team maintainer) | Either a PR to `llm-agents` or to a git repo an admin has registered as a source, or the Team Publishing panel on **Agent Cloud → Catalog** (`/__gate/catalog`). Maintainers do not register repo sources in W2 | GitHub; us (W2) |
 
 Our pages are plain server-rendered HTML in the gate, like the conversation
 list (no new frontend stack). Agent Cloud gets one menu entry in DSH's
@@ -755,15 +768,18 @@ host: ~/agent-os-data/
   pinned commit onto the server; plugins with hooks or `.mcp.json` require
   explicit confirmation of their commands/definitions before activation.
 - AC-13: When an upstream commit updates an installed plugin's path on its
-  tracked ref, `catalogd` surfaces an update notification on `/__gate/catalog`
-  (showing installed vs available SHA and whether hooks/MCP changed) without
-  auto-upgrading; an explicit admin upgrade updates the pin and supports
+  tracked ref, `catalogd` surfaces an in-app update notification on
+  `/__gate/catalog` (showing installed vs available SHA and whether hooks/MCP
+  changed) and does not send Slack, email, or any other push. It does not
+  auto-upgrade; an explicit admin upgrade updates the pin and supports
   rollback to the prior commit.
 - AC-14: A team maintainer can publish and maintain a team-scoped skill/plugin
-  either via git (Path A: PR to `llm-agents` or a team repo source) or via
-  `catalogd` (Path B: immutable versioned revisions on `/__gate/catalog`);
-  only members of that team can see/enable it, Path B rejects executable
-  hooks/MCP without admin approval, and Path A takes precedence on name clash.
+  either via git (Path A: a PR to `llm-agents` or to a repo source a server
+  admin has registered) or via `catalogd` (Path B: immutable versioned
+  revisions on `/__gate/catalog`). The maintainer cannot register a repo
+  source in W2. Only members of that team can see/enable the plugin, Path B
+  rejects executable hooks/MCP without admin approval, and Path A takes
+  precedence on name clash.
 
 ## Verification
 
@@ -809,12 +825,10 @@ back to its built-in presets and skills.
    several people's containers (simple, but concurrent writes), or keep one
    owner and share read-only snapshots (recommended first, matches the
    sharing component of the sandboxes spec).
-4. Should external repo source registration stay server-admin-only, or should
-   team maintainers be allowed to register a `scope: team:<team-id>` git repo
-   source for their own team (with skill-only default until admin approval for
-   hooks/MCP)? Recommended: server-admin-only in W2 to keep egress allow-list
-   changes centralized, then relax to team-maintainer registration if needed.
-5. Should upstream plugin update notifications live only on `/__gate/catalog`
-   (badge + `GET /updates`), or also push to an external channel (e.g. Slack /
-   email)? Recommended: `/__gate/catalog` first, with a webhook hook later if
-   admins want push alerts.
+4. Decided 2026-12-16: external repo source registration is server-admin-only
+   in W2. Team maintainers do not register sources. They still publish through
+   `catalogd`, or by checking into `llm-agents` or another git repo an admin
+   has registered as a source.
+5. Decided 2026-12-16: plugin update notices stay in-app on `/__gate/catalog`
+   in W2 (badge + `GET /updates`). W2 does not integrate Slack, email, or any
+   other push channel.
