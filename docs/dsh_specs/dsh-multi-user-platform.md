@@ -510,6 +510,39 @@ screenshots.
 
 ## Rollout
 
+### Immediate priority: staging and personal conversation acceptance
+
+2026-12-16 decision: validate staging and the personal conversation list on the
+home server before extending the platform to a shared index or team views.
+[Staging](dsh-staging.md) shipped in [#93](https://github.com/jolearningusa/agent-os/pull/93)
+and now uses Tailscale and the existing GPU Ollama after [#94](https://github.com/jolearningusa/agent-os/pull/94).
+The author reported the staging UI and gate working on the server after the
+[#95](https://github.com/jolearningusa/agent-os/pull/95) login fix, with the same
+seven live container IDs. A [push-triggered staging deployment](https://github.com/jolearningusa/agent-os/actions/runs/49747573727)
+also passed. Keep that evidence separate from the remaining checks below.
+
+1. **Staging deployment.** Record the deployed SHA, workflow run and staging
+   health. For staging AC-7, compare live container IDs before and after the
+   same automatic deployment. Exercise a staging deploy during a synthetic
+   active turn and record whether the turn completes and the session survives.
+   Track the active-turn result separately against the AC-7 in this spec.
+2. **Personal conversation list.** Complete [conversation-list AC-6](dsh-conversation-list.md)
+   on the home server, starting in staging. Use two authorized test identities
+   with synthetic conversations. Stop one person's DSH, confirm their list
+   still shows their conversation without starting a container, and verify
+   neither identity can list the other's conversation. Record the tested SHA,
+   before/after container state, the CLI results and sanitized browser
+   screenshots. If only one test identity is available, leave the two-person
+   check pending. The personal list in [#92](https://github.com/jolearningusa/agent-os/pull/92)
+   is merged and has synthetic test evidence. Keep the server check pending until
+   that evidence exists.
+
+For each slice, record merge, deployment and on-server acceptance separately.
+The personal list is the first part of M2. A shared index, team views, backups
+and sharing follow the existing rollout.
+
+### Milestones
+
 Build order, each slice its own PR:
 
 | Slice | What | Depends on | Gives the user |

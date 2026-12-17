@@ -122,6 +122,12 @@ scripts/platform/deploy.sh --host zxd@192.168.12.223 --ref <branch>
 
 ## Rollout and rollback
 
+The [platform rollout](dsh-multi-user-platform.md#immediate-priority-staging-and-personal-conversation-acceptance)
+prioritizes the on-server AC-6 check in staging. The synthetic browser and
+isolation evidence in [#92](https://github.com/jolearningusa/agent-os/pull/92)
+covers the earlier checks. Record the stopped-container and two-identity
+results before closing this slice's server acceptance.
+
 Deploy as usual; the gate and userd pick it up on recreate. Rollback is a
 revert: nothing is stored, so there is no data to migrate.
 
