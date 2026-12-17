@@ -7,8 +7,9 @@
 
 通用本地实验先按 [Hermes 交付计划](local-harness-deliveries.zh-CN.md) 推进，L0a ADR
 记录与医疗 M0 的接口和可复用检查。该实验的验收独立记录，医疗 Vxx 仍逐项验证。
-2026-12-06 近期优先交付本地 Hermes 网页对话（C1），具体前置门禁与顺序见该计划。
-聊天闭环不替代医疗 M0 骨架、临床验证或任何 Vxx 验收，也不表示医疗功能已开始。
+2026-12-16 确认 Hermes 自建网页对话（C1）暂缓。DSH 平台的近期实机验收见
+[平台规格](../dsh_specs/dsh-multi-user-platform.md#immediate-priority-staging-and-personal-conversation-acceptance)。
+医疗 M0 骨架、临床验证及 Vxx 仍按下文独立验收。
 以下 M0–M9 顺序适用于医疗功能实现。
 
 ## 工作规则与完成证据
