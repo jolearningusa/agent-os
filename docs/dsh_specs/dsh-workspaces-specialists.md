@@ -424,7 +424,8 @@ complementary paths** that share the same DSH formats and validation pipeline:
   `dsh-hooks-claude-code` (Claude) or `dsh-hooks-codex` (Codex), and
   `agents/*.md` become `@deepseek-ai/dsh-agent-preset` rows.
 - For harness plugins, the `plugin-market` row (DSH's custom plugin indexes bundle) is turned on
-  with `indexes: [http://catalogd:8075/index.json]`, so DSH's own Plugins page
+  with `indexes: [http://catalogd:8075/index.json]` (see
+  [Harness plugins](#harness-plugins-register-search-install-w5)), so DSH's own Plugins page
   ("Discover") lists the catalog's harness plugins and installs exact pinned
   versions.
 - MCP definitions are rendered into Cordis `dsh-mcp-client` rows by the
@@ -452,6 +453,82 @@ switches items on or off for themselves, team maintainers publish and maintain
 their team's plugins, and admins manage external repo sources, browse/unpack
 plugins, and review in-app update notifications. W2 does not send those
 notices to Slack or email.
+
+## Harness plugins: register, search, install (W5)
+
+DSH already has most of a store for harness plugins. What it lacks is a
+store to point at, and the step that builds one.
+
+### What DSH already has
+
+| Piece | What it does | Where in DSH |
+|---|---|---|
+| Plugins page and `plugin_manager` | Lists, switches on and off, installs and removes harness plugins in the person's profile; installs a spec (npm name, git URL, tarball, folder) with pnpm after checking what it names; updates npm installs to a newer exact version | `packages/boot/plugin-manager`, `packages/client/ui-plugin-manager` |
+| Install registries | Each install asks a plan of npm registries: `registry` first, then `fallbackRegistries` (default: npmmirror), never falling back from a private registry to a public one | Plugin manager config; Agent Note "Plugin install registries" |
+| Official on-demand catalog | DSH's own optional bundles, shown even when not installed | Plugin manager |
+| Market index, format 1 | One JSON file listing installable harness plugins: localized title and description, icon, author, categories, labels, sort keys, versions with `engines.dsh`, and a source per version (npm, or git pinned to a 40-hex commit with a `path`) | `packages/util/plugin-market-index` (validator `parseMarketIndex`) |
+| Discover tab and `plugin_market` tool | Reads configured index URLs, searches them (text, category, labels, sort), shows each entry's README, checks DSH compatibility, and installs the exact version through the plugin manager; the agent gets the same search as a read-only tool in Creator mode | `packages/boot/plugin-market`, `packages/client/ui-plugin-market`, `packages/experimental/plugin-market-bundle` (off in shipped profiles) |
+
+What DSH does **not** have: a public index, a registration (publish) step, or
+an index generator. Its design note says so on purpose: DSH defines the
+format, and whoever runs a market writes the generator.
+
+### What we add
+
+1. **Register** = a pull request to llm-agents. Either a folder
+   `catalog/harness-plugins/<name>/` (the bundle as Creator mode writes it:
+   `package.json` with the bundle declaration and `engines.dsh`,
+   `cordis.patch.yml`, host and client files, optional `locale/` and icon),
+   or one entry in `catalog/harness-plugins.json` for a bundle that lives
+   elsewhere: an npm `name@version`, or a git URL with a pinned commit and
+   path. Review covers the code, since a harness plugin runs with the full
+   authority of the person's DSH.
+2. **Build the index** = `scripts/gen-harness-index` in llm-agents (Node, no
+   dependencies beyond DSH's validator). It reads both sources and writes
+   `catalog/index.json`: folders become git sources pinned to the merge
+   commit with `path: catalog/harness-plugins/<name>`; title, description,
+   icon and `engines.dsh` come from each `package.json` and `locale/`.
+   Labels we declare: `reviewed` (every entry), `agent-os` (made here),
+   `experimental`. Categories follow the Management UI groups. llm-agents CI
+   runs the generator and `parseMarketIndex` on the result, and fails when
+   the committed index is stale or invalid.
+3. **Serve the index** to people's DSH from the server, not from GitHub:
+   `catalogd` serves `<data>/catalog/repo/catalog/index.json` and its icons
+   at `http://catalogd:8075/index.json` on every person's network (the
+   `GET /index.json` row of the `catalogd` API). A relative icon in the index
+   then resolves on the same origin, as the format allows.
+4. **Switch it on for everyone**: `userd`'s overlay patch (the `--patch` the
+   entrypoint already writes) enables the custom plugin indexes bundle and
+   sets `plugin-market` `indexes: [http://catalogd:8075/index.json]`.
+   An overlay sits above the profile, the way the model route already does,
+   so people cannot replace the index list in the Discover tab (open
+   question 6; W5 confirms how Discover reports the refused change).
+5. **Install** stays DSH's own flow: Discover → entry → Install, or ask the
+   agent. The overlay also sets `plugin-manager` `fallbackRegistries: []`,
+   so an npm install never falls back to a mirror we did not choose, and
+   `detailNpmFileSources` to npm's own CDN only. Git sources are fetched
+   from GitHub by pnpm in the person's container; when the sandbox egress
+   allow-list (sandboxes spec, layer D) arrives, it admits `github.com`,
+   `codeload.github.com` and `registry.npmjs.org` for this.
+6. **Search** is DSH's Discover tab and the `plugin_market` tool, unchanged.
+   Our Catalog page links to it for harness plugins and shows plugins
+   (bundles) and skills itself.
+7. **Publish from Creator mode** (later): a person who made a harness plugin
+   asks the agent to share it; the agent copies the bundle folder into an
+   llm-agents branch and opens the pull request. Needs a GitHub credential
+   in the person's DSH, so it waits for the secrets design (sandboxes spec,
+   layer C).
+
+```text
+ author ──PR──► llm-agents  catalog/harness-plugins/<name>/  (or harness-plugins.json)
+                    │ CI: gen-harness-index + parseMarketIndex
+                    ▼
+               catalog/index.json  ──deploy──►  <data>/catalog/repo/...
+                                                    │ catalogd: /index.json
+                                                    ▼
+ person's DSH: Plugins → Discover (search) → Install ─► pnpm (git pinned commit / npm exact)
+                                                    ─► person's profile (harness plugin layer)
+```
 
 ## Workspaces as projects
 
@@ -780,6 +857,11 @@ host: ~/agent-os-data/
   source in W2. Only members of that team can see/enable the plugin, Path B
   rejects executable hooks/MCP without admin approval, and Path A takes
   precedence on name clash.
+- AC-15: A harness plugin merged into llm-agents `catalog/harness-plugins/`
+  appears in every person's Plugins → Discover tab after the next deploy,
+  installs from its pinned commit, and works; screenshots in the PR.
+- AC-16: llm-agents CI fails when `catalog/index.json` is stale or fails
+  DSH's `parseMarketIndex`; people cannot add another index URL in Discover.
 
 ## Verification
 
@@ -804,7 +886,7 @@ before the live site.
 | W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` + Catalog page (`/__gate/catalog`): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-3, AC-8, AC-12, AC-13, AC-14) | No |
 | W3 | Specialists: schema, Specialists page (`/__gate/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
-| W5 | Harness plugins in the market index, so DSH's Plugins page Discover tab lists them; local npm registry if a non-git harness plugin is adopted | No |
+| W5 | Harness plugins: `catalog/harness-plugins/` and `harness-plugins.json` in llm-agents, `gen-harness-index` with CI validation, index served by `catalogd`, overlay that enables Discover with our index only and no fallback registries (AC-15, AC-16); local npm registry only if a non-git harness plugin is adopted | No |
 | W6 | `agent-os-memory` MCP server and layered memory (AC-10) | No |
 
 Rollback for every slice: revert the PR. The catalog folder, manifests and
@@ -832,3 +914,7 @@ back to its built-in presets and skills.
 5. Decided 2026-12-16: plugin update notices stay in-app on `/__gate/catalog`
    in W2 (badge + `GET /updates`). W2 does not integrate Slack, email, or any
    other push channel.
+6. May people add their own index URLs in Discover (other markets)?
+   Recommended: no at first (the overlay fixes the list to ours), so every
+   harness plugin anyone installs from a market went through review. A person
+   can still install a spec by hand on the Plugins page, as DSH allows today.
