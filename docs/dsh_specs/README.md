@@ -57,4 +57,4 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 | [One DSH per person (platform slice M1)](dsh-per-user.md) | Implemented |
 | [Conversation list (platform slice M2, first part)](dsh-conversation-list.md) | Accepted |
 | [Staging copy of the platform, deployed by GitHub](dsh-staging.md) | Accepted |
-| [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md) | Draft |
+| [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md) | Draft (W0 implemented) |

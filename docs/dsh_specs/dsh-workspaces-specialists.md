@@ -1,12 +1,37 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
 
 Date: 2026-12-17. Design only: no implementation code in this change.
+
+## Terms
+
+The user's glossary (2026-12-17). This spec, the code and the UI use these
+words with these meanings only. In particular, **plugin** means a
+Claude/OpenAI-style bundle of skills, tools and so on; DSH's Cordis plugins
+are **harness plugins**.
+
+| Term | What it is | Computer analogy | Typical form |
+|---|---|---|---|
+| Tool | An atomic action: one function with input parameters and a result | System call, instruction | The JSON Schema of `read_file`, `bash_exec`, `web_search` |
+| Skill | Domain knowledge and a workflow that teach the model how to combine tools (not necessarily code) | Operations manual, macro | A `SKILL.md` folder; prompts and references loaded on demand (progressive disclosure) |
+| Connector | The layer to an outside system that wraps login and protocol translation | Network interface | OAuth plus REST/GraphQL mapping (Notion, Gmail, Jira) |
+| MCP server | A standard local or remote server that exposes tools, resources and prompts | USB bus protocol | A process or remote SSE/HTTP service speaking the Model Context Protocol |
+| Hook | A script or callback fired deterministically at a point in the agent's lifecycle, without the model deciding | Kernel interrupt, trigger | `PreToolUse` (safety check before a tool runs), `PostToolUse` (run eslint after an edit) |
+| Subagent | An isolated worker with its own context window and a smaller tool set | Child process, coroutine | A worker the main agent sends to do a code review or a repo-wide search |
+| Plugin | A packaged collection of the above (skills, MCP servers, hooks, subagents, commands) that installs as one unit | Application package | A Claude Code plugin (`.claude-plugin/plugin.json`) or OpenAI Codex plugin (`.codex-plugin/plugin.json`) folder |
+| Harness plugin | A module that extends the host application itself: UI, lifecycle services, storage, event bus | Kernel driver | A DSH Cordis plugin, a VS Code extension |
+
+Two terms of our own build on these:
+
+| Term | What it is |
+|---|---|
+| Workspace | A project: a folder with its own instructions, icon, plugins, skills and tools |
+| Specialist | The role a thread runs as: persona, model, allowed skills and tools, and which subagents it may use. Rendered as a DSH agent preset |
 
 ## In short
 
@@ -31,23 +56,26 @@ need no DSH patch:
 | Our concept | DSH feature it maps to | DSH source |
 |---|---|---|
 | Server catalog of skills | Bundled skill root (`DSH_BUNDLED_SKILL_DIR`, rank 600) | `packages/skill/skill-filesystem` |
-| Server catalog of plugins | Plugin market index format 1 (`plugin-market` row, `indexes`) | `packages/boot/plugin-market`, `packages/util/plugin-market-index` |
+| Server catalog of plugins (bundles) | Unpacked into what DSH already reads: skills into the bundled skill root, `.mcp.json` into MCP client rows, `hooks/hooks.json` into the Claude Code hooks bridge, `agents/` into agent presets | `packages/skill/skill-filesystem`, `packages/mcp/mcp-client`, `packages/experimental/hooks-claude-code`, `packages/preset/agent-preset` |
+| Server catalog of harness plugins | Plugin market index format 1 (`plugin-market` row, `indexes`) | `packages/boot/plugin-market`, `packages/util/plugin-market-index` |
 | Person's skills | User skill root `<DSH_HOME>/skills` (rank 400) | `packages/skill/skill-filesystem` |
-| Person's plugins | The person's DSH profile (one per container) | `packages/boot/plugin-manager` |
+| Person's harness plugins | The person's DSH profile (one per container) | `packages/boot/plugin-manager` |
 | Workspace | DSH workspace record (id, path, title, sessions) | `packages/workspace/workspace` |
 | Workspace skills | Project skill root `<workspace>/.dsh/skills` (rank 100) | `packages/skill/skill-filesystem` |
 | Workspace instructions | `AGENTS.md` at the workspace root | DSH system prompt context |
-| Specialist | Agent preset (persona, child plugins, skills, MCP servers in the preset's own scope) | `packages/preset/agent-preset`, `packages/preset/persona` |
+| Specialist | Agent preset (persona, child Cordis rows, skills, MCP servers in the preset's own scope) | `packages/preset/agent-preset`, `packages/preset/persona` |
 | Thread runs as a specialist | A session is created with an agent preset id | `session-controller` `create` |
 | Delegation to sub-agents | `tool-subagent` with `allowedAgentPresets` | `packages/subagent/tool-subagent` |
 | Tools such as memory | MCP client rows (`dsh-mcp-client`), per scope | `packages/mcp/mcp-client` |
+| Hooks | Claude Code `hooks.json` bridge (`dsh-hooks-claude-code`) | `packages/experimental/hooks-claude-code` |
 
-What we add is small: a catalog service, a workspace manifest file, a step
-that turns manifests into DSH presets, icons, and pages in the gate.
+What we add is small: a catalog, an unpacker that turns plugins into those
+DSH pieces, a workspace manifest file, a step that turns manifests into DSH
+presets, icons, and pages in the gate.
 
 ## Purpose
 
-Today every person gets one DSH with whatever skills and plugins the image
+Today every person gets one DSH with whatever skills and harness plugins the image
 ships. There is no way to say "this project uses these tools", "this thread is
 my tax specialist", or "install this skill for me but not for everyone". The
 user wants a plugin and skill system with three layers (server, person,
@@ -75,15 +103,16 @@ Non-goals:
 - Team (shared) workspaces. Workspaces belong to one person until the team
   slice (M3) of the platform spec. The manifest format is ready for it.
 - Public sign-up or a public plugin store. Only admins add to the catalog.
-- Running untrusted plugin code. DSH plugins and mods run in-process with the
+- Running untrusted harness plugin code. Harness plugins and mods run in-process with the
   DSH container's full authority (`docs/subsystems/claude-code-mods.md` in DSH),
-  so only reviewed plugins enter the catalog.
+  so only reviewed harness plugins enter the catalog. Plugin hooks run as
+  commands and get the same review.
 - Forking DSH's web UI. Icons and the workspace picker inside DSH use the
   existing slot and patch approach from PR 90.
 
 ## Decision on the "plugin server"
 
-On 2026-12-16 the answer to "do we need a plugin server?" was no: DSH plugins
+On 2026-12-16 the answer to "do we need a plugin server?" was no: harness plugins
 ship in the image, and the `llm-agents` repo serves as the skill marketplace.
 The new ask changes that, because it needs (1) a server-side copy of outside
 plugins, (2) a choice per person and (3) a choice per workspace.
@@ -91,8 +120,8 @@ plugins, (2) a choice per person and (3) a choice per workspace.
 | Option | What it is | Verdict |
 |---|---|---|
 | A. Keep baking everything into the image | Every person and workspace gets everything | Rejected: no per-person or per-workspace choice; a skill change needs a deploy |
-| **B. Small catalog service on the server (`catalogd`)** | One folder of pinned skills, plugins and MCP server definitions, plus a DSH market index, synced from outside by an admin | **Chosen.** No new database; DSH reads it through features it already has |
-| C. Full package registry (Verdaccio or similar) from day one | Private npm registry for DSH plugin packages | Later, only when the first npm DSH plugin is adopted (slice W5). Skills and MCP definitions are files, not npm packages |
+| **B. A catalog repo (llm-agents) fetched onto the server, plus a small service (`catalogd`, W2) for per-person choices** | Plugins, skills, MCP definitions and a harness-plugin market index in git; reviewed by pull request; the server keeps a read-only copy | **Chosen.** No new database; DSH reads it through features it already has |
+| C. Full package registry (Verdaccio or similar) from day one | Private npm registry for harness plugin packages | Later, only when the first npm harness plugin is adopted (slice W5). Skills and MCP definitions are files, not npm packages |
 | D. Use an outside marketplace directly from each DSH | Each container reaches the internet to install | Rejected: breaks the egress allow-list (sandboxes spec, layer D) and gives no review step |
 
 ## Layers and inheritance
@@ -116,103 +145,169 @@ ones and wins on a name clash.
 | Kind of item | Platform | Person | Workspace | Specialist | Clash rule |
 |---|---|---|---|---|---|
 | Skills (`SKILL.md`) | Catalog `skills/`, mounted read-only as the bundled root | `<home>/skills/` (own and enabled catalog skills) | `<ws>/.dsh/skills/` | `skills.allow` list narrows what the thread sees | DSH rank: workspace (100) beats person (400) beats platform (600) |
-| DSH plugins (Cordis rows) | Catalog `plugins/` and market index | Person's profile (installed from the index) | `plugins:` in the manifest | Child plugins of the specialist's preset | Same plugin id: narrower layer's config wins (rendered into the preset) |
+| Plugins (bundles) | Catalog `catalog/plugins/` | Enabled on the Catalog page, or the person's own in `<home>/plugins/` | `plugins:` in the manifest | `plugins.allow` list | Unpacked into the rows above and below; a name clash inside follows that row's rule |
+| Harness plugins (Cordis) | Catalog `catalog/harness-plugins/` and market index | Person's profile (installed from the index or made in Creator mode) | `harness_plugins:` in the manifest | Child rows of the specialist's preset | Same row id: narrower layer's config wins (rendered into the preset) |
+| Hooks | From enabled plugins | From the person's plugins | From the workspace's plugins | From the specialist's plugins | All run, widest first; a `deny` from any hook blocks the call |
 | MCP servers (tools, memory) | Catalog `mcp/<name>.yaml` | Enabled in the person's profile | `mcp:` in the manifest | `mcp.allow` list | Same server name: narrower layer wins |
 | Instructions | Platform persona (deployment) | `<home>/AGENTS.md` | `<ws>/AGENTS.md` | `persona:` prefix | All apply, narrowest last |
 | Model | Server default (`OLLAMA_MODEL`) | Person's default | `model:` in the manifest | `model:` on the specialist | Narrowest set value wins; a person can still change it in the chat |
 | Memory | None | `<home>/memory/` | `<ws>/.agent-os/memory/` | Thread notes in the session log | All are readable; writes go to the layer the tool names |
 
 Removing an inherited item: a workspace or specialist can list
-`skills.deny`, `plugins.deny` or `mcp.deny`. Deny always beats allow.
+`skills.deny`, `plugins.deny`, `harness_plugins.deny` or `mcp.deny`. Deny always beats allow.
 
-## The catalog (`catalogd`)
+### Harness plugins a person makes themselves
+
+DSH's Creator mode (the `cordis` preset) ships the skill
+`cordis-plugin-development`, with `decoration` and `mcp` templates. With it the
+agent writes a harness plugin in the workspace and installs it into the person's own
+DSH profile through `plugin_manager` (`install_bundle`). That is the person
+layer: it changes only that person's DSH, in their own container, and
+survives restarts because the profile is in their home. We keep it on.
+
+To share such a harness plugin, the person (or their agent) moves it to
+llm-agents `catalog/harness-plugins/<name>/` in a pull request; after review it appears in
+everyone's Discover tab (W5). A self-made harness plugin runs with the full authority
+of its owner's container, which already holds only that person's data, so it
+needs no review until it is shared.
+
+### Compatibility rule
+
+Everything in the catalog uses DSH's own formats, unchanged, so what an agent
+makes with DSH's built-in skills and what the catalog holds are the same
+thing:
+
+| Item | Format in llm-agents | Checked by |
+|---|---|---|
+| Skill | `shared/skills/<name>/SKILL.md`, kebab-case `name` equal to the folder (DSH's skill identity rule) | `fetch-catalog.sh` skips anything else (W0); llm-agents CI (W2) |
+| Plugin | `catalog/plugins/<name>/` in the Claude Code plugin layout: `.claude-plugin/plugin.json`, `skills/`, `agents/`, `hooks/hooks.json`, `.mcp.json`. An OpenAI Codex manifest (`.codex-plugin/plugin.json`, same `skills/` and `.mcp.json`) is accepted too | The unpacker refuses anything else; a test loads a sample plugin's skills, MCP server and hooks in a DSH build (W2) |
+| Harness plugin | `catalog/harness-plugins/<name>/` is the same bundle directory Creator mode writes (`package.json` with the bundle declaration, `cordis.patch.yml`, host and client files), so `plugin_manager install_bundle` takes it as is | DSH's `dsh-plugin-market-index` validator on `index.json`, and a test install in a DSH build (W5) |
+| Harness plugin index | `catalog/index.json`, DSH market index format 1, git sources pinned to a commit with `path: catalog/harness-plugins/<name>` | Same validator (W5) |
+| MCP server | `catalog/mcp/<name>.json` holds exactly the `dsh-mcp-client` config fields | Rendered into a Cordis row and loaded in a DSH build (W3) |
+
+We add no fields DSH does not know to these files. Our own data (opt-in
+flags, icons, specialists) lives in separate files under `catalog/`.
+
+## The catalog
 
 ### What it holds
 
-A git working copy on the server, `~/agent-os-data/catalog/`, owned by the
-admin and mirrored to a private repo `jolearningusa/agent-catalog` (open
-question 1):
+The catalog is the **`jolearningusa/llm-agents` repo** (user decision
+2026-12-17). Skills stay where llm-agents already keeps them; everything else
+gets its own sub-directory, `catalog/`:
 
 ```text
-catalog/
-  catalog.yaml            # every entry, its source and pinned version
-  index.json              # DSH plugin market index, format 1 (generated)
-  skills/<name>/SKILL.md  # copied from the pinned source, plus resources
-  plugins/<name>/         # DSH plugin bundles that are not on npm (git source)
-  mcp/<name>.yaml         # MCP server definition: command or URL, env names, no secrets
-  specialists/<name>.yaml # starter specialists people can copy
-  icons/                  # icons for workspaces and specialists
+llm-agents/
+  shared/skills/<name>/SKILL.md  # skills, as today (knowledge, learnings, logs beside them)
+  catalog/
+    catalog.json                 # every non-skill entry, its source and pinned version; skill opt-in flags
+    plugins/<name>/              # plugins: Claude/OpenAI-style bundles (skills, agents, hooks, .mcp.json)
+    harness-plugins/<name>/      # harness plugins: DSH Cordis bundles that are not on npm (git source)
+    index.json                   # DSH market index of the harness plugins, format 1 (generated)
+    mcp/<name>.json              # MCP server definition: command or URL, env names, no secrets
+    specialists/<name>.yaml      # starter specialists people can copy
+    icons/                       # icons for workspaces and specialists
 ```
 
-An entry in `catalog.yaml`:
+Changes reach the catalog the usual way: a pull request to llm-agents,
+reviewed and merged. Merging is the "accept" step. The server takes a branch
+(default `main`) on each deploy.
 
-```yaml
-- name: spec-writer
-  kind: skill            # skill | plugin | mcp | specialist
-  source: git+https://github.com/jolearningusa/llm-agents#shared/skills/spec-writer
-  pinned: 1b88f8c2f57fda235613ffbefefce7cb8d2190ce
-  reviewed_by: admin
-  reviewed_at: 2026-12-17
-  default_for: [everyone]   # or [] = opt-in
+On the server the catalog is `<data>/catalog/` (`~/agent-os-data/catalog/`
+live, `~/agent-os-staging-data/catalog/` staging), filled by
+`scripts/platform/fetch-catalog.sh`:
+
+```text
+<data>/catalog/
+  repo/      git checkout of llm-agents at CATALOG_REF (default main)
+  skills/    copy of each valid skill from repo/shared/skills, without logs/
 ```
+
+Only folders DSH accepts are copied: a kebab-case name, a `SKILL.md`, and the
+same `name:` in its front matter. `README.md` and `_template` are left out.
+Both folders are updated in place, so running containers see new skills
+without a restart. A failed fetch keeps the current catalog and does not stop
+the deploy.
+
+An entry in `catalog/catalog.json` (W2 onward):
+
+```json
+{
+  "name": "memory",
+  "kind": "mcp",
+  "source": "catalog/mcp/memory.json",
+  "default_for": "everyone"
+}
+```
+
+A skill with no entry is `default_for: everyone`; an entry with
+`"default_for": "opt-in"` makes it a choice on the Catalog page.
 
 ### Which formats are portable
 
-There is no public open-source plugin store for DSH: DSH plugins are Cordis
-bundles (npm packages or git folders) that only DSH runs, and the market
-index format is a JSON file anyone hosts. The catalog therefore leans on the
-two formats that work across agents:
+Plugins in the Claude/OpenAI sense are portable: Claude Code and OpenAI
+Codex use nearly the same folder (skills in `skills/`, MCP servers in
+`.mcp.json`), and their public marketplaces are git repos. There is no
+public store for harness plugins: DSH's Cordis bundles run only in DSH, and
+the market index format is a JSON file anyone hosts. The catalog therefore
+leans on the portable formats:
 
 | Format | Works in | Catalog use |
 |---|---|---|
+| Plugins (bundles) | Claude Code, OpenAI Codex; DSH through our unpacker | How skills, tools and hooks that belong together are shipped |
 | Skills (`SKILL.md` folders) | DSH, Claude Code, Codex and others | Main content; most entries |
 | MCP servers | Any MCP client (DSH, Claude Code, Hermes, ...); listed in the open MCP Registry | Tools such as memory |
+| Hooks (`hooks.json`) | Claude Code; DSH through `dsh-hooks-claude-code` (command hooks) | Inside plugins, after review |
 | Claude Code mods | Claude Code; DSH through its mods bridge (with the gaps in its `claude-code-mods` doc) | Only after review |
-| DSH plugins (Cordis bundles) | DSH only | Only where nothing portable does the job |
+| Harness plugins (Cordis bundles) | DSH only | Only to change DSH itself (UI, services), where no plugin can |
 
 ### Where items come from
 
-| Source | Kind | How `catalogd sync` reads it |
+| Source | Kind | How it enters llm-agents |
 |---|---|---|
-| `jolearningusa/llm-agents` `shared/skills/` | Skills | Git, pinned commit |
-| Claude Code plugin marketplaces (`.claude-plugin/marketplace.json`) | Skills; mods only after review | Git, pinned commit; skills copied, mods listed as DSH plugins (DSH runs them through its Claude Code mods bridge) |
-| npm packages with DSH plugins | DSH plugins | Pinned `name@version` in `index.json`; installed from npm, later from the local registry (W5) |
+| Our own skills | Skills | Written in `shared/skills/` directly |
+| Claude Code and OpenAI Codex plugin marketplaces, other skill repos | Plugins, skills; mods only after review | `catalog-sync` copies a pinned commit's plugin folders into `catalog/plugins/` (loose skills into `shared/skills/`) in a pull request; mods become harness plugin entries (DSH runs them through its Claude Code mods bridge) |
+| npm packages with harness plugins | Harness plugins | Pinned `name@version` in `index.json`; installed from npm, later from the local registry (W5) |
 | MCP server projects | MCP servers | A definition file written by the admin; the server binary goes in the DSH image or a sandbox |
 
-`catalogd sync` is the only thing on the server that reaches these outside
-hosts. It runs when the admin asks (CLI or admin page), never on a timer, so
-nothing new reaches people without review. Each sync shows a diff (new
-entries, changed pins) and the admin accepts it as a git commit in the
-catalog repo.
+Pulling from outside is a script in llm-agents (`scripts/catalog-sync`, W2)
+that a person or agent runs; its result is a pull request, so nothing new
+reaches people without review. The server itself only ever reads llm-agents.
 
 ### How people's containers see it
 
-- `userd` mounts `catalog/` read-only at `/opt/agent-os/catalog` in every
-  `dsh-<id>` container.
-- `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a folder of links
+- `userd` mounts `<data>/catalog/` read-only at `/opt/agent-os/catalog` in
+  every `dsh-<id>` container, once `skills/` exists (W0).
+- W0: `DSH_BUNDLED_SKILL_DIR=/opt/agent-os/catalog/skills`, so everyone gets
+  every catalog skill.
+- W2: `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a folder of links
   in the person's own home that `catalogd` keeps up to date. Each link points
   into `/opt/agent-os/catalog/skills/`: entries with `default_for: everyone`
   plus the ones the person enabled. The model's skill list then holds only
   what the person chose, and no person can see what others enabled.
-- The `plugin-market` row (DSH's custom plugin indexes bundle) is turned on
+- Plugins (bundles) are unpacked by `userd` for each person (W2): their
+  skills join the catalog skill folder, `.mcp.json` servers become
+  `dsh-mcp-client` rows, `hooks/hooks.json` is loaded by
+  `dsh-hooks-claude-code`, and `agents/*.md` become specialists.
+- For harness plugins, the `plugin-market` row (DSH's custom plugin indexes bundle) is turned on
   with `indexes: [http://catalogd:8075/index.json]`, so DSH's own Plugins page
-  ("Discover") lists the catalog's plugins and installs exact pinned
+  ("Discover") lists the catalog's harness plugins and installs exact pinned
   versions.
 - MCP definitions are rendered into Cordis `dsh-mcp-client` rows by the
   specialist step below.
 
-### `catalogd` API (internal network, bearer token like `userd`)
+### `catalogd` API (W2; internal network, bearer token like `userd`)
 
 | Call | Result |
 |---|---|
 | `GET /index.json` | DSH market index (no token; read-only, on the people networks only) |
 | `GET /entries?kind=` | Catalog entries with pins and who has enabled them |
 | `POST /people/{id}/enable {name}` / `POST /people/{id}/disable {name}` | `204`; updates the links in the person's `.catalog-skills` |
-| `POST /sync {source}` | `202 {diff}`; admin only, prepares a reviewable change |
-| `POST /sync/{diff_id}/accept` | `204`; commits the change to the catalog repo |
 
-The gate adds `/__gate/catalog`, a page where a person sees the catalog and
-switches items on or off for themselves. Admin-only buttons sync and accept.
+`catalogd` arrives in W2; W0 needs only the fetch script and the mount. The
+gate adds `/__gate/catalog`, a page where a person sees the catalog and
+switches items on or off for themselves, and where an admin sees which
+llm-agents commit each stack runs.
 
 ## Workspaces as projects
 
@@ -236,6 +331,8 @@ skills:
   allow: [spec-writer]       # catalog or person skills to add here
   deny: []
 plugins:
+  allow: [household-paperwork]   # catalog plugins (bundles) for this workspace
+harness_plugins:
   - name: '@deepseek-ai/dsh-skill-office'
 mcp:
   allow: [memory]
@@ -370,19 +467,20 @@ with our data. We add our own pages only where DSH has nothing.
 
 | Task | Page | Who builds it |
 |---|---|---|
-| Browse and install DSH plugins | DSH's **Plugins** page, **Discover** tab, reading the catalog's market index | DSH (we turn on the `plugin-market` bundle and set the index URL) |
+| Switch plugins (bundles) on or off for yourself or a workspace | **Agent Cloud → Catalog** and the workspace page | Us (W2) |
+| Browse and install harness plugins | DSH's **Plugins** page (DSH's name for harness plugins), **Discover** tab, reading the catalog's market index | DSH (we turn on the `plugin-market` bundle and set the index URL) |
 | Switch catalog skills and tools on or off for yourself | **Agent Cloud → Catalog** (`/__gate/catalog`) | Us (W2) |
 | See, create and edit workspaces: title, icon, default specialist, skills, tools | **Agent Cloud → Workspaces** (`/__gate/workspaces`), plus the icon in DSH's sidebar | Us (W1); sidebar icon by a small DSH UI patch (W4) |
 | Create and edit specialists: persona, model, skills, tools, who it delegates to | **Agent Cloud → Specialists** (`/__gate/specialists`), a form that writes `specialist.<name>.yaml` | Us (W3) |
 | Pick the specialist for a new thread | DSH's preset picker (new chat) | DSH; filtered by workspace in W4 |
-| Accept a catalog sync (admin) | **Agent Cloud → Catalog → Updates** | Us (W2) |
+| Accept new catalog content (admin) | A pull request to llm-agents; the Catalog page shows the commit each stack runs | GitHub; us (W2) |
 
 Our pages are plain server-rendered HTML in the gate, like the conversation
 list (no new frontend stack). Agent Cloud gets one menu entry in DSH's
 sidebar that opens them (the "link from inside Agent Cloud" item of the
 conversation list spec), added with the W1 patch.
 
-Why DSH's Plugins page looks empty today: it lists only the plugins of the
+Why DSH's Plugins page looks empty today: it lists only the harness plugins of the
 person's own DSH profile, and its **Discover** tab needs the optional
 `plugin-market` bundle with at least one index URL. Shipped profiles leave
 that bundle off and DSH has no public index, so there is nothing to discover
@@ -397,7 +495,7 @@ Inside it:
 host: ~/agent-os-data/
   catalog/                                  ─► /opt/agent-os/catalog   (read-only, all people)
   users/<id>/home/                          ─► /data/dsh-home          (DSH_HOME)
-      profile, *.patch.yml                     DSH plugins and settings of this person
+      profile, *.patch.yml                     harness plugins and settings of this person
       skills/                                  person's own skills (rank 400)
       .catalog-skills/                         links to enabled catalog skills (bundled root, rank 600)
       specialists/specialist.<name>.yaml       person's own specialists
@@ -433,8 +531,9 @@ host: ~/agent-os-data/
 
 | Interface | Owner | Slice |
 |---|---|---|
-| `catalog/` layout, `catalog.yaml`, `index.json` | `catalogd` | W0 |
-| `catalogd` HTTP API | `catalogd` (Node, no dependencies, like `userd`) | W0, W2 |
+| Server catalog folder, `fetch-catalog.sh`, mount in `userd` | deploy and `userd` | W0 |
+| llm-agents `catalog/` layout, `catalog.json`, `index.json` | llm-agents | W2, W5 |
+| `catalogd` HTTP API | `catalogd` (Node, no dependencies, like `userd`) | W2 |
 | `GET /__gate/workspaces` (HTML or JSON: id, title, icon, threads, default specialist) | gate + `userd` | W1 |
 | `POST /workspaces {email, title, icon?}` on `userd` (makes the folder, registry row and manifest) | `userd` | W1 |
 | `.agent-os/workspace.yaml`, `specialist.<name>.yaml` (JSON Schema in `schemas/`) | this spec | W1, W3 |
@@ -443,10 +542,11 @@ host: ~/agent-os-data/
 
 ## Boundaries: security, privacy, data
 
-- Only `catalogd` reaches outside sources, and only on an admin's request.
-  People's containers keep no internet egress for installs.
+- The server reads only llm-agents, and only during a deploy. Outside
+  sources reach llm-agents only through a reviewed pull request. People's
+  containers never fetch the catalog themselves.
 - Catalog entries are pinned to a commit or exact version and reviewed before
-  they are accepted. A DSH plugin runs with the full authority of the
+  they are accepted. A harness plugin, and a plugin's hook commands, run with the full authority of the
   person's container, so the review is the security boundary.
 - The catalog is mounted read-only. A person can enable or disable entries
   for themselves only; `catalogd` takes the person id from the gate, never
@@ -490,8 +590,9 @@ host: ~/agent-os-data/
   receives Y's answer; it cannot start any other preset.
 - AC-7: The conversation list groups threads by workspace, shows each
   thread's specialist, and nests sub-agent threads under their parent.
-- AC-8: `catalogd sync` produces a reviewable diff and changes nothing until
-  accepted; people's containers have no route to the outside source.
+- AC-8: Pulling from an outside source changes nothing on the server until
+  its llm-agents pull request merges; people's containers never fetch the
+  catalog themselves.
 - AC-9: A manifest with an unknown field or a `!!js` tag is rejected with a
   clear error and does not change the rendered presets.
 - AC-10: `memory_write` with scope `workspace` writes only inside the
@@ -517,12 +618,12 @@ before the live site.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
-| W0 | Catalog folder and `catalog.yaml`, read-only mount, `DSH_BUNDLED_SKILL_DIR`, `llm-agents` skills synced in (AC-1, AC-8) | No |
+| W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only and points `DSH_BUNDLED_SKILL_DIR` at its skills (AC-1) | No |
 | W1 | Workspaces as projects: manifest schema, Workspaces page (`/__gate/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
-| W2 | Catalog page (`/__gate/catalog`): per-person on/off, admin sync review; `.catalog-skills` links (AC-2, AC-3) | No |
+| W2 | Plugins (bundles): unpacker for skills, `.mcp.json`, hooks and agents; Catalog page (`/__gate/catalog`): per-person on/off, commit in use; `catalog-sync` script in llm-agents; `.catalog-skills` links (AC-2, AC-3) | No |
 | W3 | Specialists: schema, Specialists page (`/__gate/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
-| W5 | DSH plugins in the market index, so DSH's Plugins page Discover tab lists the catalog; local npm registry if a non-git plugin is adopted | No |
+| W5 | Harness plugins in the market index, so DSH's Plugins page Discover tab lists them; local npm registry if a non-git harness plugin is adopted | No |
 | W6 | `agent-os-memory` MCP server and layered memory (AC-10) | No |
 
 Rollback for every slice: revert the PR. The catalog folder, manifests and
@@ -531,9 +632,10 @@ back to its built-in presets and skills.
 
 ## Open questions
 
-1. Catalog storage: a private repo `jolearningusa/agent-catalog` (recommended:
-   review history and an off-host copy) or a folder in this repo (simpler, but
-   this repo is public, so only public skills could live there).
+1. Decided 2026-12-17: the catalog is the llm-agents repo, with non-skill
+   entries in its `catalog/` sub-directory. If llm-agents is private, the
+   server reads it with a read-only deploy key
+   (`scripts/platform/setup-catalog.sh`).
 2. Should a specialist be pinned to its thread for good, or may a person
    switch specialist mid-thread? Recommended: pinned. DSH keeps a live
    agent's composition stable for its cache, and a new specialist is a new

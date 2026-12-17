@@ -119,6 +119,26 @@ test('first visit registers the person and starts an isolated, limited container
   assert.equal(JSON.parse(readFileSync(join(usersDir, 'registry.json'), 'utf8')).users['alice-test@example.com'].id, id)
 })
 
+test('the platform catalog is mounted read-only as DSH bundled skills, only when it exists', async () => {
+  const catalogDir = mkdtempSync(join(tmpdir(), 'catalog-'))
+  const envOf = (c) => Object.fromEntries(c.Config.Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
+  // Folder without skills/ yet (never fetched): nothing mounted.
+  let f = userdFixture({ catalogDir })
+  let { id } = await f.userd.ensure('carol-test@example.com')
+  await f.settle()
+  let c = f.docker.containers.get(`dsh-${id}`)
+  assert.equal(c.HostConfig.Binds.length, 2)
+  assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, undefined)
+  // After a fetch: mounted read-only, and DSH reads its skills/ folder.
+  mkdirSync(join(catalogDir, 'skills'))
+  f = userdFixture({ catalogDir })
+  ;({ id } = await f.userd.ensure('dave-test@example.com'))
+  await f.settle()
+  c = f.docker.containers.get(`dsh-${id}`)
+  assert.equal(c.HostConfig.Binds[2], `${catalogDir}:/opt/agent-os/catalog:ro`)
+  assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, '/opt/agent-os/catalog/skills')
+})
+
 test('ready only once healthy and DSH has written its browser secret', async () => {
   const { userd, settle, usersDir } = userdFixture()
   const { id } = await userd.ensure('bob-test@example.com')
