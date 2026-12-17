@@ -179,3 +179,52 @@ class RestartStaleUserDshTest(unittest.TestCase):
         call = text.index("restart-stale-user-dsh.sh")
         self.assertLess(up, call)
         self.assertIn("if has_profile multiuser; then", text[up:call])
+
+
+class DeployRunsCheckedOutScriptTest(unittest.TestCase):
+    """A change to deploy.sh takes effect in the deploy that checks it out."""
+
+    def test_reexecs_the_checked_out_deploy_once_pinned_to_the_commit(self):
+        git_env = {
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@example.com',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@example.com',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            origin = base / 'origin'
+            # The "new" deploy.sh in the repo only reports how it was called.
+            new = origin / 'scripts' / 'platform' / 'deploy.sh'
+            new.parent.mkdir(parents=True)
+            new.write_text(
+                '#!/usr/bin/env bash\necho "NEW deploy.sh $* reexec=$AGENT_OS_DEPLOY_REEXEC"\n'
+            )
+            env = dict(os.environ, **git_env, HOME=str(base))
+            env.pop('AGENT_OS_DEPLOY_REEXEC', None)
+            run = lambda *a, cwd=origin: subprocess.run(  # noqa: E731
+                a, cwd=cwd, env=env, check=True, capture_output=True, text=True
+            )
+            run('git', 'init', '--quiet', '--initial-branch=main')
+            run('git', 'add', '-A')
+            run('git', 'commit', '--quiet', '-m', 'new deploy')
+            sha = run('git', 'rev-parse', 'HEAD').stdout.strip()
+            # Docker is not needed before the checkout; a stub answers the checks.
+            fake = base / 'bin'
+            fake.mkdir()
+            (fake / 'docker').write_text('#!/bin/sh\nexit 0\n')
+            (fake / 'docker').chmod(0o755)
+            env['PATH'] = f'{fake}:{env["PATH"]}'
+            checkout = base / 'checkout'
+            out = subprocess.run(
+                ['bash', str(SCRIPT), '--repo', origin.as_uri(), '--dir', str(checkout)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn('running the checked-out deploy.sh', out.stdout)
+            self.assertIn(
+                f'NEW deploy.sh --repo {origin.as_uri()} --dir {checkout} --ref {sha} reexec=1',
+                out.stdout,
+            )

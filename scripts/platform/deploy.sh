@@ -209,9 +209,17 @@ fi
 before="$(git rev-parse --short HEAD)"
 git fetch --quiet --prune origin "$ref"
 git checkout --quiet --detach FETCH_HEAD
+echo "was $before, now $(git rev-parse --short HEAD)"
+# Bash runs the copy of this script that was on disk when the deploy started,
+# so without this a change to deploy.sh would only take effect on the next
+# deploy. Run the version just checked out, once, pinned to this commit.
+if [ -z "${AGENT_OS_DEPLOY_REEXEC:-}" ]; then
+  echo "running the checked-out deploy.sh"
+  AGENT_OS_DEPLOY_REEXEC=1 exec bash "$dir/scripts/platform/deploy.sh" \
+    ${forward[@]+"${forward[@]}"} --ref "$(git rev-parse HEAD)"
+fi
 git submodule sync --quiet vendor/dsh
 git submodule update --init --quiet vendor/dsh
-echo "was $before, now $(git rev-parse --short HEAD)"
 
 if [ ! -f .env ]; then
   say "creating .env (once; later deploys keep it)"
