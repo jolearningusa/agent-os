@@ -1,0 +1,502 @@
+# Workspaces, specialists and the plugin catalog
+
+Status: Draft · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
+[One DSH per person](dsh-per-user.md),
+[Conversation list](dsh-conversation-list.md),
+[DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
+
+Date: 2026-12-17. Design only: no implementation code in this change.
+
+## In short
+
+The user's model (2026-12-17): **a workspace is a project, and each thread
+inside a workspace is a specialist.**
+
+- The **server** keeps one curated **catalog** of plugins, skills and tools
+  (MCP servers), pulled in from outside sources by an admin and pinned.
+- Each **person** picks their own defaults from that catalog and can add
+  their own skills.
+- Each **workspace** (project) has an icon, its own instructions, and its own
+  skills, plugins and tools. It **inherits** the person's defaults and adds
+  or overrides.
+- Each **thread** in a workspace runs as one **specialist**: a named role with
+  a persona, a model, and the skills and tools it needs. A specialist can
+  **delegate** to sub-agents (other specialists) and gets their report back.
+- Memory follows the same layering: person, workspace, thread.
+
+Almost all of this maps onto features DSH already has, so the first slices
+need no DSH patch:
+
+| Our concept | DSH feature it maps to | DSH source |
+|---|---|---|
+| Server catalog of skills | Bundled skill root (`DSH_BUNDLED_SKILL_DIR`, rank 600) | `packages/skill/skill-filesystem` |
+| Server catalog of plugins | Plugin market index format 1 (`plugin-market` row, `indexes`) | `packages/boot/plugin-market`, `packages/util/plugin-market-index` |
+| Person's skills | User skill root `<DSH_HOME>/skills` (rank 400) | `packages/skill/skill-filesystem` |
+| Person's plugins | The person's DSH profile (one per container) | `packages/boot/plugin-manager` |
+| Workspace | DSH workspace record (id, path, title, sessions) | `packages/workspace/workspace` |
+| Workspace skills | Project skill root `<workspace>/.dsh/skills` (rank 100) | `packages/skill/skill-filesystem` |
+| Workspace instructions | `AGENTS.md` at the workspace root | DSH system prompt context |
+| Specialist | Agent preset (persona, child plugins, skills, MCP servers in the preset's own scope) | `packages/preset/agent-preset`, `packages/preset/persona` |
+| Thread runs as a specialist | A session is created with an agent preset id | `session-controller` `create` |
+| Delegation to sub-agents | `tool-subagent` with `allowedAgentPresets` | `packages/subagent/tool-subagent` |
+| Tools such as memory | MCP client rows (`dsh-mcp-client`), per scope | `packages/mcp/mcp-client` |
+
+What we add is small: a catalog service, a workspace manifest file, a step
+that turns manifests into DSH presets, icons, and pages in the gate.
+
+## Purpose
+
+Today every person gets one DSH with whatever skills and plugins the image
+ships. There is no way to say "this project uses these tools", "this thread is
+my tax specialist", or "install this skill for me but not for everyone". The
+user wants a plugin and skill system with three layers (server, person,
+workspace), workspaces that look and act like projects, and threads that act
+as specialists who can hand work to sub-agents.
+
+This spec also answers the user's question of how sessions are organized in
+the DSH Docker setup ([Sessions in Docker](#how-sessions-are-organized-in-docker)).
+
+## Scope and non-goals
+
+In scope:
+
+- The server catalog: where it lives, how outside plugins and skills enter it,
+  how people's DSH containers see it.
+- Layering and inheritance: platform, person, workspace, specialist.
+- The workspace manifest, workspace icons, and specialists.
+- Delegation between specialists and how sub-agent work is reported.
+- Memory as the first "tool" using the same layers.
+- The folder layout of sessions and workspaces in the per-person containers.
+- Rollout slices.
+
+Non-goals:
+
+- Team (shared) workspaces. Workspaces belong to one person until the team
+  slice (M3) of the platform spec. The manifest format is ready for it.
+- Public sign-up or a public plugin store. Only admins add to the catalog.
+- Running untrusted plugin code. DSH plugins and mods run in-process with the
+  DSH container's full authority (`docs/subsystems/claude-code-mods.md` in DSH),
+  so only reviewed plugins enter the catalog.
+- Forking DSH's web UI. Icons and the workspace picker inside DSH use the
+  existing slot and patch approach from PR 90.
+
+## Decision on the "plugin server"
+
+On 2026-12-16 the answer to "do we need a plugin server?" was no: DSH plugins
+ship in the image, and the `llm-agents` repo serves as the skill marketplace.
+The new ask changes that, because it needs (1) a server-side copy of outside
+plugins, (2) a choice per person and (3) a choice per workspace.
+
+| Option | What it is | Verdict |
+|---|---|---|
+| A. Keep baking everything into the image | Every person and workspace gets everything | Rejected: no per-person or per-workspace choice; a skill change needs a deploy |
+| **B. Small catalog service on the server (`catalogd`)** | One folder of pinned skills, plugins and MCP server definitions, plus a DSH market index, synced from outside by an admin | **Chosen.** No new database; DSH reads it through features it already has |
+| C. Full package registry (Verdaccio or similar) from day one | Private npm registry for DSH plugin packages | Later, only when the first npm DSH plugin is adopted (slice W5). Skills and MCP definitions are files, not npm packages |
+| D. Use an outside marketplace directly from each DSH | Each container reaches the internet to install | Rejected: breaks the egress allow-list (sandboxes spec, layer D) and gives no review step |
+
+## Layers and inheritance
+
+Four layers, from widest to narrowest. A narrower layer adds to the wider
+ones and wins on a name clash.
+
+```text
+ platform catalog  (admin-curated, read-only to people)
+        │  person enables items
+        ▼
+ person defaults   (~/.dsh: skills/, profile, specialists/)
+        │  every workspace inherits
+        ▼
+ workspace         (<workspace>/.agent-os/workspace.yaml, .dsh/skills/, AGENTS.md)
+        │  each thread picks one
+        ▼
+ specialist        (persona, model, skill allow-list, tools, sub-agents)
+```
+
+| Kind of item | Platform | Person | Workspace | Specialist | Clash rule |
+|---|---|---|---|---|---|
+| Skills (`SKILL.md`) | Catalog `skills/`, mounted read-only as the bundled root | `<home>/skills/` (own and enabled catalog skills) | `<ws>/.dsh/skills/` | `skills.allow` list narrows what the thread sees | DSH rank: workspace (100) beats person (400) beats platform (600) |
+| DSH plugins (Cordis rows) | Catalog `plugins/` and market index | Person's profile (installed from the index) | `plugins:` in the manifest | Child plugins of the specialist's preset | Same plugin id: narrower layer's config wins (rendered into the preset) |
+| MCP servers (tools, memory) | Catalog `mcp/<name>.yaml` | Enabled in the person's profile | `mcp:` in the manifest | `mcp.allow` list | Same server name: narrower layer wins |
+| Instructions | Platform persona (deployment) | `<home>/AGENTS.md` | `<ws>/AGENTS.md` | `persona:` prefix | All apply, narrowest last |
+| Model | Server default (`OLLAMA_MODEL`) | Person's default | `model:` in the manifest | `model:` on the specialist | Narrowest set value wins; a person can still change it in the chat |
+| Memory | None | `<home>/memory/` | `<ws>/.agent-os/memory/` | Thread notes in the session log | All are readable; writes go to the layer the tool names |
+
+Removing an inherited item: a workspace or specialist can list
+`skills.deny`, `plugins.deny` or `mcp.deny`. Deny always beats allow.
+
+## The catalog (`catalogd`)
+
+### What it holds
+
+A git working copy on the server, `~/agent-os-data/catalog/`, owned by the
+admin and mirrored to a private repo `jolearningusa/agent-catalog` (open
+question 1):
+
+```text
+catalog/
+  catalog.yaml            # every entry, its source and pinned version
+  index.json              # DSH plugin market index, format 1 (generated)
+  skills/<name>/SKILL.md  # copied from the pinned source, plus resources
+  plugins/<name>/         # DSH plugin bundles that are not on npm (git source)
+  mcp/<name>.yaml         # MCP server definition: command or URL, env names, no secrets
+  specialists/<name>.yaml # starter specialists people can copy
+  icons/                  # icons for workspaces and specialists
+```
+
+An entry in `catalog.yaml`:
+
+```yaml
+- name: spec-writer
+  kind: skill            # skill | plugin | mcp | specialist
+  source: git+https://github.com/jolearningusa/llm-agents#shared/skills/spec-writer
+  pinned: 1b88f8c2f57fda235613ffbefefce7cb8d2190ce
+  reviewed_by: admin
+  reviewed_at: 2026-12-17
+  default_for: [everyone]   # or [] = opt-in
+```
+
+### Where items come from
+
+| Source | Kind | How `catalogd sync` reads it |
+|---|---|---|
+| `jolearningusa/llm-agents` `shared/skills/` | Skills | Git, pinned commit |
+| Claude Code plugin marketplaces (`.claude-plugin/marketplace.json`) | Skills; mods only after review | Git, pinned commit; skills copied, mods listed as DSH plugins (DSH runs them through its Claude Code mods bridge) |
+| npm packages with DSH plugins | DSH plugins | Pinned `name@version` in `index.json`; installed from npm, later from the local registry (W5) |
+| MCP server projects | MCP servers | A definition file written by the admin; the server binary goes in the DSH image or a sandbox |
+
+`catalogd sync` is the only thing on the server that reaches these outside
+hosts. It runs when the admin asks (CLI or admin page), never on a timer, so
+nothing new reaches people without review. Each sync shows a diff (new
+entries, changed pins) and the admin accepts it as a git commit in the
+catalog repo.
+
+### How people's containers see it
+
+- `userd` mounts `catalog/` read-only at `/opt/agent-os/catalog` in every
+  `dsh-<id>` container.
+- `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a folder of links
+  in the person's own home that `catalogd` keeps up to date. Each link points
+  into `/opt/agent-os/catalog/skills/`: entries with `default_for: everyone`
+  plus the ones the person enabled. The model's skill list then holds only
+  what the person chose, and no person can see what others enabled.
+- The `plugin-market` row (DSH's custom plugin indexes bundle) is turned on
+  with `indexes: [http://catalogd:8075/index.json]`, so DSH's own Plugins page
+  ("Discover") lists the catalog's plugins and installs exact pinned
+  versions.
+- MCP definitions are rendered into Cordis `dsh-mcp-client` rows by the
+  specialist step below.
+
+### `catalogd` API (internal network, bearer token like `userd`)
+
+| Call | Result |
+|---|---|
+| `GET /index.json` | DSH market index (no token; read-only, on the people networks only) |
+| `GET /entries?kind=` | Catalog entries with pins and who has enabled them |
+| `POST /people/{id}/enable {name}` / `POST /people/{id}/disable {name}` | `204`; updates the links in the person's `.catalog-skills` |
+| `POST /sync {source}` | `202 {diff}`; admin only, prepares a reviewable change |
+| `POST /sync/{diff_id}/accept` | `204`; commits the change to the catalog repo |
+
+The gate adds `/__gate/catalog`, a page where a person sees the catalog and
+switches items on or off for themselves. Admin-only buttons sync and accept.
+
+## Workspaces as projects
+
+### What a workspace is
+
+A workspace is a folder under the person's `/workspace`, recorded in DSH's
+workspace registry (`storages/workspace.json`), with an optional manifest.
+DSH already groups every session by the workspace it ran in, so "threads in a
+workspace" needs nothing new.
+
+### Workspace manifest (`<ws>/.agent-os/workspace.yaml`)
+
+```yaml
+version: 1
+title: Household taxes 2026
+icon: icons/taxes.png        # path in the workspace, a catalog icon (catalog:taxes), or an emoji
+color: '#2f6f4f'
+model: ollama/qwen3:8b       # optional default for threads here
+inherit: person              # person (default) | none (start clean)
+skills:
+  allow: [spec-writer]       # catalog or person skills to add here
+  deny: []
+plugins:
+  - name: '@deepseek-ai/dsh-skill-office'
+mcp:
+  allow: [memory]
+specialists:
+  default: tax-assistant     # what a new thread here starts as
+  items:
+    - specialist.tax-assistant.yaml   # files in .agent-os/
+    - catalog:researcher               # a catalog starter specialist
+```
+
+The manifest lives in the workspace, so it is versioned with the project when
+the workspace is a git repo. A missing manifest means "inherit everything from
+the person, default specialist = the person's default".
+
+### Icons
+
+DSH's workspace record has a title but no icon. The icon is the manifest's
+`icon`, shown:
+
+1. On the gate pages (`/__gate/workspaces`, the conversation list) from the
+   first slice, by the gate reading the manifest through `userd`.
+2. Inside DSH's sidebar after a small UI patch in `docker/dsh/patches/` that
+   reads it through a tiny host route, the same way PR 90 brands the app.
+   Until then the sidebar shows DSH's default folder look.
+
+Icons are served with `Content-Type` checked (PNG, JPEG, WebP, SVG sanitized
+to no scripts), at most 256 KB, from the person's own files only.
+
+## Specialists (one per thread)
+
+### What a specialist is
+
+A specialist file (`specialist.<name>.yaml`, in the person's
+`~/.dsh/specialists/`, a workspace's `.agent-os/`, or the catalog):
+
+```yaml
+version: 1
+name: tax-assistant
+title: Tax assistant
+icon: catalog:calculator
+description: Prepares and checks household tax paperwork.
+persona: |
+  You are a careful tax assistant for a household. Cite the form and line
+  for every number.
+model: deepseek/deepseek-chat
+skills:
+  allow: [pdf, xlsx]          # narrows what the workspace offers; empty = all
+mcp:
+  allow: [memory]
+delegates_to: [researcher]    # specialists this one may hand work to
+```
+
+### How a specialist becomes a DSH preset
+
+`userd` renders a Cordis patch for the person (the same `--patch` mechanism
+the entrypoint uses today for the model route):
+
+```yaml
+- id: preset-ws-taxes--tax-assistant
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: ws-taxes--tax-assistant
+    name: Tax assistant (Household taxes 2026)
+    plugins:
+      - name: '@deepseek-ai/dsh-persona'
+        config: { prefix: "You are a careful tax assistant ..." }
+      - name: '@deepseek-ai/dsh-mcp-client'
+        config: { serverName: memory, transport: stdio, command: agent-os-memory, ... }
+      - name: '@deepseek-ai/dsh-tool-subagent'
+        config: { provider: spawn, allowedAgentPresets: [ws-taxes--researcher] }
+```
+
+- Preset id: `ws-<workspace slug>--<specialist>`, or `me--<specialist>` for
+  the person's own. Ids stay stable when titles change.
+- When it renders: at container start, and when a manifest or specialist file
+  changes (`userd` watches the person's folders, re-renders, and asks DSH to
+  reload its profile; DSH applies preset edits to newly created agents, so a
+  running thread keeps its composition).
+- A new thread in a workspace starts with that workspace's `default`
+  specialist. The person can switch in DSH's preset picker before the first
+  message, as with Standard and Creator today.
+
+Two gaps in DSH's picker today, each closed by a later slice:
+
+| Gap | First answer | Later |
+|---|---|---|
+| The picker lists every preset of the person, not only the current workspace's | Titles carry the workspace name in brackets | A UI patch filters by the current workspace (slice W4) |
+| No per-thread "attach one more skill" | Type `/skill-name` in the thread; the load is recorded in the session log and stays in context for that thread | A thread-level skill pin, if `/name` proves not enough |
+
+### Delegation and reporting back
+
+- A specialist with `delegates_to` gets DSH's `subagent` tool with
+  `allowedAgentPresets` set to those specialists' preset ids. It cannot start
+  any other preset.
+- The child runs in the same container, in the same workspace folder, with
+  the child specialist's skills and tools. Its final answer is returned to the
+  parent as the tool result, which is "reporting back". DSH keeps the child as
+  a continuable sub-session, so the parent can send follow-ups.
+- The child's log is a sub-session (`origin: subagent`). The conversation list
+  shows it nested under its parent thread instead of hiding it (today it is
+  skipped).
+- Heavy work (builds, untrusted code) still goes through the sandbox farm
+  (sandboxes spec), not through a sub-agent alone.
+- Limits: depth 2 (a child cannot delegate again unless its own specialist
+  lists `delegates_to`), at most 3 running children per thread, and the
+  person's token counting in `model-proxy` includes children.
+
+## Memory as a layered tool
+
+DSH has no built-in memory service; it reaches memory through MCP (DSH ships
+reference examples in `apps/cli/config/examples/mcp-memory/`). We add one
+small MCP server, `agent-os-memory`, shipped in the DSH image, which exposes
+`memory_read`, `memory_write`, `memory_search` over plain Markdown files:
+
+| Scope | Folder | Who sees it |
+|---|---|---|
+| `person` | `<home>/memory/` | Every thread of that person |
+| `workspace` | `<ws>/.agent-os/memory/` | Threads in that workspace |
+| `thread` | Not a folder: the session log itself | That thread |
+
+The specialist step passes the current workspace path as an argument, so a
+thread can never write into another workspace's memory. Other tools that need
+the same layering (for example a notes or tasks tool) follow this pattern: an
+MCP server in the image, a definition in the catalog, scoped folders per
+person and per workspace.
+
+## How sessions are organized in Docker
+
+One container per person (`dsh-<id>`, from [One DSH per person](dsh-per-user.md)).
+Inside it:
+
+```text
+host: ~/agent-os-data/
+  catalog/                                  ─► /opt/agent-os/catalog   (read-only, all people)
+  users/<id>/home/                          ─► /data/dsh-home          (DSH_HOME)
+      profile, *.patch.yml                     DSH plugins and settings of this person
+      skills/                                  person's own skills (rank 400)
+      .catalog-skills/                         links to enabled catalog skills (bundled root, rank 600)
+      specialists/specialist.<name>.yaml       person's own specialists
+      memory/                                  person-wide memory
+      AGENTS.md                                person-wide instructions
+      storages/workspace.json                  DSH workspace registry: id, path, title, session order
+      sessions/<project>/<session>/session.vN.jsonl[.zstd]
+                                               one folder per thread; sub-agents are sessions too
+  users/<id>/workspace/                     ─► /workspace
+      <workspace-slug>/                        one folder per workspace (project), often a git repo
+          AGENTS.md                            workspace instructions
+          .agent-os/workspace.yaml             icon, inheritance, specialists, tools
+          .agent-os/specialist.<name>.yaml
+          .agent-os/memory/
+          .dsh/skills/                         workspace skills (rank 100)
+```
+
+- **Workspace (project)** = a folder under `/workspace` plus its record in
+  `storages/workspace.json`.
+- **Thread (specialist)** = a DSH session. Its header holds its working
+  folder (which workspace it belongs to), and DSH records the agent preset it
+  was created with (which specialist it is; W3 confirms the exact log event
+  the list reads). That is enough for the conversation list to group threads by
+  workspace and show each thread's specialist, without a database.
+- **Sub-agent** = a DSH session with `origin: subagent` and a link to its
+  parent session.
+- First visit: `userd` creates one workspace, `/workspace/home` (today it is
+  `/workspace` itself; slice W1 moves new people to a sub-folder so more
+  workspaces can sit beside it and keeps existing people's root workspace as
+  is).
+
+## Interfaces summary
+
+| Interface | Owner | Slice |
+|---|---|---|
+| `catalog/` layout, `catalog.yaml`, `index.json` | `catalogd` | W0 |
+| `catalogd` HTTP API | `catalogd` (Node, no dependencies, like `userd`) | W0, W2 |
+| `GET /__gate/workspaces` (HTML or JSON: id, title, icon, threads, default specialist) | gate + `userd` | W1 |
+| `POST /workspaces {email, title, icon?}` on `userd` (makes the folder, registry row and manifest) | `userd` | W1 |
+| `.agent-os/workspace.yaml`, `specialist.<name>.yaml` (JSON Schema in `schemas/`) | this spec | W1, W3 |
+| Rendered presets patch `/data/dsh-home/agent-os-specialists.patch.yml` | `userd` | W3 |
+| `agent-os-memory` MCP server | DSH image | W6 |
+
+## Boundaries: security, privacy, data
+
+- Only `catalogd` reaches outside sources, and only on an admin's request.
+  People's containers keep no internet egress for installs.
+- Catalog entries are pinned to a commit or exact version and reviewed before
+  they are accepted. A DSH plugin runs with the full authority of the
+  person's container, so the review is the security boundary.
+- The catalog is mounted read-only. A person can enable or disable entries
+  for themselves only; `catalogd` takes the person id from the gate, never
+  from the request body.
+- MCP definitions name environment variables, never values. Secrets for a
+  tool are supplied at the sandbox edge (sandboxes spec, layer C).
+- Manifests and specialist files are data. The renderer accepts only the
+  documented fields, validates them against the JSON Schema, and never
+  evaluates `!!js` tags from them (Cordis YAML allows `!!js`; the renderer
+  writes plain values only).
+- A workspace's memory and skills are read only by threads whose working
+  folder is inside that workspace.
+- Logs stay content-free: ids, names of catalog entries, status and timings.
+
+## Failure modes
+
+| Failure | Behavior |
+|---|---|
+| Invalid manifest or specialist file | The workspace falls back to the person's defaults; the gate's workspace page shows "settings file has an error" with the field path; DSH keeps working |
+| Catalog entry removed while a person has it enabled | Its link disappears; threads already running keep what they loaded; the catalog page shows it as withdrawn |
+| `catalogd` down | Containers keep the mounted catalog; the market index and enable/disable calls fail with a "catalog unavailable" message |
+| Preset render fails | The previous rendered patch stays; error in `userd` logs; new threads use the last good specialists |
+| Sub-agent limit reached | The `subagent` tool returns an error to the parent specialist, which can wait or do the work itself |
+| Two layers define the same skill name | Narrower wins (DSH rank); the catalog page marks the shadowed one |
+
+## Acceptance criteria
+
+- AC-1: A skill accepted into the catalog with `default_for: everyone`
+  appears in every person's DSH skill list after their next container start,
+  without an image rebuild.
+- AC-2: A person enables an opt-in catalog skill on `/__gate/catalog`; only
+  that person's DSH lists it.
+- AC-3: A skill of the same name in a workspace's `.dsh/skills` wins over the
+  person's and the catalog's copy in threads of that workspace, and not in
+  other workspaces.
+- AC-4: `/__gate/workspaces` lists each workspace with its icon and thread
+  count; a new workspace made there appears in DSH's workspace list.
+- AC-5: A new thread in a workspace with `specialists.default: X` starts as
+  preset `ws-<slug>--X`, with X's persona, skills and tools only.
+- AC-6: A specialist with `delegates_to: [Y]` can start Y as a sub-agent and
+  receives Y's answer; it cannot start any other preset.
+- AC-7: The conversation list groups threads by workspace, shows each
+  thread's specialist, and nests sub-agent threads under their parent.
+- AC-8: `catalogd sync` produces a reviewable diff and changes nothing until
+  accepted; people's containers have no route to the outside source.
+- AC-9: A manifest with an unknown field or a `!!js` tag is rejected with a
+  clear error and does not change the rendered presets.
+- AC-10: `memory_write` with scope `workspace` writes only inside the
+  thread's own workspace.
+
+## Verification
+
+```sh
+node --test docker/platform/catalog.test.mjs        # AC-1, AC-2, AC-8 with fake sources
+node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
+node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
+make check
+# Staging (Tailscale) after each slice merges: screenshots of /__gate/catalog,
+# /__gate/workspaces and DSH's preset picker; AC-3 and AC-6 by a real chat on qwen3:8b.
+```
+
+## Rollout
+
+Each slice is one PR to `main`, deployed to staging by the existing workflow
+before the live site.
+
+| Slice | Delivers | Needs DSH patch |
+|---|---|---|
+| W0 | Catalog folder and `catalog.yaml`, read-only mount, `DSH_BUNDLED_SKILL_DIR`, `llm-agents` skills synced in (AC-1, AC-8) | No |
+| W1 | Workspaces as projects: manifest schema, `/__gate/workspaces`, create workspace, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7) | No |
+| W2 | Per-person enable/disable, `/__gate/catalog` page, `.catalog-skills` links (AC-2, AC-3) | No |
+| W3 | Specialists: schema, preset rendering, workspace default specialist (AC-5, AC-9) | No |
+| W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
+| W5 | DSH plugins in the market index; local npm registry if a non-git plugin is adopted | No |
+| W6 | `agent-os-memory` MCP server and layered memory (AC-10) | No |
+
+Rollback for every slice: revert the PR. The catalog folder, manifests and
+specialist files stay on disk and are ignored by the older code; DSH falls
+back to its built-in presets and skills.
+
+## Open questions
+
+1. Catalog storage: a private repo `jolearningusa/agent-catalog` (recommended:
+   review history and an off-host copy) or a folder in this repo (simpler, but
+   this repo is public, so only public skills could live there).
+2. Should a specialist be pinned to its thread for good, or may a person
+   switch specialist mid-thread? Recommended: pinned. DSH keeps a live
+   agent's composition stable for its cache, and a new specialist is a new
+   thread (it can be started from the old one by delegation).
+3. Team workspaces (M3): share a workspace by mounting the same folder into
+   several people's containers (simple, but concurrent writes), or keep one
+   owner and share read-only snapshots (recommended first, matches the
+   sharing component of the sandboxes spec).
