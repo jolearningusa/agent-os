@@ -22,7 +22,10 @@ repository (Docker Engine and Compose, Tailscale, Netdata, ufw).
 In scope:
 
 - `scripts/platform/deploy.sh`: clone or update a checkout on the server,
-  build and start the compose stack, wait for `healthy`, report.
+  build and start the compose stack, wait for `healthy`, report. Right
+  after the checkout it runs the checked-out `deploy.sh` once, pinned to that
+  commit, so a change to the script applies in the same deploy (bash would
+  otherwise keep running the copy it started with).
 - Two ways to run the same steps: on the server itself, or from any machine
   over SSH (LAN address or Tailscale name). The host is a parameter.
 - A server `.env` created once with data folders outside the checkout.

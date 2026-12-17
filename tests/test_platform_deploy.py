@@ -12,119 +12,122 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "platform" / "deploy.sh"
+SCRIPT = ROOT / 'scripts' / 'platform' / 'deploy.sh'
 
 
 class PlatformDeployTest(unittest.TestCase):
     def setUp(self):
-        self.text = SCRIPT.read_text(encoding="utf-8")
+        self.text = SCRIPT.read_text(encoding='utf-8')
 
     def test_script_is_valid_executable_bash(self):
         self.assertTrue(SCRIPT.stat().st_mode & stat.S_IXUSR)
-        subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
-        self.assertIn("set -euo pipefail", self.text)
+        subprocess.run(['bash', '-n', str(SCRIPT)], check=True)
+        self.assertIn('set -euo pipefail', self.text)
 
     def test_help_lists_host_and_ref(self):
         out = subprocess.run(
-            ["bash", str(SCRIPT), "--help"], check=True, capture_output=True, text=True
+            ['bash', str(SCRIPT), '--help'], check=True, capture_output=True, text=True
         ).stdout
-        self.assertIn("--host", out)
-        self.assertIn("--ref", out)
+        self.assertIn('--host', out)
+        self.assertIn('--ref', out)
 
     def test_multiuser_writes_secrets_without_printing_them(self):
         out = subprocess.run(
-            ["bash", str(SCRIPT), "--help"], check=True, capture_output=True, text=True
+            ['bash', str(SCRIPT), '--help'], check=True, capture_output=True, text=True
         ).stdout
-        self.assertIn("--multiuser", out)
-        set_env = self.text[self.text.index("set_env() {"):self.text.index("enable_multiuser() {")]
+        self.assertIn('--multiuser', out)
+        set_env = self.text[
+            self.text.index('set_env() {') : self.text.index('enable_multiuser() {')
+        ]
         self.assertIn('echo "set $1"', set_env)  # the key name only
         self.assertNotIn('echo "$2"', set_env)
-        self.assertIn("openssl rand -hex 32", self.text)
+        self.assertIn('openssl rand -hex 32', self.text)
 
     def test_unknown_option_fails(self):
-        result = subprocess.run(
-            ["bash", str(SCRIPT), "--nope"], capture_output=True, text=True
-        )
+        result = subprocess.run(['bash', str(SCRIPT), '--nope'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
 
     def test_host_mode_passes_script_as_argument_not_stdin(self):
         # Fake ssh records its arguments, so we can check the remote command
         # without a server.
         with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "ssh-args"
-            fake = Path(tmp) / "ssh"
+            log = Path(tmp) / 'ssh-args'
+            fake = Path(tmp) / 'ssh'
             fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{log}"\n')
             fake.chmod(0o755)
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}')
             subprocess.run(
-                ["bash", str(SCRIPT), "--host", "admin@example-host", "--ref", "abc123"],
-                check=True, env=env, capture_output=True, text=True,
+                ['bash', str(SCRIPT), '--host', 'admin@example-host', '--ref', 'abc123'],
+                check=True,
+                env=env,
+                capture_output=True,
+                text=True,
             )
             args = log.read_text().splitlines()
-        self.assertIn("BatchMode=yes", args)
-        self.assertIn("admin@example-host", args)
-        remote = "\n".join(args)
-        self.assertIn("bash -c", remote)
-        self.assertIn("--ref abc123", remote)
+        self.assertIn('BatchMode=yes', args)
+        self.assertIn('admin@example-host', args)
+        remote = '\n'.join(args)
+        self.assertIn('bash -c', remote)
+        self.assertIn('--ref abc123', remote)
         # The forwarded arguments come after the script; --host is not among them.
-        self.assertNotIn("--host", remote.rsplit(" deploy.sh ", 1)[1])
+        self.assertNotIn('--host', remote.rsplit(' deploy.sh ', 1)[1])
 
     def test_no_hardcoded_server_address(self):
-        self.assertNotIn("192.168.", self.text)
-        self.assertNotIn("johome", self.text)
+        self.assertNotIn('192.168.', self.text)
+        self.assertNotIn('johome', self.text)
 
     def test_env_is_private_and_never_printed(self):
-        self.assertIn("chmod 600 .env", self.text)
-        self.assertIn("umask 077", self.text)
-        self.assertNotIn("cat .env", self.text)
+        self.assertIn('chmod 600 .env', self.text)
+        self.assertIn('umask 077', self.text)
+        self.assertNotIn('cat .env', self.text)
         self.assertNotIn('cat "$dir/.env"', self.text)
 
     def test_rejects_tunnel_id_in_place_of_token(self):
-        self.assertIn("looks like the tunnel ID", self.text)
+        self.assertIn('looks like the tunnel ID', self.text)
         self.assertNotIn('echo "$token"', self.text)
 
     def test_refuses_local_changes_and_deploys_detached(self):
-        self.assertIn("git status --porcelain --untracked-files=no", self.text)
-        self.assertIn("git checkout --quiet --detach FETCH_HEAD", self.text)
+        self.assertIn('git status --porcelain --untracked-files=no', self.text)
+        self.assertIn('git checkout --quiet --detach FETCH_HEAD', self.text)
 
 
 class CloudflareTunnelComposeTest(unittest.TestCase):
     def setUp(self):
-        self.compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        start = self.compose.index("  cloudflared:")
-        self.service = self.compose[start:self.compose.index("\nnetworks:", start)]
+        self.compose = (ROOT / 'compose.yaml').read_text(encoding='utf-8')
+        start = self.compose.index('  cloudflared:')
+        self.service = self.compose[start : self.compose.index('\nnetworks:', start)]
 
     def test_tunnel_is_opt_in_and_opens_no_port(self):
         self.assertIn('profiles: ["tunnel"]', self.service)
-        self.assertNotIn("ports:", self.service)
-        self.assertIn("cap_drop:", self.service)
-        self.assertIn("no-new-privileges:true", self.service)
+        self.assertNotIn('ports:', self.service)
+        self.assertIn('cap_drop:', self.service)
+        self.assertIn('no-new-privileges:true', self.service)
 
     def test_tunnel_token_comes_from_env_and_image_is_pinned(self):
-        self.assertIn("TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}", self.service)
-        self.assertRegex(self.service, r"image: cloudflare/cloudflared:\d{4}\.\d+\.\d+")
+        self.assertIn('TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}', self.service)
+        self.assertRegex(self.service, r'image: cloudflare/cloudflared:\d{4}\.\d+\.\d+')
 
     def test_tunnel_reaches_dsh_only_through_the_gate(self):
-        self.assertRegex(self.service, r"depends_on:\s*\n\s*access-gate:")
-        start = self.compose.index("  access-gate:")
-        gate = self.compose[start:self.compose.index("  cloudflared:", start)]
+        self.assertRegex(self.service, r'depends_on:\s*\n\s*access-gate:')
+        start = self.compose.index('  access-gate:')
+        gate = self.compose[start : self.compose.index('  cloudflared:', start)]
         self.assertIn('profiles: ["tunnel"]', gate)
-        self.assertNotIn("ports:", gate)
-        self.assertIn(":/data/dsh-home:ro", gate)
-        self.assertIn("read_only: true", gate)
+        self.assertNotIn('ports:', gate)
+        self.assertIn(':/data/dsh-home:ro', gate)
+        self.assertIn('read_only: true', gate)
 
     def test_entrypoint_takes_public_url_and_trusted_hosts(self):
-        text = (ROOT / "docker" / "dsh" / "entrypoint.sh").read_text(encoding="utf-8")
+        text = (ROOT / 'docker' / 'dsh' / 'entrypoint.sh').read_text(encoding='utf-8')
         self.assertIn('--trusted-host "$trusted"', text)
         self.assertIn('--public-url "$public_url"', text)
-        self.assertIn("DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}", self.compose)
+        self.assertIn('DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}', self.compose)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()
 
 
-RESTART = ROOT / "scripts" / "platform" / "restart-stale-user-dsh.sh"
+RESTART = ROOT / 'scripts' / 'platform' / 'restart-stale-user-dsh.sh'
 FAKE_DOCKER = """#!/usr/bin/env bash
 # Fake docker CLI: two live people on the old image, one on the current one,
 # and one staging person (label agent-os.stack) on an old image.
@@ -146,36 +149,89 @@ esac
 class RestartStaleUserDshTest(unittest.TestCase):
     def run_script(self, current, *args):
         with tempfile.TemporaryDirectory() as tmp:
-            fake = Path(tmp) / "docker"
-            fake.write_text(FAKE_DOCKER, encoding="utf-8")
+            fake = Path(tmp) / 'docker'
+            fake.write_text(FAKE_DOCKER, encoding='utf-8')
             fake.chmod(0o755)
-            log = Path(tmp) / "log"
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), CURRENT=current)
-            out = subprocess.run(["bash", str(RESTART), *args], check=True, capture_output=True, text=True, env=env).stdout
-            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            log = Path(tmp) / 'log'
+            env = dict(
+                os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', LOG=str(log), CURRENT=current
+            )
+            out = subprocess.run(
+                ['bash', str(RESTART), *args], check=True, capture_output=True, text=True, env=env
+            ).stdout
+            calls = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
             return out, calls
 
     def test_removes_only_containers_on_an_old_image(self):
-        out, calls = self.run_script("sha256:new")
-        removed = [c for c in calls if c.startswith("rm -f")]
-        self.assertEqual(removed, ["rm -f dsh-alice", "rm -f dsh-bob"])
-        self.assertIn("2 on an old image removed, 1 already current", out)
-        self.assertIn("image inspect -f {{.Id}} agent-os-dsh:local", calls)
+        out, calls = self.run_script('sha256:new')
+        removed = [c for c in calls if c.startswith('rm -f')]
+        self.assertEqual(removed, ['rm -f dsh-alice', 'rm -f dsh-bob'])
+        self.assertIn('2 on an old image removed, 1 already current', out)
+        self.assertIn('image inspect -f {{.Id}} agent-os-dsh:local', calls)
 
     def test_staging_touches_only_its_own_stack(self):
-        out, calls = self.run_script("sha256:new", "agent-os-staging-dsh:local", "agent-os-staging")
-        removed = [c for c in calls if c.startswith("rm -f")]
-        self.assertEqual(removed, ["rm -f agent-os-staging-dsh-dave"])
-        self.assertIn("1 on an old image removed, 0 already current", out)
+        out, calls = self.run_script('sha256:new', 'agent-os-staging-dsh:local', 'agent-os-staging')
+        removed = [c for c in calls if c.startswith('rm -f')]
+        self.assertEqual(removed, ['rm -f agent-os-staging-dsh-dave'])
+        self.assertIn('1 on an old image removed, 0 already current', out)
 
     def test_missing_image_removes_nothing(self):
-        out, calls = self.run_script("")
-        self.assertFalse([c for c in calls if c.startswith("rm")])
-        self.assertIn("nothing to do", out)
+        out, calls = self.run_script('')
+        self.assertFalse([c for c in calls if c.startswith('rm')])
+        self.assertIn('nothing to do', out)
 
     def test_deploy_runs_it_after_compose_up_in_multiuser_only(self):
-        text = SCRIPT.read_text(encoding="utf-8")
-        up = text.index("docker compose up -d --build")
-        call = text.index("restart-stale-user-dsh.sh")
+        text = SCRIPT.read_text(encoding='utf-8')
+        up = text.index('docker compose up -d --build')
+        call = text.index('restart-stale-user-dsh.sh')
         self.assertLess(up, call)
-        self.assertIn("if has_profile multiuser; then", text[up:call])
+        self.assertIn('if has_profile multiuser; then', text[up:call])
+
+
+class DeployRunsCheckedOutScriptTest(unittest.TestCase):
+    """A change to deploy.sh takes effect in the deploy that checks it out."""
+
+    def test_reexecs_the_checked_out_deploy_once_pinned_to_the_commit(self):
+        git_env = {
+            'GIT_AUTHOR_NAME': 't',
+            'GIT_AUTHOR_EMAIL': 't@example.com',
+            'GIT_COMMITTER_NAME': 't',
+            'GIT_COMMITTER_EMAIL': 't@example.com',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            origin = base / 'origin'
+            # The "new" deploy.sh in the repo only reports how it was called.
+            new = origin / 'scripts' / 'platform' / 'deploy.sh'
+            new.parent.mkdir(parents=True)
+            new.write_text(
+                '#!/usr/bin/env bash\necho "NEW deploy.sh $* reexec=$AGENT_OS_DEPLOY_REEXEC"\n'
+            )
+            env = dict(os.environ, **git_env, HOME=str(base))
+            env.pop('AGENT_OS_DEPLOY_REEXEC', None)
+            run = lambda *a, cwd=origin: subprocess.run(  # noqa: E731
+                a, cwd=cwd, env=env, check=True, capture_output=True, text=True
+            )
+            run('git', 'init', '--quiet', '--initial-branch=main')
+            run('git', 'add', '-A')
+            run('git', 'commit', '--quiet', '-m', 'new deploy')
+            sha = run('git', 'rev-parse', 'HEAD').stdout.strip()
+            # Docker is not needed before the checkout; a stub answers the checks.
+            fake = base / 'bin'
+            fake.mkdir()
+            (fake / 'docker').write_text('#!/bin/sh\nexit 0\n')
+            (fake / 'docker').chmod(0o755)
+            env['PATH'] = f'{fake}:{env["PATH"]}'
+            checkout = base / 'checkout'
+            out = subprocess.run(
+                ['bash', str(SCRIPT), '--repo', origin.as_uri(), '--dir', str(checkout)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn('running the checked-out deploy.sh', out.stdout)
+            self.assertIn(
+                f'NEW deploy.sh --repo {origin.as_uri()} --dir {checkout} --ref {sha} reexec=1',
+                out.stdout,
+            )
