@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -91,7 +91,7 @@ plugins, (2) a choice per person and (3) a choice per workspace.
 | Option | What it is | Verdict |
 |---|---|---|
 | A. Keep baking everything into the image | Every person and workspace gets everything | Rejected: no per-person or per-workspace choice; a skill change needs a deploy |
-| **B. Small catalog service on the server (`catalogd`)** | One folder of pinned skills, plugins and MCP server definitions, plus a DSH market index, synced from outside by an admin | **Chosen.** No new database; DSH reads it through features it already has |
+| **B. A catalog repo (llm-agents) fetched onto the server, plus a small service (`catalogd`, W2) for per-person choices** | Skills, plugin and MCP definitions and a DSH market index in git; reviewed by pull request; the server keeps a read-only copy | **Chosen.** No new database; DSH reads it through features it already has |
 | C. Full package registry (Verdaccio or similar) from day one | Private npm registry for DSH plugin packages | Later, only when the first npm DSH plugin is adopted (slice W5). Skills and MCP definitions are files, not npm packages |
 | D. Use an outside marketplace directly from each DSH | Each container reaches the internet to install | Rejected: breaks the egress allow-list (sandboxes spec, layer D) and gives no review step |
 
@@ -125,36 +125,90 @@ ones and wins on a name clash.
 Removing an inherited item: a workspace or specialist can list
 `skills.deny`, `plugins.deny` or `mcp.deny`. Deny always beats allow.
 
-## The catalog (`catalogd`)
+### Plugins a person makes themselves
+
+DSH's Creator mode (the `cordis` preset) ships the skill
+`cordis-plugin-development`, with `decoration` and `mcp` templates. With it the
+agent writes a plugin in the workspace and installs it into the person's own
+DSH profile through `plugin_manager` (`install_bundle`). That is the person
+layer: it changes only that person's DSH, in their own container, and
+survives restarts because the profile is in their home. We keep it on.
+
+To share such a plugin, the person (or their agent) moves it to llm-agents
+`catalog/plugins/<name>/` in a pull request; after review it appears in
+everyone's Discover tab (W5). A self-made plugin runs with the full authority
+of its owner's container, which already holds only that person's data, so it
+needs no review until it is shared.
+
+### Compatibility rule
+
+Everything in the catalog uses DSH's own formats, unchanged, so what an agent
+makes with DSH's built-in skills and what the catalog holds are the same
+thing:
+
+| Item | Format in llm-agents | Checked by |
+|---|---|---|
+| Skill | `shared/skills/<name>/SKILL.md`, kebab-case `name` equal to the folder (DSH's skill identity rule) | `fetch-catalog.sh` skips anything else (W0); llm-agents CI (W2) |
+| DSH plugin | `catalog/plugins/<name>/` is the same bundle directory Creator mode writes (`package.json` with the bundle declaration, `cordis.patch.yml`, host and client files), so `plugin_manager install_bundle` takes it as is | DSH's `dsh-plugin-market-index` validator on `index.json`, and a test install in a DSH build (W5) |
+| Plugin index | `catalog/index.json`, DSH market index format 1, git sources pinned to a commit with `path: catalog/plugins/<name>` | Same validator (W5) |
+| MCP server | `catalog/mcp/<name>.json` holds exactly the `dsh-mcp-client` config fields | Rendered into a Cordis row and loaded in a DSH build (W3) |
+
+We add no fields DSH does not know to these files. Our own data (opt-in
+flags, icons, specialists) lives in separate files under `catalog/`.
+
+## The catalog
 
 ### What it holds
 
-A git working copy on the server, `~/agent-os-data/catalog/`, owned by the
-admin and mirrored to a private repo `jolearningusa/agent-catalog` (open
-question 1):
+The catalog is the **`jolearningusa/llm-agents` repo** (user decision
+2026-12-17). Skills stay where llm-agents already keeps them; everything else
+gets its own sub-directory, `catalog/`:
 
 ```text
-catalog/
-  catalog.yaml            # every entry, its source and pinned version
-  index.json              # DSH plugin market index, format 1 (generated)
-  skills/<name>/SKILL.md  # copied from the pinned source, plus resources
-  plugins/<name>/         # DSH plugin bundles that are not on npm (git source)
-  mcp/<name>.yaml         # MCP server definition: command or URL, env names, no secrets
-  specialists/<name>.yaml # starter specialists people can copy
-  icons/                  # icons for workspaces and specialists
+llm-agents/
+  shared/skills/<name>/SKILL.md  # skills, as today (knowledge, learnings, logs beside them)
+  catalog/
+    catalog.json                 # every non-skill entry, its source and pinned version; skill opt-in flags
+    index.json                   # DSH plugin market index, format 1 (generated)
+    plugins/<name>/              # DSH plugin bundles that are not on npm (git source)
+    mcp/<name>.json              # MCP server definition: command or URL, env names, no secrets
+    specialists/<name>.yaml      # starter specialists people can copy
+    icons/                       # icons for workspaces and specialists
 ```
 
-An entry in `catalog.yaml`:
+Changes reach the catalog the usual way: a pull request to llm-agents,
+reviewed and merged. Merging is the "accept" step. The server takes a branch
+(default `main`) on each deploy.
 
-```yaml
-- name: spec-writer
-  kind: skill            # skill | plugin | mcp | specialist
-  source: git+https://github.com/jolearningusa/llm-agents#shared/skills/spec-writer
-  pinned: 1b88f8c2f57fda235613ffbefefce7cb8d2190ce
-  reviewed_by: admin
-  reviewed_at: 2026-12-17
-  default_for: [everyone]   # or [] = opt-in
+On the server the catalog is `<data>/catalog/` (`~/agent-os-data/catalog/`
+live, `~/agent-os-staging-data/catalog/` staging), filled by
+`scripts/platform/fetch-catalog.sh`:
+
+```text
+<data>/catalog/
+  repo/      git checkout of llm-agents at CATALOG_REF (default main)
+  skills/    copy of each valid skill from repo/shared/skills, without logs/
 ```
+
+Only folders DSH accepts are copied: a kebab-case name, a `SKILL.md`, and the
+same `name:` in its front matter. `README.md` and `_template` are left out.
+Both folders are updated in place, so running containers see new skills
+without a restart. A failed fetch keeps the current catalog and does not stop
+the deploy.
+
+An entry in `catalog/catalog.json` (W2 onward):
+
+```json
+{
+  "name": "memory",
+  "kind": "mcp",
+  "source": "catalog/mcp/memory.json",
+  "default_for": "everyone"
+}
+```
+
+A skill with no entry is `default_for: everyone`; an entry with
+`"default_for": "opt-in"` makes it a choice on the Catalog page.
 
 ### Which formats are portable
 
@@ -172,24 +226,24 @@ two formats that work across agents:
 
 ### Where items come from
 
-| Source | Kind | How `catalogd sync` reads it |
+| Source | Kind | How it enters llm-agents |
 |---|---|---|
-| `jolearningusa/llm-agents` `shared/skills/` | Skills | Git, pinned commit |
-| Claude Code plugin marketplaces (`.claude-plugin/marketplace.json`) | Skills; mods only after review | Git, pinned commit; skills copied, mods listed as DSH plugins (DSH runs them through its Claude Code mods bridge) |
+| Our own skills | Skills | Written in `shared/skills/` directly |
+| Claude Code plugin marketplaces and other skill repos | Skills; mods only after review | `catalog-sync` copies a pinned commit's skill folders into `shared/skills/` in a pull request; mods become DSH plugin entries (DSH runs them through its Claude Code mods bridge) |
 | npm packages with DSH plugins | DSH plugins | Pinned `name@version` in `index.json`; installed from npm, later from the local registry (W5) |
 | MCP server projects | MCP servers | A definition file written by the admin; the server binary goes in the DSH image or a sandbox |
 
-`catalogd sync` is the only thing on the server that reaches these outside
-hosts. It runs when the admin asks (CLI or admin page), never on a timer, so
-nothing new reaches people without review. Each sync shows a diff (new
-entries, changed pins) and the admin accepts it as a git commit in the
-catalog repo.
+Pulling from outside is a script in llm-agents (`scripts/catalog-sync`, W2)
+that a person or agent runs; its result is a pull request, so nothing new
+reaches people without review. The server itself only ever reads llm-agents.
 
 ### How people's containers see it
 
-- `userd` mounts `catalog/` read-only at `/opt/agent-os/catalog` in every
-  `dsh-<id>` container.
-- `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a folder of links
+- `userd` mounts `<data>/catalog/` read-only at `/opt/agent-os/catalog` in
+  every `dsh-<id>` container, once `skills/` exists (W0).
+- W0: `DSH_BUNDLED_SKILL_DIR=/opt/agent-os/catalog/skills`, so everyone gets
+  every catalog skill.
+- W2: `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a folder of links
   in the person's own home that `catalogd` keeps up to date. Each link points
   into `/opt/agent-os/catalog/skills/`: entries with `default_for: everyone`
   plus the ones the person enabled. The model's skill list then holds only
@@ -201,18 +255,18 @@ catalog repo.
 - MCP definitions are rendered into Cordis `dsh-mcp-client` rows by the
   specialist step below.
 
-### `catalogd` API (internal network, bearer token like `userd`)
+### `catalogd` API (W2; internal network, bearer token like `userd`)
 
 | Call | Result |
 |---|---|
 | `GET /index.json` | DSH market index (no token; read-only, on the people networks only) |
 | `GET /entries?kind=` | Catalog entries with pins and who has enabled them |
 | `POST /people/{id}/enable {name}` / `POST /people/{id}/disable {name}` | `204`; updates the links in the person's `.catalog-skills` |
-| `POST /sync {source}` | `202 {diff}`; admin only, prepares a reviewable change |
-| `POST /sync/{diff_id}/accept` | `204`; commits the change to the catalog repo |
 
-The gate adds `/__gate/catalog`, a page where a person sees the catalog and
-switches items on or off for themselves. Admin-only buttons sync and accept.
+`catalogd` arrives in W2; W0 needs only the fetch script and the mount. The
+gate adds `/__gate/catalog`, a page where a person sees the catalog and
+switches items on or off for themselves, and where an admin sees which
+llm-agents commit each stack runs.
 
 ## Workspaces as projects
 
@@ -375,7 +429,7 @@ with our data. We add our own pages only where DSH has nothing.
 | See, create and edit workspaces: title, icon, default specialist, skills, tools | **Agent Cloud → Workspaces** (`/__gate/workspaces`), plus the icon in DSH's sidebar | Us (W1); sidebar icon by a small DSH UI patch (W4) |
 | Create and edit specialists: persona, model, skills, tools, who it delegates to | **Agent Cloud → Specialists** (`/__gate/specialists`), a form that writes `specialist.<name>.yaml` | Us (W3) |
 | Pick the specialist for a new thread | DSH's preset picker (new chat) | DSH; filtered by workspace in W4 |
-| Accept a catalog sync (admin) | **Agent Cloud → Catalog → Updates** | Us (W2) |
+| Accept new catalog content (admin) | A pull request to llm-agents; the Catalog page shows the commit each stack runs | GitHub; us (W2) |
 
 Our pages are plain server-rendered HTML in the gate, like the conversation
 list (no new frontend stack). Agent Cloud gets one menu entry in DSH's
@@ -433,8 +487,9 @@ host: ~/agent-os-data/
 
 | Interface | Owner | Slice |
 |---|---|---|
-| `catalog/` layout, `catalog.yaml`, `index.json` | `catalogd` | W0 |
-| `catalogd` HTTP API | `catalogd` (Node, no dependencies, like `userd`) | W0, W2 |
+| Server catalog folder, `fetch-catalog.sh`, mount in `userd` | deploy and `userd` | W0 |
+| llm-agents `catalog/` layout, `catalog.json`, `index.json` | llm-agents | W2, W5 |
+| `catalogd` HTTP API | `catalogd` (Node, no dependencies, like `userd`) | W2 |
 | `GET /__gate/workspaces` (HTML or JSON: id, title, icon, threads, default specialist) | gate + `userd` | W1 |
 | `POST /workspaces {email, title, icon?}` on `userd` (makes the folder, registry row and manifest) | `userd` | W1 |
 | `.agent-os/workspace.yaml`, `specialist.<name>.yaml` (JSON Schema in `schemas/`) | this spec | W1, W3 |
@@ -443,8 +498,9 @@ host: ~/agent-os-data/
 
 ## Boundaries: security, privacy, data
 
-- Only `catalogd` reaches outside sources, and only on an admin's request.
-  People's containers keep no internet egress for installs.
+- The server reads only llm-agents, and only during a deploy. Outside
+  sources reach llm-agents only through a reviewed pull request. People's
+  containers never fetch the catalog themselves.
 - Catalog entries are pinned to a commit or exact version and reviewed before
   they are accepted. A DSH plugin runs with the full authority of the
   person's container, so the review is the security boundary.
@@ -490,8 +546,9 @@ host: ~/agent-os-data/
   receives Y's answer; it cannot start any other preset.
 - AC-7: The conversation list groups threads by workspace, shows each
   thread's specialist, and nests sub-agent threads under their parent.
-- AC-8: `catalogd sync` produces a reviewable diff and changes nothing until
-  accepted; people's containers have no route to the outside source.
+- AC-8: Pulling from an outside source changes nothing on the server until
+  its llm-agents pull request merges; people's containers never fetch the
+  catalog themselves.
 - AC-9: A manifest with an unknown field or a `!!js` tag is rejected with a
   clear error and does not change the rendered presets.
 - AC-10: `memory_write` with scope `workspace` writes only inside the
@@ -517,9 +574,9 @@ before the live site.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
-| W0 | Catalog folder and `catalog.yaml`, read-only mount, `DSH_BUNDLED_SKILL_DIR`, `llm-agents` skills synced in (AC-1, AC-8) | No |
+| W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only and points `DSH_BUNDLED_SKILL_DIR` at its skills (AC-1) | No |
 | W1 | Workspaces as projects: manifest schema, Workspaces page (`/__gate/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
-| W2 | Catalog page (`/__gate/catalog`): per-person on/off, admin sync review; `.catalog-skills` links (AC-2, AC-3) | No |
+| W2 | Catalog page (`/__gate/catalog`): per-person on/off, commit in use; `catalog-sync` script in llm-agents; `.catalog-skills` links (AC-2, AC-3) | No |
 | W3 | Specialists: schema, Specialists page (`/__gate/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
 | W5 | DSH plugins in the market index, so DSH's Plugins page Discover tab lists the catalog; local npm registry if a non-git plugin is adopted | No |
@@ -531,9 +588,10 @@ back to its built-in presets and skills.
 
 ## Open questions
 
-1. Catalog storage: a private repo `jolearningusa/agent-catalog` (recommended:
-   review history and an off-host copy) or a folder in this repo (simpler, but
-   this repo is public, so only public skills could live there).
+1. Decided 2026-12-17: the catalog is the llm-agents repo, with non-skill
+   entries in its `catalog/` sub-directory. If llm-agents is private, the
+   server reads it with a read-only deploy key
+   (`scripts/platform/setup-catalog.sh`).
 2. Should a specialist be pinned to its thread for good, or may a person
    switch specialist mid-thread? Recommended: pinned. DSH keeps a live
    agent's composition stable for its cache, and a new specialist is a new

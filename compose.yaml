@@ -139,11 +139,17 @@ services:
       USAGE_FILE: /usage/usage.jsonl
       USERD_STACK: ${STACK:-agent-os}
       USERD_ATTACH: ${STACK:-agent-os}-access-gate:gateway ${STACK:-agent-os}-model-proxy:model-proxy
+      # Platform catalog (skills from llm-agents), mounted read-only into
+      # every person's DSH. deploy.sh creates and fetches it.
+      PLATFORM_CATALOG_DIR: ${PLATFORM_CATALOG_DIR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path inside as on the host: userd hands these paths to Docker.
       - ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}:${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
       - ${PLATFORM_USAGE_DIR:-./.local/docker/usage}:/usage:ro
+      # Same path inside as on the host, read-only: userd only checks that it
+      # exists and hands the path to Docker.
+      - ${PLATFORM_CATALOG_DIR:-./.local/docker/catalog}:${PLATFORM_CATALOG_DIR:-/var/lib/agent-os/catalog}:ro
     read_only: true
     cap_drop:
       - ALL

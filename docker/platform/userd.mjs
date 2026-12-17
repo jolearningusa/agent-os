@@ -55,6 +55,10 @@ export function config() {
     // Empty: no Ollama route, DeepSeek stays the default model.
     ollamaModel: process.env.OLLAMA_MODEL ?? '',
     ollamaContext: process.env.OLLAMA_CONTEXT_LENGTH ?? '16384',
+    // Platform catalog (docs/dsh_specs/dsh-workspaces-specialists.md, W0):
+    // mounted read-only into every person's DSH; its skills/ folder is DSH's
+    // bundled skill root. Empty or missing: no catalog.
+    catalogDir: process.env.PLATFORM_CATALOG_DIR ?? '',
   }
 }
 
@@ -156,8 +160,13 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     try { return browserSecret(readFileSync(join(homeOf(id), '.credentials.yaml'), 'utf8')) } catch { return undefined }
   }
 
+  const CATALOG_MOUNT = '/opt/agent-os/catalog'
+  // Only an existing folder is mounted: Docker would create a missing one as root.
+  const catalogOn = () => Boolean(cfg.catalogDir) && existsSync(join(cfg.catalogDir, 'skills'))
+
   function containerConfig(id) {
     const net = networkName(id)
+    const catalog = catalogOn()
     const base = cfg.modelProxyUrl.replace(/\/$/, '')
     return {
       Image: cfg.image,
@@ -170,6 +179,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         `DEEPSEEK_SEARCH_BASE_URL=${base}/anthropic/v1`,
         `DEEPSEEK_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
         `AGENT_OS_USER=${id}`,
+        ...catalog ? [`DSH_BUNDLED_SKILL_DIR=${CATALOG_MOUNT}/skills`] : [],
         ...cfg.ollamaModel ? [
           `OLLAMA_BASE_URL=${base}/ollama/v1`,
           `OLLAMA_MODEL=${cfg.ollamaModel}`,
@@ -183,7 +193,11 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         Interval: 10e9, Timeout: 5e9, Retries: 5, StartPeriod: 120e9, StartInterval: 1e9,
       },
       HostConfig: {
-        Binds: [`${homeOf(id)}:/data/dsh-home`, `${join(cfg.usersDir, id, 'workspace')}:/workspace`],
+        Binds: [
+          `${homeOf(id)}:/data/dsh-home`,
+          `${join(cfg.usersDir, id, 'workspace')}:/workspace`,
+          ...catalog ? [`${cfg.catalogDir}:${CATALOG_MOUNT}:ro`] : [],
+        ],
         NanoCpus: Math.round(cfg.cpus * 1e9),
         Memory: cfg.memoryMb * 1024 * 1024,
         MemorySwap: cfg.memoryMb * 1024 * 1024,

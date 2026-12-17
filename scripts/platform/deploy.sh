@@ -269,6 +269,14 @@ if has_profile multiuser; then
   # Create these as this user (uid 1000), or Docker would create them as root.
   mkdir -p "$(env_value PLATFORM_USERS_DIR)" "$(env_value PLATFORM_USAGE_DIR)"
   chmod 700 "$(env_value PLATFORM_USERS_DIR)"
+  # Platform catalog: skills from llm-agents for everyone's DSH
+  # (docs/dsh_specs/dsh-workspaces-specialists.md, W0). A failed fetch keeps
+  # the catalog already on the server and does not stop the deploy.
+  set_env PLATFORM_CATALOG_DIR "$data/catalog"
+  say "catalog"
+  bash "$dir/scripts/platform/fetch-catalog.sh" "$(env_value PLATFORM_CATALOG_DIR)" \
+    "$(env_value CATALOG_REPO)" "$(env_value CATALOG_REF)" \
+    || echo "warning: catalog not updated (see above); people keep the current one" >&2
 fi
 if [ "$(id -u)" != 1000 ]; then
   echo "warning: the container runs as uid 1000; make sure it can write $(env_value DSH_HOME_DIR) and $(env_value DSH_WORKSPACE)" >&2
