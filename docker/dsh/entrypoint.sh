@@ -71,6 +71,11 @@ EOF
   launcher_patch="$patch"
   echo "dsh-entrypoint: default model ollama/${OLLAMA_MODEL}" >&2
 fi
+catalog_patch=""
+if [ -n "${DSH_CATALOG_PATCH:-}" ] && [ -s "$DSH_CATALOG_PATCH" ]; then
+  catalog_patch="$DSH_CATALOG_PATCH"
+  echo "dsh-entrypoint: catalog plugins patch ${catalog_patch}" >&2
+fi
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 
 # Run from /workspace so the agent's default working directory is the
@@ -83,6 +88,7 @@ export TSX_TSCONFIG_PATH="${TSX_TSCONFIG_PATH:-/opt/dsh/tsconfig.json}"
 exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   /opt/dsh/apps/cli/src/bin.ts web \
   ${launcher_patch:+--patch "$launcher_patch"} \
+  ${catalog_patch:+--patch "$catalog_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"
