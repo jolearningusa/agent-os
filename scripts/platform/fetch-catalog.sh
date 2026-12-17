@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fetch the platform catalog onto the server: the shared skills of the
-# llm-agents repo (later also its plugins and tool definitions).
+# llm-agents repo. Later slices add its plugins (Claude/OpenAI-style bundles of
+# skills, tools and hooks) and harness plugins (DSH Cordis bundles).
 # Spec: docs/dsh_specs/dsh-workspaces-specialists.md (slice W0).
 #
 #   fetch-catalog.sh CATALOG_DIR [REPO] [REF]
