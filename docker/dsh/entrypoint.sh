@@ -76,6 +76,23 @@ if [ -n "${DSH_CATALOG_PATCH:-}" ] && [ -s "$DSH_CATALOG_PATCH" ]; then
   catalog_patch="$DSH_CATALOG_PATCH"
   echo "dsh-entrypoint: catalog plugins patch ${catalog_patch}" >&2
 fi
+# @jolearningusa/dsh-catalog, when the mounted catalog checkout has it.
+# The prepare step may read DSH_CATALOG_TOKEN_FILE and delete it. It does not
+# read CATALOGD_TOKEN. Unset that variable before DSH starts so the plugin
+# and the agent process do not inherit the admin token.
+catalog_plugin_patch=""
+if [ -f /usr/local/lib/platform/dsh-catalog.mjs ]; then
+  if catalog_plugin_patch="$(node /usr/local/lib/platform/dsh-catalog.mjs prepare)"; then
+    :
+  else
+    echo "dsh-entrypoint: catalog plugin prepare failed; starting without it" >&2
+    catalog_plugin_patch=""
+  fi
+fi
+unset CATALOGD_TOKEN
+if [ -n "$catalog_plugin_patch" ]; then
+  echo "dsh-entrypoint: catalog harness plugin patch ${catalog_plugin_patch}" >&2
+fi
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 
 # Run from /workspace so the agent's default working directory is the
@@ -89,6 +106,7 @@ exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   /opt/dsh/apps/cli/src/bin.ts web \
   ${launcher_patch:+--patch "$launcher_patch"} \
   ${catalog_patch:+--patch "$catalog_patch"} \
+  ${catalog_plugin_patch:+--patch "$catalog_plugin_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"

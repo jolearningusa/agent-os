@@ -16,9 +16,10 @@
 //   model     DEEPSEEK_API_KEY is a per-person token for the model proxy,
 //             never the real key
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
+import { TOKEN_DIR, TOKEN_FILE } from './dsh-catalog.mjs'
 import { dockerClient } from './docker-api.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
@@ -59,6 +60,8 @@ export function config() {
     // mounted read-only into every person's DSH; its skills/ folder is DSH's
     // bundled skill root. Empty or missing: no catalog.
     catalogDir: process.env.PLATFORM_CATALOG_DIR ?? '',
+    // Admin bearer for catalogd. Written to a file bind, never to DSH's environment.
+    catalogToken: process.env.CATALOGD_TOKEN ?? '',
   }
 }
 
@@ -164,9 +167,20 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   // Only an existing folder is mounted: Docker would create a missing one as root.
   const catalogOn = () => Boolean(cfg.catalogDir) && existsSync(join(cfg.catalogDir, 'skills'))
 
+  function catalogTokenHost(id) {
+    if (!catalogOn() || !cfg.catalogToken) return ''
+    const hostDir = join(cfg.usersDir, id, 'catalog-secret')
+    mkdirSync(hostDir, { recursive: true, mode: 0o700 })
+    const hostPath = join(hostDir, 'token')
+    writeFileSync(hostPath, cfg.catalogToken, { mode: 0o600 })
+    chmodSync(hostPath, 0o600)
+    return hostDir
+  }
+
   function containerConfig(id) {
     const net = networkName(id)
     const catalog = catalogOn()
+    const tokenHost = catalogTokenHost(id)
     const base = cfg.modelProxyUrl.replace(/\/$/, '')
     return {
       Image: cfg.image,
@@ -183,6 +197,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
           `DSH_BUNDLED_SKILL_DIR=${CATALOG_MOUNT}/skills`,
           `DSH_CATALOG_PATCH=${CATALOG_MOUNT}/plugins.patch.yml`,
         ] : [],
+        ...tokenHost ? [`DSH_CATALOG_TOKEN_FILE=${TOKEN_FILE}`] : [],
         ...cfg.ollamaModel ? [
           `OLLAMA_BASE_URL=${base}/ollama/v1`,
           `OLLAMA_MODEL=${cfg.ollamaModel}`,
@@ -200,6 +215,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
           `${homeOf(id)}:/data/dsh-home`,
           `${join(cfg.usersDir, id, 'workspace')}:/workspace`,
           ...catalog ? [`${cfg.catalogDir}:${CATALOG_MOUNT}:ro`] : [],
+          ...tokenHost ? [`${tokenHost}:${TOKEN_DIR}`] : [],
         ],
         NanoCpus: Math.round(cfg.cpus * 1e9),
         Memory: cfg.memoryMb * 1024 * 1024,

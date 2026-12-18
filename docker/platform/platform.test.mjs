@@ -139,6 +139,30 @@ test('the platform catalog is mounted read-only as DSH bundled skills, only when
   assert.equal(c.HostConfig.Binds[2], `${catalogDir}:/opt/agent-os/catalog:ro`)
   assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, '/opt/agent-os/catalog/skills')
   assert.equal(envOf(c).DSH_CATALOG_PATCH, '/opt/agent-os/catalog/plugins.patch.yml')
+  assert.equal(envOf(c).CATALOGD_TOKEN, undefined)
+})
+
+test('the catalog admin token is a file bind, not a DSH environment variable', async () => {
+  const catalogDir = mkdtempSync(join(tmpdir(), 'catalog-'))
+  mkdirSync(join(catalogDir, 'skills'))
+  const token = 'test-catalog-token'
+  const f = userdFixture({ catalogDir, catalogToken: token })
+  const { id } = await f.userd.ensure('erin-test@example.com')
+  await f.settle()
+  const c = f.docker.containers.get(`dsh-${id}`)
+  const env = Object.fromEntries(c.Config.Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
+  assert.equal(env.CATALOGD_TOKEN, undefined)
+  assert.equal(env.DSH_CATALOG_TOKEN_FILE, '/run/agent-os/catalog-secret/token')
+  assert.equal(c.Config.Env.join('\n').includes(token), false)
+  const bind = c.HostConfig.Binds.find((item) => item.endsWith(':/run/agent-os/catalog-secret'))
+  assert.ok(bind)
+  assert.equal(readFileSync(join(bind.slice(0, bind.lastIndexOf(':')), 'token'), 'utf8'), token)
+  const bare = userdFixture({ catalogToken: token })
+  const started = await bare.userd.ensure('frank-test@example.com')
+  await bare.settle()
+  const withoutCatalog = bare.docker.containers.get(`dsh-${started.id}`)
+  assert.equal(withoutCatalog.HostConfig.Binds.some((item) => item.includes('catalog-secret')), false)
+  assert.equal(withoutCatalog.Config.Env.some((item) => item.startsWith('CATALOGD_TOKEN=')), false)
 })
 
 test('ready only once healthy and DSH has written its browser secret', async () => {

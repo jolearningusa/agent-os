@@ -6,7 +6,8 @@ Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [Conversation list](dsh-conversation-list.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
 
-Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in Rust).
+Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in Rust;
+load `@jolearningusa/dsh-catalog` into the web profile).
 
 ## Terms
 
@@ -358,6 +359,59 @@ are in the
   versions.
 - MCP definitions are rendered into Cordis `dsh-mcp-client` rows by the
   specialist step below.
+
+### Catalog harness plugin in the web profile
+
+`@jolearningusa/dsh-catalog` (llm-agents
+`catalog/harness-plugins/dsh-catalog/`) is the Cordis bundle a DSH workspace
+uses to search and inspect `catalogd`. Admin source registration, approval,
+and pinning stay on `/__gate/catalog`. `toggle_skill` and `request_install`
+stay in the plugin and return `CATALOG_NOT_IMPLEMENTED` until `catalogd`
+C1b; this repo does not add those routes.
+
+When the mounted catalog checkout contains that bundle,
+`docker/dsh/entrypoint.sh` runs `docker/platform/dsh-catalog.mjs` before
+`dsh web`:
+
+1. The `web` profile's `dsh.profile.bundles` includes
+   `@jolearningusa/dsh-catalog`. A profile that does not exist yet is created
+   with the shipped web bundles (`@deepseek-ai/dsh-base`,
+   `@deepseek-ai/dsh-web-app`) plus this one. DSH's profile loader applies
+   the bundle's `cordis.patch.yml`.
+2. The bundle directory is symlinked into that profile's `node_modules`, so
+   resolution does not run pnpm and does not use the network. The catalog
+   mount stays read-only.
+3. DSH disables a bundle whose `engines.dsh` the running build does not
+   satisfy. This plugin asks for `>=0.3.0-rc.1`. The pinned DSH
+   (`packages/boot/app-boot` `0.2.2-alpha.2`) already provides the surface
+   the plugin uses (`ctx.inject`, `ctx.effect`, `tools.register`). The
+   prepare step grants a version exemption only for
+   `@jolearningusa/dsh-catalog@0.1.0` on dsh `0.2.2-alpha.2`. Any other
+   pair is not exempted, and DSH disables the rows.
+4. The plugin config and the DSH process environment never receive
+   `CATALOGD_TOKEN`. `userd` holds that token and bind-mounts a per-person
+   directory at `/run/agent-os/catalog-secret` (not under the home or the
+   workspace) with the bearer in `token`, mode `0600`. The prepare step
+   reads that file and unlinks it. The mount is a directory because Docker
+   treats a bind-mounted file as a mount point, and unlinking a mount point
+   fails, which would leave the bearer readable. The prepare step then
+   starts a loopback forwarder that keeps the token in memory. The forwarder sets
+   `Authorization` and forces `x-agent-os-role: user`. It proxies only
+   `GET /healthz`, `GET /entries`, `GET /entries/{id}`, `GET /registries`,
+   `POST` and `DELETE /people/{user}/skills/{name}`, and `POST /requests`.
+   Other paths, including admin source and pin routes, are refused locally.
+   When a token was present, a `--patch` overlay sets the plugin `baseUrl`
+   to that forwarder. Otherwise the bundle's own `http://catalogd:8075`
+   stays. `userId` comes from `AGENT_OS_USER`.
+5. A Docker restart of the same container does not run `userd` again, so
+   the deleted token file is still gone and catalog calls fail closed until
+   `userd` creates the container again.
+
+`compose.yaml` does not add a `catalogd` service. There is no existing
+compose or smoke path that boots a DSH profile against `catalogd`; the
+check is the in-process forwarder test in
+`docker/platform/dsh-catalog.test.mjs`, which loads this plugin's client
+and tool against a stand-in `catalogd`.
 
 ### `catalogd`
 
@@ -798,6 +852,12 @@ host: ~/agent-os-data/
   installs from its pinned commit, and works; screenshots in the PR.
 - AC-16: llm-agents CI fails when `catalog/index.json` is stale or fails
   DSH's `parseMarketIndex`; people cannot add another index URL in Discover.
+- AC-17: When the catalog checkout contains `@jolearningusa/dsh-catalog`, the
+  person's web profile lists that bundle, the DSH process environment does
+  not contain `CATALOGD_TOKEN`, and search/inspect through the loopback
+  forwarder reach `catalogd` with role `user`. `toggle_skill` and
+  `request_install` against C1a return `CATALOG_NOT_IMPLEMENTED`. Admin
+  paths are not forwarded.
 
 ## Verification
 
@@ -805,7 +865,8 @@ host: ~/agent-os-data/
 # In agent-os:
 node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
 node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
-make check
+node --test docker/platform/dsh-catalog.test.mjs   # AC-17 profile load and forwarder
+make check                                              # runs the platform Node tests too
 
 # In llm-agents (its catalogd CI runs the same; see its AGENTS.md):
 cd catalogd && cargo test --locked                  # AC-2, AC-8, AC-12..AC-14 with fake git sources
@@ -817,7 +878,10 @@ cd catalogd && cargo test --locked                  # AC-2, AC-8, AC-12..AC-14 w
 ## Rollout
 
 Each slice is one PR to `main`, deployed to staging by the existing workflow
-before the live site.
+before the live site. The `llm-agents` pin that contains
+`@jolearningusa/dsh-catalog` also loads that bundle into the web profile
+(AC-17). A `catalogd` compose service and the `/__gate/catalog` page stay
+later.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
