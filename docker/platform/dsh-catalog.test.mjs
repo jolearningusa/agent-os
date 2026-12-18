@@ -17,13 +17,25 @@ import {
   spawnDetachedForwarder, startForwarder,
 } from './dsh-catalog.mjs'
 
-const REPO = new URL('../..', import.meta.url)
 const PLUGIN_DIR = fileURLToPath(new URL('../../llm-agents/catalog/harness-plugins/dsh-catalog/', import.meta.url))
+const BUNDLES_TS = fileURLToPath(new URL('../../vendor/dsh/packages/util/official-bundles/src/bundles.ts', import.meta.url))
+const pluginCheckedOut = existsSync(join(PLUGIN_DIR, 'src/client.ts'))
 const closers = []
 after(() => Promise.all(closers.splice(0).map((close) => close())))
 
 function tempHome() {
   return mkdtempSync(join(tmpdir(), 'dsh-catalog-'))
+}
+
+// CI checks out this repo with submodules off. Profile tests use this stand-in
+// package. The real plugin client runs only when llm-agents is checked out.
+function fixturePlugin() {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-plugin-'))
+  writeFileSync(join(dir, 'package.json'), `${JSON.stringify({
+    name: PLUGIN_NAME,
+    version: EXEMPT_PLUGIN_VERSION,
+  })}\n`)
+  return dir
 }
 
 const ENTRY = {
@@ -40,8 +52,10 @@ const ENTRY = {
   sources: [],
 }
 
-test('web profile bundles match the pinned DSH template', () => {
-  const source = readFileSync(new URL('./vendor/dsh/packages/util/official-bundles/src/bundles.ts', REPO), 'utf8')
+test('web profile bundles match the pinned DSH template', {
+  skip: existsSync(BUNDLES_TS) ? false : 'vendor/dsh is not checked out',
+}, () => {
+  const source = readFileSync(BUNDLES_TS, 'utf8')
   const match = source.match(/web:\s*\{\s*bundles:\s*\[([^\]]+)\]/)
   assert.ok(match, 'web template missing')
   const bundles = [...match[1].matchAll(/'([^']+)'/g)].map((item) => item[1])
@@ -50,15 +64,16 @@ test('web profile bundles match the pinned DSH template', () => {
 
 test('a new web profile gains the catalog bundle, symlink, and the checked exemption only', () => {
   const home = tempHome()
-  const first = ensureProfile({ home, pluginDir: PLUGIN_DIR, runtimeVersion: EXEMPT_DSH_VERSION })
+  const pluginDir = fixturePlugin()
+  const first = ensureProfile({ home, pluginDir, runtimeVersion: EXEMPT_DSH_VERSION })
   assert.equal(first.exempted, true)
   assert.equal(first.version, EXEMPT_PLUGIN_VERSION)
   const manifest = JSON.parse(readFileSync(join(first.dir, 'package.json'), 'utf8'))
   assert.deepEqual(manifest.dsh.profile.bundles, [...WEB_PROFILE_BUNDLES, PLUGIN_NAME])
-  assert.equal(readlinkSync(join(first.dir, 'node_modules', '@jolearningusa', 'dsh-catalog')), resolve(PLUGIN_DIR))
+  assert.equal(readlinkSync(join(first.dir, 'node_modules', '@jolearningusa', 'dsh-catalog')), resolve(pluginDir))
   const exemption = JSON.parse(readFileSync(join(first.dir, 'compatibility.json'), 'utf8'))
   assert.deepEqual(exemption[`${PLUGIN_NAME}@${EXEMPT_PLUGIN_VERSION}`], [EXEMPT_DSH_VERSION])
-  ensureProfile({ home, pluginDir: PLUGIN_DIR, runtimeVersion: EXEMPT_DSH_VERSION })
+  ensureProfile({ home, pluginDir, runtimeVersion: EXEMPT_DSH_VERSION })
   const again = JSON.parse(readFileSync(join(first.dir, 'package.json'), 'utf8'))
   assert.deepEqual(again.dsh.profile.bundles, manifest.dsh.profile.bundles)
   assert.equal(existsSync(join(first.dir, 'cordis.patch.yml')), true)
@@ -76,14 +91,15 @@ test('an existing profile keeps its bundles and an unknown dsh version is not ex
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@example/extra'] } },
   }, null, 2)}\n`)
   writeFileSync(join(dir, 'compatibility.json'), '{"not": "a list"}\n')
-  const broken = ensureProfile({ home, pluginDir: PLUGIN_DIR, runtimeVersion: EXEMPT_DSH_VERSION })
+  const pluginDir = fixturePlugin()
+  const broken = ensureProfile({ home, pluginDir, runtimeVersion: EXEMPT_DSH_VERSION })
   assert.equal(broken.exempted, false)
   assert.equal(readFileSync(join(dir, 'compatibility.json'), 'utf8'), '{"not": "a list"}\n')
   const kept = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
   assert.deepEqual(kept.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@example/extra', PLUGIN_NAME])
 
   const other = tempHome()
-  const skipped = ensureProfile({ home: other, pluginDir: PLUGIN_DIR, runtimeVersion: '9.9.9' })
+  const skipped = ensureProfile({ home: other, pluginDir, runtimeVersion: '9.9.9' })
   assert.equal(skipped.exempted, false)
   assert.equal(existsSync(join(skipped.dir, 'compatibility.json')), false)
 })
@@ -102,7 +118,7 @@ test('an ambient CATALOGD_TOKEN is not copied into the plugin overlay', async ()
   const patch = join(home, 'overlay.yml')
   const result = await prepare({
     DSH_HOME: home,
-    DSH_CATALOG_PLUGIN_DIR: PLUGIN_DIR,
+    DSH_CATALOG_PLUGIN_DIR: fixturePlugin(),
     DSH_RUNTIME_VERSION: EXEMPT_DSH_VERSION,
     DSH_CATALOG_PLUGIN_PATCH: patch,
     AGENT_OS_USER: 'uabc123',
@@ -164,26 +180,36 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
   assert.equal(admin.status, 403)
   assert.equal(seen.length, 0)
 
-  const plugin = pathToPlugin(PLUGIN_DIR)
-  const { CatalogClient, CatalogClientError } = await import(plugin.client)
-  const { createCatalogTool } = await import(plugin.tools)
-  const client = new CatalogClient({ baseUrl: forwarder.url, userId: 'uperson' })
-  const tool = createCatalogTool(client)
-  const exec = { signal: AbortSignal.timeout(5000) }
-  const listed = JSON.parse(await tool.execute({ action: 'search', query: 'spec' }, exec))
-  assert.equal(listed.total, 1)
-  assert.equal(listed.entries[0].id, ENTRY.id)
-  const inspected = JSON.parse(await tool.execute({ action: 'inspect', id: ENTRY.id }, exec))
-  assert.equal(inspected.slug, 'spec-writer')
-  assert.equal(inspected.scope, 'platform')
-  await assert.rejects(
-    tool.execute({ action: 'toggle_skill', skill: 'spec-writer', enabled: true }, exec),
-    (err) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
-  )
-  await assert.rejects(
-    tool.execute({ action: 'request_install', id: ENTRY.id }, exec),
-    (err) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
-  )
+  const clientHeaders = { 'x-agent-os-role': 'admin', 'x-agent-os-user': 'someone' }
+  const listed = await fetch(`${forwarder.url}/entries?q=spec`, { headers: clientHeaders })
+  assert.equal(listed.status, 200)
+  assert.equal((await listed.json()).entries[0].id, ENTRY.id)
+  const inspected = await fetch(`${forwarder.url}/entries/${ENTRY.id}`, { headers: clientHeaders })
+  assert.equal(inspected.status, 200)
+  assert.equal((await inspected.json()).slug, 'spec-writer')
+  const toggle = await fetch(`${forwarder.url}/people/uperson/skills/spec-writer`, {
+    method: 'POST', headers: clientHeaders,
+  })
+  assert.equal(toggle.status, 404)
+  const requested = await fetch(`${forwarder.url}/requests`, { method: 'POST', headers: clientHeaders })
+  assert.equal(requested.status, 404)
+
+  if (pluginCheckedOut) {
+    const plugin = pathToPlugin(PLUGIN_DIR)
+    const { CatalogClient, CatalogClientError } = await import(plugin.client)
+    const { createCatalogTool } = await import(plugin.tools)
+    const client = new CatalogClient({ baseUrl: forwarder.url, userId: 'uperson' })
+    const tool = createCatalogTool(client)
+    const exec = { signal: AbortSignal.timeout(5000) }
+    await assert.rejects(
+      tool.execute({ action: 'toggle_skill', skill: 'spec-writer', enabled: true }, exec),
+      (err) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
+    )
+    await assert.rejects(
+      tool.execute({ action: 'request_install', id: ENTRY.id }, exec),
+      (err) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
+    )
+  }
   assert.equal(seen.every((call) => call.authorization === `Bearer ${token}`), true)
   assert.equal(seen.every((call) => call.role === 'user'), true)
   assert.equal(seen.some((call) => call.url.startsWith('/entries?')), true)
@@ -203,7 +229,7 @@ test('prepare reads the token file, deletes it, and does not put it in the overl
   const patch = join(home, 'overlay.yml')
   const result = await prepare({
     DSH_HOME: home,
-    DSH_CATALOG_PLUGIN_DIR: PLUGIN_DIR,
+    DSH_CATALOG_PLUGIN_DIR: fixturePlugin(),
     DSH_RUNTIME_VERSION: EXEMPT_DSH_VERSION,
     DSH_CATALOG_TOKEN_FILE: tokenFile,
     DSH_CATALOG_PLUGIN_PATCH: patch,

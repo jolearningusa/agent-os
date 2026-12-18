@@ -410,8 +410,10 @@ When the mounted catalog checkout contains that bundle,
 `compose.yaml` does not add a `catalogd` service. There is no existing
 compose or smoke path that boots a DSH profile against `catalogd`; the
 check is the in-process forwarder test in
-`docker/platform/dsh-catalog.test.mjs`, which loads this plugin's client
-and tool against a stand-in `catalogd`.
+`docker/platform/dsh-catalog.test.mjs`. CI checks this repo out without
+submodules, so that test builds a stand-in plugin package. When
+`llm-agents` is checked out, the same file also drives this plugin's
+client and tool against a stand-in `catalogd`.
 
 ### `catalogd`
 
