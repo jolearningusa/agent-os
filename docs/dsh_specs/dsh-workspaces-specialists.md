@@ -6,7 +6,7 @@ Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [Conversation list](dsh-conversation-list.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
 
-Date: 2026-12-17.
+Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in Rust).
 
 ## Terms
 
@@ -218,6 +218,7 @@ llm-agents/
     mcp/<name>.json              # MCP server definition: command or URL, env names, no secrets
     specialists/<name>.yaml      # starter specialists people can copy
     icons/                       # icons for workspaces and specialists
+  catalogd/                      # catalogd service (Rust crate, tests, Dockerfile); own CI in llm-agents
 ```
 
 Changes reach the catalog the usual way: a pull request to llm-agents,
@@ -453,6 +454,23 @@ switches items on or off for themselves, team maintainers publish and maintain
 their team's plugins, and admins manage external repo sources, browse/unpack
 plugins, and review in-app update notifications. W2 does not send those
 notices to Slack or email.
+
+### Where `catalogd` lives and what it is written in
+
+User decision 2026-12-18: `catalogd` is a **Rust** service that lives in the
+**`jolearningusa/llm-agents`** repo, beside the catalog it serves, with its own
+CI. `agent-os` does not hold its source.
+
+| Topic | Decision |
+|---|---|
+| Source | `llm-agents/catalogd/`: a Cargo crate (`Cargo.toml`, `Cargo.lock` committed, `rust-toolchain.toml` pinning a stable toolchain), unit tests in `src/`, HTTP tests in `tests/`, and a `Dockerfile` |
+| CI | A `catalogd` workflow in llm-agents, run on changes under `catalogd/`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked`, `cargo deny check` (licenses and RustSec advisories), and `docker build` of the image. agent-os CI does not build or test `catalogd` |
+| Crates | Kept small and common: `tokio` and `axum` (HTTP), `serde` / `serde_json` (API and `catalog.json`), a YAML parser for manifests that has no tag-evaluation feature, `tracing` (content-free logs). Git work shells out to the `git` CLI, the same way `fetch-catalog.sh` does, rather than linking libgit2 |
+| API | Unchanged: the [`catalogd` API](#catalogd-api-w2-internal-network-bearer-token-like-userd) table above, on port `8075`, bearer token like `userd`, person id and roles taken from the gate |
+| Plugin validation | `catalogd` runs the existing `scripts/platform/unpack_plugins.py` for every install, upgrade and team publish, so deploy and `catalogd` apply one set of rules. The image ships `python3` and `git`; the server mounts the agent-os checkout's `scripts/platform/` read-only at `/opt/agent-os/scripts`. A Rust port of the unpacker is open question 8 |
+| How agent-os gets it | Through the existing `llm-agents` submodule. The submodule pin is the `catalogd` version agent-os runs; bumping it is a normal agent-os PR. This is separate from `CATALOG_REF`, the branch of catalog content `fetch-catalog.sh` checks out on each deploy |
+| Running it | Later, and only if needed: agent-os adds a `catalogd` service to `compose.yaml` with `build: ./llm-agents/catalogd` (image `${STACK:-agent-os}-catalogd:local`, built on the server like the DSH image), the `<data>/catalog` volume, and the people networks. `deploy.sh` then also runs `git submodule update --init llm-agents`. Until that service exists, deploy keeps working from `fetch-catalog.sh` alone (W0) |
+| `/__gate/catalog` page | Stays in agent-os's `access-gate` (Node, like the other gate pages) and calls `catalogd` over the internal network |
 
 ## Harness plugins: register, search, install (W5)
 
@@ -755,7 +773,7 @@ host: ~/agent-os-data/
 |---|---|---|
 | Server catalog folder, `fetch-catalog.sh`, mount in `userd` | deploy and `userd` | W0 |
 | llm-agents `catalog/` layout, `catalog.json`, `index.json` | llm-agents | W2, W5 |
-| `catalogd` HTTP API | `catalogd` (Node, no dependencies, like `userd`) | W2 |
+| `catalogd` HTTP API | `catalogd` (Rust, in llm-agents `catalogd/` with its own CI; agent-os runs it from the `llm-agents` submodule) | W2 |
 | `GET /__gate/workspaces` (HTML or JSON: id, title, icon, threads, default specialist) | gate + `userd` | W1 |
 | `POST /workspaces {email, title, icon?}` on `userd` (makes the folder, registry row and manifest) | `userd` | W1 |
 | `.agent-os/workspace.yaml`, `specialist.<name>.yaml` (JSON Schema in `schemas/`) | this spec | W1, W3 |
@@ -866,10 +884,16 @@ host: ~/agent-os-data/
 ## Verification
 
 ```sh
-node --test docker/platform/catalog.test.mjs        # AC-1, AC-2, AC-8 with fake sources
+# In agent-os:
+python -m pytest tests/test_platform_catalog.py      # AC-1 fetch and mount (W0)
 node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
 node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
 make check
+
+# In llm-agents (its own catalogd CI runs the same):
+cd catalogd && cargo fmt --check && cargo clippy --all-targets -- -D warnings
+cargo test --locked                                 # AC-2, AC-8, AC-12..AC-14 with fake git sources
+
 # Staging (Tailscale) after each slice merges: screenshots of /__gate/catalog,
 # /__gate/workspaces and DSH's preset picker; AC-3 and AC-6 by a real chat on qwen3:8b.
 ```
@@ -883,7 +907,7 @@ before the live site.
 |---|---|---|
 | W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only and points `DSH_BUNDLED_SKILL_DIR` at its skills (AC-1) | No |
 | W1 | Workspaces as projects: manifest schema, Workspaces page (`/__gate/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
-| W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` + Catalog page (`/__gate/catalog`): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-3, AC-8, AC-12, AC-13, AC-14) | No |
+| W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` (Rust, built and tested in llm-agents, run by agent-os from the `llm-agents` submodule) + Catalog page (`/__gate/catalog` in the gate): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-3, AC-8, AC-12, AC-13, AC-14) | No |
 | W3 | Specialists: schema, Specialists page (`/__gate/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
 | W5 | Harness plugins: `catalog/harness-plugins/` and `harness-plugins.json` in llm-agents, `gen-harness-index` with CI validation, index served by `catalogd`, overlay that enables Discover with our index only and no fallback registries (AC-15, AC-16); local npm registry only if a non-git harness plugin is adopted | No |
@@ -918,3 +942,13 @@ back to its built-in presets and skills.
    Recommended: no at first (the overlay fixes the list to ours), so every
    harness plugin anyone installs from a market went through review. A person
    can still install a spec by hand on the Plugins page, as DSH allows today.
+7. Decided 2026-12-18: `catalogd` is written in Rust and lives in
+   `jolearningusa/llm-agents` (`catalogd/`) with its own CI, not in
+   `agent-os`. `agent-os` keeps llm-agents as a submodule and runs `catalogd`
+   as a Docker service built from it later, only if needed. See
+   [Where `catalogd` lives](#where-catalogd-lives-and-what-it-is-written-in).
+8. Should the plugin unpacker move into `catalogd` as Rust, so the
+   `catalogd` image needs no Python and no agent-os mount? Recommended: not in
+   W2. Reuse `unpack_plugins.py` first (one validator, already tested); port it
+   only if the mount or the Python runtime causes trouble, and then make
+   `fetch-catalog.sh` call the Rust one too, so there is still only one.
