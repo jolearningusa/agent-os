@@ -122,6 +122,14 @@ working and stays in the model picker. Because an overlay sits above the
 profile, those two settings are read-only in the DSH settings UI. A person
 can still pick DeepSeek for any chat.
 
+The same entrypoint loads `@jolearningusa/dsh-catalog` into the web profile
+when the catalog checkout contains it. `userd` may hold `CATALOGD_TOKEN` for
+`catalogd`, but it does not put that variable in the person's container. It
+bind-mounts a directory at `/run/agent-os/catalog-secret` whose `token`
+file holds the bearer, and the entrypoint unlinks that file after a
+loopback forwarder has read it. See
+[Catalog harness plugin in the web profile](dsh-workspaces-specialists.md#catalog-harness-plugin-in-the-web-profile).
+
 ### Ollama on the GPU
 
 | Item | Value |
