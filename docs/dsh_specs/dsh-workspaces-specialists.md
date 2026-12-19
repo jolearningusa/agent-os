@@ -531,6 +531,8 @@ how the platform uses it.
     are specified below.
   - After the W2 switch, the page says Agent Cloud loads the skills left on,
     and that a change applies the next time that person's Agent Cloud starts.
+
+  ![Catalog page after per-person skills are switched on](img/catalog-skills-on.png)
 - **Team membership (C3, 2026-12-19):** `userd` reads
   `<PLATFORM_USERS_DIR>/teams.json` on each lookup. The file is a JSON
   object of kebab-case team slugs. Each value is

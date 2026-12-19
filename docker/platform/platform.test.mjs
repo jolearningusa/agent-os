@@ -4,7 +4,7 @@
 // stand in for the real ones, so this runs offline with no Docker.
 import assert from 'node:assert/strict'
 import { createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -137,9 +137,69 @@ test('the platform catalog is mounted read-only as DSH bundled skills, only when
   await f.settle()
   c = f.docker.containers.get(`dsh-${id}`)
   assert.equal(c.HostConfig.Binds[2], `${catalogDir}:/opt/agent-os/catalog:ro`)
-  assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, '/opt/agent-os/catalog/skills')
+  assert.equal(envOf(c).DSH_BUNDLED_SKILL_DIR, '/data/dsh-home/.catalog-skills')
   assert.equal(envOf(c).DSH_CATALOG_PATCH, '/opt/agent-os/catalog/plugins.patch.yml')
   assert.equal(envOf(c).CATALOGD_TOKEN, undefined)
+  assert.equal(lstatSync(join(f.usersDir, id, 'home', '.catalog-skills')).isDirectory(), true)
+})
+
+test('userd refreshes .catalog-skills from catalogd before the container starts', async () => {
+  const catalogDir = mkdtempSync(join(tmpdir(), 'catalog-'))
+  mkdirSync(join(catalogDir, 'skills', 'spec-writer'), { recursive: true })
+  mkdirSync(join(catalogDir, 'skills', 'tax-helper'), { recursive: true })
+  writeFileSync(join(catalogDir, 'skills', 'spec-writer', 'SKILL.md'), '---\nname: spec-writer\n---\n')
+  writeFileSync(join(catalogDir, 'skills', 'tax-helper', 'SKILL.md'), '---\nname: tax-helper\n---\n')
+  const asked = []
+  const catalogd = http.createServer((req, res) => {
+    asked.push({ url: req.url, user: req.headers['x-agent-os-user'], auth: req.headers.authorization, role: req.headers['x-agent-os-role'] })
+    if (req.url === '/people/' + req.headers['x-agent-os-user'] + '/enabled') {
+      return res.end(JSON.stringify({ enabled: [], disabled: ['tax-helper'], skills: ['spec-writer'] }))
+    }
+    if (req.url.startsWith('/entries')) {
+      return res.end(JSON.stringify({
+        entries: [
+          { slug: 'spec-writer', kind: 'skill', lifecycle: 'installed', scope: 'platform', default_for: 'everyone' },
+          { slug: 'tax-helper', kind: 'skill', lifecycle: 'installed', scope: 'platform', default_for: 'opt-in' },
+        ],
+      }))
+    }
+    res.statusCode = 404
+    res.end('{}')
+  })
+  const catalogPort = await listen(catalogd)
+  closers.push(() => catalogd.close())
+  const f = userdFixture({
+    catalogDir, catalogToken: 'cat-token', catalogUrl: `http://127.0.0.1:${catalogPort}`,
+  })
+  const { id } = await f.userd.ensure('erin-test@example.com')
+  for (let i = 0; i < 50 && !f.docker.containers.get(`dsh-${id}`); i++) await f.settle()
+  const links = join(f.usersDir, id, 'home', '.catalog-skills')
+  assert.deepEqual(readdirSync(links), ['spec-writer'])
+  assert.equal(readlinkSync(join(links, 'spec-writer')), '/opt/agent-os/catalog/skills/spec-writer')
+  assert.equal(asked.every((call) => call.auth === 'Bearer cat-token' && call.user === id && call.role === 'user'), true)
+  const env = Object.fromEntries(f.docker.containers.get(`dsh-${id}`).Config.Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
+  assert.equal(env.DSH_BUNDLED_SKILL_DIR, '/data/dsh-home/.catalog-skills')
+  assert.equal(env.CATALOGD_TOKEN, undefined)
+})
+
+test('a catalogd outage keeps existing .catalog-skills links and still starts DSH', async () => {
+  const catalogDir = mkdtempSync(join(tmpdir(), 'catalog-'))
+  mkdirSync(join(catalogDir, 'skills', 'spec-writer'), { recursive: true })
+  writeFileSync(join(catalogDir, 'skills', 'spec-writer', 'SKILL.md'), '---\nname: spec-writer\n---\n')
+  const catalogd = http.createServer((_req, res) => { res.statusCode = 503; res.end('{"error":"down"}') })
+  const catalogPort = await listen(catalogd)
+  closers.push(() => catalogd.close())
+  const f = userdFixture({
+    catalogDir, catalogToken: 'cat-token', catalogUrl: `http://127.0.0.1:${catalogPort}`,
+  })
+  const id = f.userd.registry.create('erin-test@example.com')
+  const links = join(f.usersDir, id, 'home', '.catalog-skills')
+  mkdirSync(links, { recursive: true })
+  writeFileSync(join(links, 'kept'), 'placeholder')
+  await f.userd.ensure('erin-test@example.com')
+  for (let i = 0; i < 50 && !f.docker.containers.get(`dsh-${id}`); i++) await f.settle()
+  assert.deepEqual(readdirSync(links), ['kept'])
+  assert.ok(f.docker.containers.get(`dsh-${id}`), 'container still starts')
 })
 
 test('the catalog admin token is a file bind, not a DSH environment variable', async () => {

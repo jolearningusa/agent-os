@@ -16,7 +16,7 @@
 //   model     DEEPSEEK_API_KEY is a per-person token for the model proxy,
 //             never the real key
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
 import { TOKEN_DIR, TOKEN_FILE } from './dsh-catalog.mjs'
@@ -56,10 +56,12 @@ export function config() {
     // Empty: no Ollama route, DeepSeek stays the default model.
     ollamaModel: process.env.OLLAMA_MODEL ?? '',
     ollamaContext: process.env.OLLAMA_CONTEXT_LENGTH ?? '16384',
-    // Platform catalog (docs/dsh_specs/dsh-workspaces-specialists.md, W0):
-    // mounted read-only into every person's DSH; its skills/ folder is DSH's
-    // bundled skill root. Empty or missing: no catalog.
+    // Platform catalog (docs/dsh_specs/dsh-workspaces-specialists.md, W2):
+    // mounted read-only into every person's DSH. DSH's bundled skill root is
+    // the person's .catalog-skills links. Empty or missing: no catalog.
     catalogDir: process.env.PLATFORM_CATALOG_DIR ?? '',
+    // catalogd, used to refresh .catalog-skills before a container starts.
+    catalogUrl: process.env.CATALOGD_URL ?? '',
     // Admin bearer for catalogd. Written to a file bind, never to DSH's environment.
     catalogToken: process.env.CATALOGD_TOKEN ?? '',
   }
@@ -214,8 +216,112 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   }
 
   const CATALOG_MOUNT = '/opt/agent-os/catalog'
+  const CATALOG_SKILLS = '/data/dsh-home/.catalog-skills'
+  const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
   // Only an existing folder is mounted: Docker would create a missing one as root.
   const catalogOn = () => Boolean(cfg.catalogDir) && existsSync(join(cfg.catalogDir, 'skills'))
+
+  const inside = (root, candidate) => {
+    try {
+      const base = realpathSync(root)
+      const resolved = realpathSync(candidate)
+      return resolved === base || resolved.startsWith(`${base}/`)
+    } catch {
+      return false
+    }
+  }
+
+  const skillDirOk = (dir) => {
+    try {
+      return statSync(dir).isDirectory() && inside(cfg.catalogDir, dir) && inside(cfg.catalogDir, join(dir, 'SKILL.md'))
+    } catch {
+      return false
+    }
+  }
+
+  /** Same candidate order as catalogd's skill_rel_path. */
+  function skillRelPath(entry) {
+    const slug = entry.slug
+    if (!SKILL_SLUG.test(slug) || slug.length > 64) return ''
+    const candidates = []
+    if (entry.scope === 'platform' || !entry.scope) {
+      candidates.push(join(cfg.catalogDir, 'skills', slug), join(cfg.catalogDir, 'repo', 'shared', 'skills', slug))
+    } else if (String(entry.scope).startsWith('team:')) {
+      const team = String(entry.scope).slice(5)
+      if (!SKILL_SLUG.test(team)) return ''
+      const teamRoot = join(cfg.catalogDir, 'teams', team)
+      candidates.push(join(teamRoot, 'skills', slug), join(teamRoot, 'plugins', slug, 'active'))
+      try {
+        for (const plugin of readdirSync(join(teamRoot, 'plugins'))) {
+          candidates.push(join(teamRoot, 'plugins', plugin, 'active', 'skills', slug))
+        }
+      } catch { /* no team plugins yet */ }
+    }
+    const source = entry.source
+    if (typeof source === 'string' && source && !source.startsWith('/') && !source.includes('\\')
+      && source.split('/').every((seg) => seg && seg !== '.' && seg !== '..')) {
+      candidates.push(join(cfg.catalogDir, 'repo', source), join(cfg.catalogDir, source))
+    }
+    for (const dir of candidates) {
+      if (!skillDirOk(dir)) continue
+      const rel = dir.slice(cfg.catalogDir.length).replace(/^\/+/, '').replaceAll('\\', '/')
+      if (rel && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return rel
+    }
+    return ''
+  }
+
+  async function catalogJson(path, id, teams) {
+    const headers = {
+      authorization: `Bearer ${cfg.catalogToken}`,
+      'x-agent-os-user': id,
+      'x-agent-os-role': 'user',
+      'x-agent-os-teams': teams.join(','),
+    }
+    const res = await fetch(`${cfg.catalogUrl.replace(/\/$/, '')}${path}`, { headers })
+    if (!res.ok) throw new Error(`catalogd ${path} ${res.status}`)
+    return res.json()
+  }
+
+  /** Create .catalog-skills and, when catalogd is reachable, refresh its links. */
+  async function refreshCatalogSkills(id) {
+    const home = homeOf(id)
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    if (!inside(cfg.usersDir, home)) throw new Error('person home escapes users root')
+    const skillsDir = join(home, '.catalog-skills')
+    mkdirSync(skillsDir, { recursive: true, mode: 0o700 })
+    if (!cfg.catalogUrl || !cfg.catalogToken) return
+    const email = registry.emailFor(id)
+    const teams = teamsFor(email, readTeams(cfg.usersDir)).teams
+    let enabled
+    let listed
+    try {
+      enabled = await catalogJson(`/people/${id}/enabled`, id, teams)
+      listed = await catalogJson('/entries?limit=200', id, teams)
+    } catch (err) {
+      log(`userd: catalog skills for ${id} unchanged: ${err.message}`)
+      return
+    }
+    const wanted = new Set((enabled.skills ?? []).filter((slug) => SKILL_SLUG.test(slug)))
+    const bySlug = new Map()
+    for (const entry of listed.entries ?? []) {
+      if (entry.kind !== 'skill' || entry.lifecycle !== 'installed' || !wanted.has(entry.slug)) continue
+      const current = bySlug.get(entry.slug)
+      if (!current || (String(entry.scope ?? '').startsWith('team:') && !String(current.scope ?? '').startsWith('team:'))) {
+        bySlug.set(entry.slug, entry)
+      }
+    }
+    const staging = join(home, '.catalog-skills.staging')
+    rmSync(staging, { recursive: true, force: true })
+    mkdirSync(staging, { mode: 0o700 })
+    for (const slug of [...wanted].sort()) {
+      const entry = bySlug.get(slug)
+      const rel = entry ? skillRelPath(entry) : ''
+      if (!rel) continue
+      symlinkSync(`${CATALOG_MOUNT}/${rel}`, join(staging, slug))
+    }
+    rmSync(skillsDir, { recursive: true, force: true })
+    renameSync(staging, skillsDir)
+  }
 
   function catalogTokenHost(id) {
     if (!catalogOn() || !cfg.catalogToken) return ''
@@ -246,7 +352,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         `AGENT_OS_USER=${id}`,
         ...membership.teams.length ? [`AGENT_OS_TEAMS=${membership.teams.join(',')}`] : [],
         ...catalog ? [
-          `DSH_BUNDLED_SKILL_DIR=${CATALOG_MOUNT}/skills`,
+          `DSH_BUNDLED_SKILL_DIR=${CATALOG_SKILLS}`,
           `DSH_CATALOG_PATCH=${CATALOG_MOUNT}/plugins.patch.yml`,
         ] : [],
         ...tokenHost ? [`DSH_CATALOG_TOKEN_FILE=${TOKEN_FILE}`] : [],
@@ -317,6 +423,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
     const name = containerName(id)
     if (await docker.inspectContainer(name)) await docker.removeContainer(name)
+    if (catalogOn()) await refreshCatalogSkills(id)
     await docker.createContainer(name, containerConfig(id))
     await docker.startContainer(name)
     await attachShared(id)

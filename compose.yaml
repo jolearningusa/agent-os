@@ -127,9 +127,11 @@ services:
     environment:
       USERD_TOKEN: ${USERD_TOKEN:-}
       MODEL_PROXY_SECRET: ${MODEL_PROXY_SECRET:-}
-      # Admin catalogd bearer. userd bind-mounts it for the loopback forwarder;
-      # a person's DSH does not receive this variable. Empty until catalogd runs.
+      # Admin catalogd bearer. userd bind-mounts it for the loopback forwarder
+      # and uses it to refresh .catalog-skills before a container starts.
+      # A person's DSH does not receive this variable. Empty until catalogd runs.
       CATALOGD_TOKEN: ${CATALOGD_TOKEN:-}
+      CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}
       PLATFORM_USERS_DIR: ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
       PLATFORM_ALLOWED_EMAILS: ${PLATFORM_ALLOWED_EMAILS:-}
       USERD_IMAGE: ${STACK:-agent-os}-dsh:local

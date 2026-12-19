@@ -406,6 +406,8 @@ test('gate shows the person\'s catalog with the person\'s id from userd and the 
   }
   assert.match(html, /Team publishing/)
   assert.match(html, /Publish skill/)
+  assert.match(html, /Agent Cloud loads the skills you leave on/)
+  assert.doesNotMatch(html, /every catalog skill stays available/)
   const json = await (await get('alice-test@example.com', 'application/json')).json()
   assert.deepEqual(json.enabled.skills, ['spec-writer'])
 })
