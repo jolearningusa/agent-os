@@ -474,7 +474,7 @@ function publishPanel(self, maintainerTeams, published) {
     }).join('\n') : '<p class="none">No team plugins published yet.</p>'
     const list = plugins.length ? `<ul>${rows}</ul>` : rows
     return `<section><h2>Team ${escapeHtml(team)} <span class="count">${plugins.length}</span></h2>`
-      + `<p class="blurb">Publish a skill for this team. Hooks and MCP servers stay off this form.</p>${list}`
+      + `<p class="blurb">Publish a skill or a plugin for this team. A plugin with hooks or MCP stays quarantined until an admin approves it.</p>${list}`
       + `<form class="publish" method="post" action="${self}"><input type="hidden" name="action" value="publish"><input type="hidden" name="team" value="${escapeHtml(team)}">`
       + `<label>Name <input name="name" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
       + `<label>Default <select name="default_for"><option value="opt-in">opt-in</option><option value="everyone">everyone</option><option value="none">none</option></select></label>`
@@ -484,9 +484,64 @@ function publishPanel(self, maintainerTeams, published) {
       + `<label>Update name <input name="name" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
       + `<label>Default <select name="default_for"><option value="opt-in">opt-in</option><option value="everyone">everyone</option><option value="none">none</option></select></label>`
       + `<label>SKILL.md <textarea name="skill_md" rows="6" required></textarea></label>`
-      + `<button type="submit">Publish new revision</button></form></section>`
+      + `<button type="submit">Publish new revision</button></form>`
+      + pluginForm(self, team, 'publish-plugin', 'Publish plugin')
+      + pluginForm(self, team, 'update-plugin', 'Publish new plugin revision')
+      + `</section>`
   }).join('\n')
   return `<h2 class="pub">Team publishing</h2>${blocks}`
+}
+
+function pluginForm(self, team, action, label) {
+  return `<form class="publish" method="post" action="${self}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="team" value="${escapeHtml(team)}">`
+    + `<label>Plugin name <input name="name" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
+    + `<label>Default <select name="default_for"><option value="opt-in">opt-in</option><option value="everyone">everyone</option><option value="none">none</option></select></label>`
+    + `<label>.claude-plugin/plugin.json <textarea name="plugin_json" rows="5" required></textarea></label>`
+    + `<label>Skill name <input name="skill_name" maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
+    + `<label>skills/&lt;skill&gt;/SKILL.md <textarea name="skill_md" rows="5"></textarea></label>`
+    + `<label>hooks/hooks.json <textarea name="hooks_json" rows="4"></textarea></label>`
+    + `<label>.mcp.json <textarea name="mcp_json" rows="4"></textarea></label>`
+    + `<button type="submit">${label}</button></form>`
+}
+
+function jsonObject(text) {
+  try {
+    const value = JSON.parse(text)
+    return value && typeof value === 'object' && !Array.isArray(value)
+  } catch {
+    return false
+  }
+}
+
+function skillFrontmatterName(skillMd) {
+  const block = String(skillMd ?? '').match(/^---\r?\n([\s\S]*?)\r?\n---/)
+  if (!block) return ''
+  const line = block[1].split(/\r?\n/).find((row) => row.startsWith('name:'))
+  return line ? line.slice(5).trim() : ''
+}
+
+/** Fixed plugin files from the catalog form. Other paths are refused. */
+function pluginFiles(form) {
+  const pluginJson = form.get('plugin_json') ?? ''
+  if (!pluginJson.trim() || !jsonObject(pluginJson)) return null
+  const files = { '.claude-plugin/plugin.json': pluginJson }
+  const skillMd = form.get('skill_md') ?? ''
+  const skillName = form.get('skill_name') ?? ''
+  if (skillMd.trim() || skillName) {
+    if (!SKILL_SLUG.test(skillName) || skillFrontmatterName(skillMd) !== skillName) return null
+    files[`skills/${skillName}/SKILL.md`] = skillMd
+  }
+  const hooks = form.get('hooks_json') ?? ''
+  if (hooks.trim()) {
+    if (!jsonObject(hooks)) return null
+    files['hooks/hooks.json'] = hooks
+  }
+  const mcp = form.get('mcp_json') ?? ''
+  if (mcp.trim()) {
+    if (!jsonObject(mcp)) return null
+    files['.mcp.json'] = mcp
+  }
+  return files
 }
 
 function requestsPanel(self, requests, admin) {
@@ -750,6 +805,16 @@ async function handleCatalog(req, res, email, router, catalog) {
         if (!skillMd.trim() || !DEFAULT_FOR.has(defaultFor)) return send(400, 'Bad request')
         const body = { name, kind: 'skill', skill_md: skillMd, default_for: defaultFor }
         if (action === 'publish') await catalog.publish(identity, team, body)
+        else await catalog.update(identity, team, name, body)
+        console.log(`access-gate: catalog ${who.id} ${action} ${team}/${name}`)
+        return redirect()
+      }
+      if (action === 'publish-plugin' || action === 'update-plugin') {
+        const defaultFor = form.get('default_for') || 'opt-in'
+        const files = pluginFiles(form)
+        if (!files || !DEFAULT_FOR.has(defaultFor)) return send(400, 'Bad request')
+        const body = { name, kind: 'plugin', files, default_for: defaultFor }
+        if (action === 'publish-plugin') await catalog.publish(identity, team, body)
         else await catalog.update(identity, team, name, body)
         console.log(`access-gate: catalog ${who.id} ${action} ${team}/${name}`)
         return redirect()
