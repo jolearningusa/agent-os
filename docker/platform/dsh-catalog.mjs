@@ -20,8 +20,9 @@ import { fileURLToPath } from 'node:url'
 export const PLUGIN_NAME = '@jolearningusa/dsh-catalog'
 // Shipped web profile in vendor/dsh packages/util/official-bundles/src/bundles.ts.
 export const WEB_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']
-// Checked pair: plugin 0.1.0 on app-boot 0.2.2-alpha.2. engines.dsh asks for
-// >=0.3.0-rc.1; this pin already has ctx.inject, ctx.effect, and tools.register.
+// Checked pair: plugin 0.1.0 on app-boot 0.2.2-alpha.2 (the previous DSH pin).
+// engines.dsh asks for >=0.3.0-rc.1, which the current pin (0.3.0-rc.4) meets
+// without an exemption; this keeps images built from the old pin working.
 export const EXEMPT_PLUGIN_VERSION = '0.1.0'
 export const EXEMPT_DSH_VERSION = '0.2.2-alpha.2'
 // Directory, not a file. Docker makes a bind-mounted file a mount point, and

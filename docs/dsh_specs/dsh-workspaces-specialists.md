@@ -386,12 +386,12 @@ When the mounted catalog checkout contains that bundle,
    resolution does not run pnpm and does not use the network. The catalog
    mount stays read-only.
 3. DSH disables a bundle whose `engines.dsh` the running build does not
-   satisfy. This plugin asks for `>=0.3.0-rc.1`. The pinned DSH
-   (`packages/boot/app-boot` `0.2.2-alpha.2`) already provides the surface
-   the plugin uses (`ctx.inject`, `ctx.effect`, `tools.register`). The
-   prepare step grants a version exemption only for
-   `@jolearningusa/dsh-catalog@0.1.0` on dsh `0.2.2-alpha.2`. Any other
-   pair is not exempted, and DSH disables the rows.
+   satisfy. This plugin asks for `>=0.3.0-rc.1`, and the pinned DSH
+   (`dsh-v0.3.0-rc.4`) satisfies it, so no exemption is granted. The
+   prepare step still grants one only for `@jolearningusa/dsh-catalog@0.1.0`
+   on dsh `0.2.2-alpha.2` (the previous pin), so an older image keeps
+   working. Any other pair that fails `engines.dsh` is not exempted, and DSH
+   disables the rows.
 4. The plugin config and the DSH process environment never receive
    `CATALOGD_TOKEN`. `userd` holds that token and bind-mounts a per-person
    directory at `/run/agent-os/catalog-secret` (not under the home or the

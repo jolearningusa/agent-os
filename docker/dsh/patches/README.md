@@ -1,5 +1,8 @@
 # Patches to vendor/dsh
 
+Current base: DSH `dsh-v0.3.0-rc.4` (both patches regenerated for it on
+2026-12-19).
+
 `docker/dsh/Dockerfile` applies every `*.patch` here with `git apply`, in
 name order, before DSH's build. `vendor/dsh` itself stays the unmodified
 upstream pin. When a DSH bump changes the patched lines, the image build fails
