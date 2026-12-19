@@ -682,7 +682,7 @@ ${groups}
 ${publishPanel(self, maintainerTeams, published)}
 ${requestsPanel(self, requests, admin)}
 ${admin ? adminPanel(self, adminView) : ''}
-<p class="note">Your choices are saved now. Agent Cloud starts following them when per-person skills are switched on; until then every catalog skill stays available.</p></main>
+<p class="note">Agent Cloud loads the skills you leave on. A change applies the next time your Agent Cloud starts.</p></main>
 </body></html>\n`)
 }
 
