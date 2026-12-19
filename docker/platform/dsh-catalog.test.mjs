@@ -149,6 +149,7 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
         authorization: req.headers.authorization,
         role: req.headers['x-agent-os-role'],
         user: req.headers['x-agent-os-user'],
+        body: Buffer.concat(chunks).toString('utf8'),
       })
       if (req.method === 'GET' && req.url.startsWith('/entries?')) {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -158,6 +159,16 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
       if (req.method === 'GET' && req.url === '/entries/first-party/skill/spec-writer') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify(ENTRY))
+        return
+      }
+      if (req.method === 'POST' && (req.url === '/people/uperson/enable' || req.url === '/people/uperson/disable')) {
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      if (req.method === 'POST' && req.url === '/requests') {
+        res.writeHead(201, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ id: 'req-1', status: 'pending', entry_id: ENTRY.id }))
         return
       }
       res.writeHead(404, { 'content-type': 'application/json' })
@@ -187,33 +198,42 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
   const inspected = await fetch(`${forwarder.url}/entries/${ENTRY.id}`, { headers: clientHeaders })
   assert.equal(inspected.status, 200)
   assert.equal((await inspected.json()).slug, 'spec-writer')
-  const toggle = await fetch(`${forwarder.url}/people/uperson/skills/spec-writer`, {
+  const toggle = await fetch(`${forwarder.url}/people/uperson/enable`, {
+    method: 'POST',
+    headers: { ...clientHeaders, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'spec-writer' }),
+  })
+  assert.equal(toggle.status, 204)
+  const alias = await fetch(`${forwarder.url}/people/uperson/skills/spec-writer`, {
     method: 'POST', headers: clientHeaders,
   })
-  assert.equal(toggle.status, 404)
-  const requested = await fetch(`${forwarder.url}/requests`, { method: 'POST', headers: clientHeaders })
-  assert.equal(requested.status, 404)
+  assert.equal(alias.status, 404)
+  const requested = await fetch(`${forwarder.url}/requests`, {
+    method: 'POST',
+    headers: { ...clientHeaders, 'content-type': 'application/json' },
+    body: JSON.stringify({ entry_id: ENTRY.id }),
+  })
+  assert.equal(requested.status, 201)
 
   if (pluginCheckedOut) {
     const plugin = pathToPlugin(PLUGIN_DIR)
-    const { CatalogClient, CatalogClientError } = await import(plugin.client)
+    const { CatalogClient } = await import(plugin.client)
     const { createCatalogTool } = await import(plugin.tools)
     const client = new CatalogClient({ baseUrl: forwarder.url, userId: 'uperson' })
     const tool = createCatalogTool(client)
     const exec = { signal: AbortSignal.timeout(5000) }
-    await assert.rejects(
-      tool.execute({ action: 'toggle_skill', skill: 'spec-writer', enabled: true }, exec),
-      (err) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
-    )
-    await assert.rejects(
-      tool.execute({ action: 'request_install', id: ENTRY.id }, exec),
-      (err) => err instanceof CatalogClientError && err.code === 'CATALOG_NOT_IMPLEMENTED',
-    )
+    const enabled = JSON.parse(await tool.execute({ action: 'toggle_skill', skill: 'spec-writer', enabled: true }, exec))
+    assert.equal(enabled.skill, 'spec-writer')
+    assert.equal(enabled.enabled, true)
+    const installed = JSON.parse(await tool.execute({ action: 'request_install', id: ENTRY.id }, exec))
+    assert.equal(installed.entryId, ENTRY.id)
+    assert.equal(installed.status, 'pending')
   }
   assert.equal(seen.every((call) => call.authorization === `Bearer ${token}`), true)
   assert.equal(seen.every((call) => call.role === 'user'), true)
   assert.equal(seen.some((call) => call.url.startsWith('/entries?')), true)
   assert.equal(seen.some((call) => call.url === '/entries/first-party/skill/spec-writer'), true)
+  assert.equal(seen.some((call) => call.method === 'POST' && call.url === '/people/uperson/enable'), true)
   assert.equal(seen.some((call) => call.method === 'POST' && call.url.includes('/skills/')), true)
   assert.equal(seen.some((call) => call.method === 'POST' && call.url === '/requests'), true)
   assert.equal(seen.some((call) => call.url.startsWith('/sources')), false)
@@ -291,9 +311,12 @@ test('route allow-list matches the plugin actions and refuses admin paths', () =
   assert.equal(routeAllowed('GET', '/entries'), true)
   assert.equal(routeAllowed('GET', '/entries/first-party/skill/spec-writer'), true)
   assert.equal(routeAllowed('GET', '/registries'), true)
+  assert.equal(routeAllowed('POST', '/people/me/enable'), true)
+  assert.equal(routeAllowed('POST', '/people/me/disable'), true)
   assert.equal(routeAllowed('POST', '/people/me/skills/spec-writer'), true)
   assert.equal(routeAllowed('DELETE', '/people/me/skills/spec-writer'), true)
   assert.equal(routeAllowed('POST', '/requests'), true)
+  assert.equal(routeAllowed('GET', '/people/me/enabled'), false)
   assert.equal(routeAllowed('GET', '/sources'), false)
   assert.equal(routeAllowed('POST', '/plugins/example/upgrade'), false)
   assert.equal(routeAllowed('GET', '/entries/../sources'), false)
