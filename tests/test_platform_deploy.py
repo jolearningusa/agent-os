@@ -107,8 +107,46 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertNotIn('echo "$token"', self.text)
 
     def test_refuses_local_changes_and_deploys_detached(self):
-        self.assertIn("git status --porcelain --untracked-files=no", self.text)
+        self.assertIn("git status --porcelain --untracked-files=no --ignore-submodules=all", self.text)
         self.assertIn("git checkout --quiet --detach FETCH_HEAD", self.text)
+
+
+class LocalChangesCheckTest(unittest.TestCase):
+    """A deploy that moves a submodule pin is not refused as a local change."""
+
+    def test_submodule_at_the_old_pin_is_not_a_local_change(self):
+        lines = SCRIPT.read_text(encoding="utf-8").splitlines()
+        line = next(text for text in lines if "git status --porcelain" in text)
+        command = line.split('"$(', 1)[1].split(')"', 1)[0].split()
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
+                   GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always")
+
+        def git(cwd, *args):
+            return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sub, top, server = Path(tmp, "sub"), Path(tmp, "top"), Path(tmp, "server")
+            for repo in (sub, top):
+                repo.mkdir()
+                git(repo, "init", "-q", "-b", "main")
+            Path(sub, "f").write_text("1")
+            git(sub, "add", "f")
+            git(sub, "commit", "-qm", "one")
+            git(top, "submodule", "add", "-q", str(sub), "llm-agents")
+            git(top, "commit", "-qm", "pin one")
+            git(tmp, "clone", "-q", "--recurse-submodules", str(top), str(server))
+            Path(sub, "f").write_text("2")
+            git(sub, "commit", "-qam", "two")
+            git(Path(top, "llm-agents"), "pull", "-q")
+            git(top, "commit", "-qam", "pin two")
+            # What deploy.sh does before its re-exec: move the checkout only.
+            git(server, "fetch", "-q", "origin", "main")
+            git(server, "checkout", "-q", "--detach", "FETCH_HEAD")
+            self.assertIn("llm-agents", git(server, "status", "--porcelain", "--untracked-files=no"))
+            self.assertEqual(git(server, *command[1:]), "", "the script's check must not count the pin")
+            Path(server, ".gitmodules").write_text("edited\n")
+            self.assertNotEqual(git(server, *command[1:]), "", "a real local edit is still refused")
 
 
 class CloudflareTunnelComposeTest(unittest.TestCase):
