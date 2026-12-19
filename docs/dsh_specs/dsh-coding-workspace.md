@@ -119,11 +119,14 @@ OpenCode Console; reading `opencode.json` or `.opencode/agents` from repos
 
 ## User flow
 
-1. On `/m/workspaces` the person clicks **New coding workspace**, picks a
-   GitHub repository they can access (or pastes a Git URL) and a branch.
-2. `userd` clones it to `/workspace/<slug>`, writes
+1. On `/m/workspaces` the person clicks **New coding workspace** and picks
+   one or more GitHub repositories they can access (or pastes Git URLs),
+   each with a branch. **Add repository** on an existing coding workspace
+   adds another one later.
+2. `userd` clones each into `/workspace/<slug>/<name>/`, writes
    `.agent-os/workspace.yaml` with `kind: coding`, and detects toolchains
-   from the repo (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`).
+   across all repos (`package.json`, `pyproject.toml`, `Cargo.toml`,
+   `CMakeLists.txt`, `go.mod`).
 3. The person opens the workspace in Agent Cloud. New threads default to the
    **coder** specialist; **planner** and **reviewer** are also offered.
 4. The agent has `lsp` (go to definition, references, symbols, diagnostics),
@@ -139,10 +142,14 @@ OpenCode Console; reading `opencode.json` or `.opencode/agents` from repos
 ```yaml
 # /workspace/<slug>/.agent-os/workspace.yaml
 kind: coding                 # default: general
-repo:
-  url: https://github.com/<owner>/<name>.git
-  branch: main
-toolchains: [node, python, rust, cpp]   # detected on create, editable
+repos:                       # one or more; each cloned to /workspace/<slug>/<name>/
+  - name: web                # folder name, [a-z0-9-]{1,40}, unique in the workspace
+    url: https://github.com/<owner>/web.git
+    branch: main
+  - name: api
+    url: https://github.com/<owner>/api.git
+    branch: main
+toolchains: [node, python, rust, cpp]   # union over all repos, detected on create, editable
 lsp: auto                    # auto = servers for the detected toolchains
 specialists:
   default: coder
@@ -246,10 +253,37 @@ Defaults for coding workspaces:
   (`external_directory` deny) or the person's DSH home.
 - Logs stay content-free (ids, repo names, commit SHAs, timings).
 
+### Several repositories in one workspace
+
+A DSH workspace is one directory; DSH has no notion of "several repos", but
+everything Git-aware in DSH follows the nearest `.git` of where the session
+works, so several clones side by side work without DSH changes:
+
+```text
+/workspace/<slug>/                 workspace root, not a Git repo
+  AGENTS.md                        written by userd: lists the repos and how they relate (editable)
+  .agent-os/workspace.yaml
+  web/   (.git, AGENTS.md, .dsh/skills/)
+  api/   (.git, AGENTS.md, .dsh/skills/)
+```
+
+| DSH behaviour | With several repos |
+|---|---|
+| Instructions (`context/agent-instructions`) | A session at the root (no `.git` above it) loads the root `AGENTS.md`; once the agent reads or edits files in `web/`, the next request adds `web/AGENTS.md` |
+| Project skills (`skill-filesystem`, rank 100/200) | Come from the project root of the session's working directory: the root's `.dsh/skills` at the root, `web/.dsh/skills` after the session moves into `web/` (`working_directory` tool) |
+| Worktrees, change request panel (`forge-bundle`) | Per checkout: the agent moves into a repo first, then `enter_worktree`; each repo's PRs show for that repo |
+| LSP (`tool-lsp`) | The server's root is the session's working directory (`ctx.workingDirectory`). At the workspace root, `rust-analyzer` may not find a `Cargo.toml`, so the coder specialist's instructions say to move into a repo before code navigation. Confirming per-server behaviour at the root is part of AC-2 |
+| GitHub tokens | One GitHub App installation token per repo, minted on demand (unchanged) |
+
+A single-repo workspace uses the same layout with one entry in `repos`, so
+there is one code path.
+
 ## Failure modes
 
-- Clone fails (no access, network): the workspace is created empty with the
-  error on `/m/workspaces`; the person can retry.
+- Clone fails (no access, network): that repo's folder is left out and its
+  error shows on `/m/workspaces` with a retry; the other repos are cloned.
+- Two repos with the same `name`: refused at create with
+  `workspace/duplicate-repo-name`.
 - Language server missing from the image: `dsh-lsp-stdio` refuses to load
   *all* servers when one command is missing, so `userd` renders only servers
   whose binary is present in the image.
@@ -258,8 +292,12 @@ Defaults for coding workspaces:
 
 ## Acceptance criteria
 
-- AC-1: Creating a coding workspace from a GitHub URL clones the repo into
-  `/workspace/<slug>` and writes `kind: coding`.
+- AC-1: Creating a coding workspace from two GitHub URLs clones them into
+  `/workspace/<slug>/<name>/`, writes `kind: coding` with both in `repos`,
+  and writes a root `AGENTS.md` naming both.
+- AC-1b: In that workspace, a session that edits a file in one repo gets that
+  repo's `AGENTS.md` in its next request, and `enter_worktree` after moving
+  into that repo creates the worktree in that repo only.
 - AC-2: In a coding workspace thread, the `lsp` tool returns a definition in
   a TypeScript, a Python, a Rust and a C++ file of the checked-out repo.
 - AC-3: `enter_worktree` creates a worktree and the session's file writes
@@ -287,14 +325,14 @@ using `lsp` and the change request panel.
 | Slice | What |
 |---|---|
 | CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
-| CW2 | `/m/workspaces` "New coding workspace": GitHub picker, clone, toolchain detection |
+| CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection |
 | CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
 | CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub App credential helper |
 | CW5 | Move tool execution into sandboxd; DSH image back to slim |
 | Later | Dev-server preview links for web apps through the gate |
 
 Rollback: set `kind: general` (or remove the field); `userd` stops rendering
-coding rows on the next start; the checkout stays.
+coding rows on the next start; the checkouts stay.
 
 ## Open questions
 
