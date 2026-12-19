@@ -8,7 +8,8 @@ Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 
 Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in Rust;
 load `@jolearningusa/dsh-catalog` into the web profile; C1b enable/disable
-routes on the loopback forwarder).
+routes on the loopback forwarder); amended 2026-12-19 (C3 pin, team
+membership file, and the Team Publishing panel on `/m/catalog`).
 
 ## Terms
 
@@ -404,10 +405,14 @@ When the mounted catalog checkout contains that bundle,
    `GET /healthz`, `GET /entries`, `GET /entries/{id}`, `GET /registries`,
    `POST /people/{user}/enable`, `POST /people/{user}/disable`,
    `POST` and `DELETE /people/{user}/skills/{name}`, and `POST /requests`.
-   Other paths, including admin source and pin routes, are refused locally.
+   Other paths, including admin source and pin routes and every
+   `/teams/...` write, are refused locally. The forwarder sets
+   `x-agent-os-teams` from `AGENT_OS_TEAMS` and ignores any teams header
+   the plugin sends. It never sends `X-Agent-OS-Maintainer-Teams`.
    When a token was present, a `--patch` overlay sets the plugin `baseUrl`
    to that forwarder. Otherwise the bundle's own `http://catalogd:8075`
-   stays. `userId` comes from `AGENT_OS_USER`.
+   stays. `userId` comes from `AGENT_OS_USER`. `teams` come from
+   `AGENT_OS_TEAMS`.
 5. A Docker restart of the same container does not run `userd` again, so
    the deleted token file is still gone and catalog calls fail closed until
    `userd` creates the container again.
@@ -508,11 +513,32 @@ how the platform uses it.
   page to **Harness plugins** (English; Chinese "Harness 插件"), matching
   this spec's terms, so people do not confuse the two. Other languages keep
   DSH's text.
-  - Admin roles, sources, install requests and team publishing are not on
-    this first page; admins use `catalogd`'s API until they are added.
+  - Admin roles, sources, install requests and quarantined-revision
+    approval are not on this page; admins use `catalogd`'s API until they
+    are added.
   - Until W2 switches `DSH_BUNDLED_SKILL_DIR` to `.catalog-skills`, people's
     DSH still loads every catalog skill: the page stores the choice and
     keeps the links, and says so.
+- **Team membership (C3, 2026-12-19):** `userd` reads
+  `<PLATFORM_USERS_DIR>/teams.json` on each lookup. The file is a JSON
+  object of kebab-case team slugs. Each value is
+  `{ "members": ["email", ...], "maintainers": ["email", ...] }`. A
+  missing or unreadable file means nobody belongs to a team. Emails are
+  lowercased. A maintainer is also a member. `POST /whois` returns
+  `{ id, teams, maintainer_teams }` and still never starts a container.
+  The gate sends those slugs as `X-Agent-OS-Teams` and
+  `X-Agent-OS-Maintainer-Teams`. `userd` also sets `AGENT_OS_TEAMS` on
+  the person's DSH so search can see that person's team entries.
+- **Team Publishing panel (C3):** when the caller maintains at least one
+  team, `/m/catalog` shows a Team Publishing section under the catalog
+  list. For each maintained team it lists Path B plugins from
+  `GET /teams/{team}/plugins` and offers skill-only forms: publish
+  (`name`, `skill_md`, `default_for`), update an existing name, unpublish,
+  and roll back to an approved version. Plugin-file publish stays later.
+  The gate refuses a write unless the team is in the caller's
+  `maintainer_teams`, the names are kebab-case, and the post is
+  same-origin. The body limit for these posts is 64 KB. Catalog and
+  `SKILL.md` text is HTML-escaped.
 
 ## Harness plugins: register, search, install (W5)
 
@@ -946,7 +972,8 @@ host: ~/agent-os-data/
   not contain `CATALOGD_TOKEN`, and search/inspect through the loopback
   forwarder reach `catalogd` with role `user`. After C1b, `toggle_skill`
   and `request_install` use the forwarded enable, disable, and request
-  routes. Admin paths are not forwarded.
+  routes. Admin paths are not forwarded. After C3, the forwarder sets
+  team membership from `AGENT_OS_TEAMS` and still refuses `/teams/...`.
 
 ## Verification
 
@@ -969,8 +996,8 @@ cd catalogd && cargo test --locked                  # AC-2, AC-8, AC-12..AC-14 w
 Each slice is one PR to `main`, deployed to staging by the existing workflow
 before the live site. The `llm-agents` pin that contains
 `@jolearningusa/dsh-catalog` also loads that bundle into the web profile
-(AC-17). A `catalogd` compose service and the `/m/catalog` page stay
-later.
+(AC-17). The `catalogd` compose service and the first `/m/catalog` page
+are on `main`. This change bumps the pin to C3 and adds team publishing.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
