@@ -104,7 +104,7 @@ rendered into DSH's own Cordis patch layer. We don't need OpenCode Console
 | **C. Copy the Console pattern on our side (recommended)** | Reuses `catalogd`/`userd` and DSH's own coding bundles; keeps data on our server; one UI | We build the guard plugin and dev image ourselves |
 
 Recommendation: C. B stays possible later as a delegate through
-`subagent-oar` (open question 4), not as the main engine.
+`subagent-oar` (open question 2), not as the main engine.
 
 ## Scope and non-goals
 
@@ -142,7 +142,7 @@ kind: coding                 # default: general
 repo:
   url: https://github.com/<owner>/<name>.git
   branch: main
-toolchains: [node, python]   # detected on create, editable
+toolchains: [node, python, rust]   # detected on create, editable
 lsp: auto                    # auto = servers for the detected toolchains
 specialists:
   default: coder
@@ -160,7 +160,7 @@ patch `userd` renders for coding workspaces.
 | Long-running commands | `dsh-experimental-terminal-bundle` |
 | Delegating to another coding agent (later) | `dsh-experimental-subagent-oar` (registry includes `claude`, `codex`, `opencode`) |
 
-LSP rows (example rendered for `toolchains: [node, python]`):
+LSP rows (example rendered for `toolchains: [node, python, rust]`):
 
 ```yaml
 - name: '@deepseek-ai/dsh-lsp-stdio'
@@ -174,6 +174,9 @@ LSP rows (example rendered for `toolchains: [node, python]`):
         command: pyright-langserver
         args: ['--stdio']
         extensionToLanguage: { '.py': python }
+      rust:
+        command: rust-analyzer
+        extensionToLanguage: { '.rs': rust }
 ```
 
 ### Coding specialists (agent presets)
@@ -193,8 +196,8 @@ person or workspace can override them like any other specialist.
 
 `agent-os/dsh-dev` = our DSH image plus: `ripgrep`, `build-essential`,
 `python3` + `uv`, Node (already present), `gh`, and language servers
-`typescript-language-server`, `pyright`. Rust (`rustup`, `rust-analyzer`)
-and Go (`gopls`) are optional layers. `userd` starts a person's container
+`typescript-language-server`, `pyright`, and Rust (`rustup` stable toolchain,
+`rust-analyzer`). Go (`gopls`) and other languages are later layers. `userd` starts a person's container
 from `dsh-dev` when they have at least one coding workspace, else the slim
 image. When `sandboxd` exists (sandboxes spec), toolchains move into the
 sandbox image and DSH runs tools there over its SSH provider, so the DSH
@@ -218,8 +221,9 @@ Defaults for coding workspaces:
 
 - No token in any file under `DSH_HOME` or `/workspace`: model keys, MCP
   headers and GitHub tokens are answered from the guard plugin's memory.
-- GitHub access: a GitHub App installation token per repo, minted by
-  `userd` on demand, 1 hour lifetime, scoped to that repository.
+- GitHub access (decided 2026-12-19): a platform GitHub App. `userd` mints
+  an installation token per repo on demand, 1 hour lifetime, scoped to that
+  repository. People never paste personal tokens.
 - A coding workspace's tools can't read another workspace's folder
   (`external_directory` deny) or the person's DSH home.
 - Logs stay content-free (ids, repo names, commit SHAs, timings).
@@ -239,7 +243,7 @@ Defaults for coding workspaces:
 - AC-1: Creating a coding workspace from a GitHub URL clones the repo into
   `/workspace/<slug>` and writes `kind: coding`.
 - AC-2: In a coding workspace thread, the `lsp` tool returns a definition in
-  a TypeScript and a Python file of the checked-out repo.
+  a TypeScript, a Python and a Rust file of the checked-out repo.
 - AC-3: `enter_worktree` creates a worktree and the session's file writes
   land there; the change request panel shows the branch.
 - AC-4: The coder, planner and reviewer specialists are offered; planner's
@@ -253,7 +257,7 @@ Defaults for coding workspaces:
 ```bash
 # in the person's container
 ls /workspace/<slug>/.git && cat /workspace/<slug>/.agent-os/workspace.yaml
-which typescript-language-server pyright-langserver
+which typescript-language-server pyright-langserver rust-analyzer
 grep -rl "$DEEPSEEK_API_KEY" /data/dsh-home /workspace || echo clean
 ```
 
@@ -275,12 +279,11 @@ coding rows on the next start; the checkout stays.
 
 ## Open questions
 
-1. Which languages first? Proposal: TypeScript and Python (CW1), Rust and Go
-   later.
-2. GitHub auth: a GitHub App for the platform (recommended, short-lived
-   tokens) or each person's own token?
-3. Should a coding workspace also honour a repo's `opencode.json`,
+Decided 2026-12-19 by the user: first languages are TypeScript, Python and
+Rust (CW1); GitHub access uses a platform GitHub App.
+
+1. Should a coding workspace also honour a repo's `opencode.json`,
    `.opencode/agents/*.md` or `.claude/` settings (import as specialists and
    skills)? Proposal: AGENTS.md and `.claude/skills` only at first.
-4. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
+2. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
    or OpenCode when the person has those accounts?
