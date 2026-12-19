@@ -90,6 +90,9 @@ services:
       # Set (to http://userd:8070) to route each person to their own DSH.
       USERD_URL: ${PLATFORM_USERD_URL:-}
       USERD_TOKEN: ${USERD_TOKEN:-}
+      # Set (to http://catalogd:8075) for the Catalog page, /__gate/catalog.
+      CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}
+      CATALOGD_TOKEN: ${CATALOGD_TOKEN:-}
     volumes:
       - ${DSH_HOME_DIR:-./.local/docker/dsh-home}:/data/dsh-home:ro
     read_only: true
@@ -141,7 +144,7 @@ services:
       OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
       USAGE_FILE: /usage/usage.jsonl
       USERD_STACK: ${STACK:-agent-os}
-      USERD_ATTACH: ${STACK:-agent-os}-access-gate:gateway ${STACK:-agent-os}-model-proxy:model-proxy
+      USERD_ATTACH: ${STACK:-agent-os}-access-gate:gateway ${STACK:-agent-os}-model-proxy:model-proxy ${STACK:-agent-os}-catalogd:catalogd
       # Platform catalog (skills from llm-agents), mounted read-only into
       # every person's DSH. deploy.sh creates and fetches it.
       PLATFORM_CATALOG_DIR: ${PLATFORM_CATALOG_DIR:-}
@@ -192,6 +195,52 @@ services:
       - agent-os
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+  # Catalog service (Rust, from the llm-agents submodule; its spec is
+  # llm-agents docs/specs/catalogd.md). Serves the catalog to the Catalog page
+  # (/__gate/catalog) and, as `catalogd` on each person's network, to their DSH
+  # (market index, per-person skill switches). Runs as uid 1000, the owner of
+  # the catalog folder and of people's homes, where it keeps .catalog-skills.
+  catalogd:
+    image: ${STACK:-agent-os}-catalogd:local
+    build:
+      context: ./llm-agents/catalogd
+    profiles: ["multiuser"]
+    # Fixed name: userd joins it to each person's network by this name.
+    container_name: ${STACK:-agent-os}-catalogd
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      CATALOGD_TOKEN: ${CATALOGD_TOKEN:-}
+      CATALOGD_CATALOG_DIR: /data/catalog
+      # Same path inside as on the host, like userd's.
+      CATALOGD_USERS_DIR: ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
+      CATALOGD_MOUNT_ROOT: /opt/agent-os/catalog
+      CATALOGD_UNPACKER: /opt/agent-os/scripts/unpack_plugins.py
+      # git (source mirrors) needs a writable home; uid 1000 has none here.
+      HOME: /tmp
+      RUST_LOG: info
+    volumes:
+      - ${PLATFORM_CATALOG_DIR:-./.local/docker/catalog}:/data/catalog
+      - ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}:${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
+      - ./scripts/platform:/opt/agent-os/scripts:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      # The image has no curl; bash opens the port itself.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8075 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"ok\"' <&3"]
       interval: 10s
       timeout: 5s
       retries: 3
