@@ -11,7 +11,8 @@ load `@jolearningusa/dsh-catalog` into the web profile; C1b enable/disable
 routes on the loopback forwarder); amended 2026-12-19 (C3 pin, team
 membership file, and the Team Publishing panel on `/m/catalog`;
 admin identity, sources, updates, approve, and install-request screens;
-plugin-file Path B publishing).
+plugin-file Path B publishing; `DSH_BUNDLED_SKILL_DIR` switches to
+`.catalog-skills`).
 
 ## Terms
 
@@ -342,13 +343,19 @@ are in the
 - W0: `DSH_BUNDLED_SKILL_DIR=/opt/agent-os/catalog/skills`, so everyone gets
   every default catalog skill (both loose skills and skills unpacked from
   plugins).
-- W2 (per-person): `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a
-  folder of links in the person's own home that `catalogd` keeps up to date.
-  Each link points into `/opt/agent-os/catalog/skills/` (or the person's team
-  directory under `/opt/agent-os/catalog/teams/<team-id>/`): entries with
+- W2 (per-person, 2026-12-19): `DSH_BUNDLED_SKILL_DIR=/data/dsh-home/.catalog-skills`, a
+  folder of links in the person's own home. `catalogd` rewrites those links
+  after each enable or disable. Before `userd` starts the person's container
+  it creates `.catalog-skills` if needed and, when `CATALOGD_URL` is set,
+  refreshes the links from `GET /people/{id}/enabled` and `GET /entries`,
+  using the same path rules as `catalogd`. Each link points into
+  `/opt/agent-os/catalog/skills/` (or the person's team directory under
+  `/opt/agent-os/catalog/teams/<team-id>/`): entries with
   `default_for: everyone` plus the platform/team ones the person enabled. The
   model's skill list then holds only what the person chose, and no person can
-  see what others enabled.
+  see what others enabled. A switch takes effect the next time that person's
+  container starts. If `catalogd` cannot be reached, `userd` keeps the
+  existing links and still starts the container.
 - Plugins (bundles) are unpacked by `scripts/platform/unpack_plugins.py` during
   `fetch-catalog.sh` and whenever `catalogd` installs, upgrades, or publishes a
   plugin (and per-person by `userd` once W2 `catalogd` lands):
@@ -522,9 +529,8 @@ how the platform uses it.
   DSH's text.
   - Admin screens for sources, updates, approve, and install requests
     are specified below.
-  - Until W2 switches `DSH_BUNDLED_SKILL_DIR` to `.catalog-skills`, people's
-    DSH still loads every catalog skill: the page stores the choice and
-    keeps the links, and says so.
+  - After the W2 switch, the page says Agent Cloud loads the skills left on,
+    and that a change applies the next time that person's Agent Cloud starts.
 - **Team membership (C3, 2026-12-19):** `userd` reads
   `<PLATFORM_USERS_DIR>/teams.json` on each lookup. The file is a JSON
   object of kebab-case team slugs. Each value is
@@ -1057,12 +1063,13 @@ Each slice is one PR to `main`, deployed to staging by the existing workflow
 before the live site. The `llm-agents` pin that contains
 `@jolearningusa/dsh-catalog` also loads that bundle into the web profile
 (AC-17). The `catalogd` compose service and the first `/m/catalog` page
-are on `main`. C3 team publishing and the admin catalog screens are on
-`main`. This change adds plugin-file Path B publishing on `/m/catalog`.
+are on `main`. C3 team publishing, the admin catalog screens, and plugin-file
+Path B publishing are on `main`. This change points
+`DSH_BUNDLED_SKILL_DIR` at `.catalog-skills`.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
-| W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only and points `DSH_BUNDLED_SKILL_DIR` at its skills (AC-1) | No |
+| W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only. W2 then points `DSH_BUNDLED_SKILL_DIR` at `.catalog-skills` (AC-1, AC-2) | No |
 | W1 | Workspaces as projects: manifest schema, Workspaces page (`/m/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
 | W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` (service source, tests, and CI in `jolearningusa/llm-agents`, consumed via the `llm-agents` submodule pin and wired as an inline Docker service in `agent-os` later only if needed) + separate Catalog page (`/m/catalog` in `access-gate`): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-3, AC-8, AC-12, AC-13, AC-14) | No |
 | W3 | Specialists: schema, Specialists page (`/m/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |

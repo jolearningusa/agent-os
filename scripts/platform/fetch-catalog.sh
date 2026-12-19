@@ -10,7 +10,8 @@
 # at /opt/agent-os/catalog:
 #   repo/     git checkout of REPO at REF
 #   skills/   one folder per valid skill, copied from repo/$CATALOG_SKILLS;
-#             DSH reads it as its bundled skill root (DSH_BUNDLED_SKILL_DIR)
+#             catalogd links the person's enabled skills from here into
+#             home/.catalog-skills, which DSH reads as DSH_BUNDLED_SKILL_DIR
 # Both are updated in place, never deleted and re-created, so running
 # containers see new skills without a restart. A folder whose name is not
 # kebab-case or whose SKILL.md names another skill is left out with a warning
