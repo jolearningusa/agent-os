@@ -174,7 +174,7 @@ test('gate serves the signed-in person\'s list from userd, never from their DSH'
   })
   await new Promise((r) => gate.once('listening', r))
   closers.push(() => { gate.close(); certs.close(); fakeUserd.close() })
-  const get = (email, accept = 'text/html') => fetch(`http://127.0.0.1:${gate.address().port}/__gate/conversations`, {
+  const get = (email, accept = 'text/html') => fetch(`http://127.0.0.1:${gate.address().port}/m/conversations`, {
     headers: { accept, ...(email ? { 'cf-access-jwt-assertion': jwt(email) } : {}) },
   })
 

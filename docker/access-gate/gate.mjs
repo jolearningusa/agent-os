@@ -55,7 +55,7 @@ export const config = () => {
     credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
     userdUrl: process.env.USERD_URL || '',
     userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
-    // catalogd for /__gate/catalog (docs/dsh_specs/dsh-workspaces-specialists.md).
+    // catalogd for /m/catalog (docs/dsh_specs/dsh-workspaces-specialists.md).
     catalogdUrl: process.env.CATALOGD_URL || '',
     catalogdToken: process.env.CATALOGD_URL ? env('CATALOGD_TOKEN') : '',
     // Only tests override this; production always uses the team's own keys.
@@ -300,7 +300,7 @@ td.t{font-weight:500}td.f{color:#59636e;font-family:ui-monospace,monospace;font-
 .src{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem;font-weight:400}
 .empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
 <body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, newest first. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>
-<span><a class="lnk" href="/__gate/catalog">Catalog</a> <a class="btn" href="/">Open Agent Cloud</a></span></header>
+<span><a class="lnk" href="/m/">All pages</a> <a class="lnk" href="/m/catalog">Skills, MCP &amp; plugins</a> <a class="btn" href="/">Open Agent Cloud</a></span></header>
 ${body}</main>
 <script>for(const t of document.querySelectorAll('time'))t.textContent=new Date(t.dateTime).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})</script>
 </body></html>\n`)
@@ -308,7 +308,7 @@ ${body}</main>
 
 // ---- catalog page (docs/dsh_specs/dsh-workspaces-specialists.md, catalogd) --
 
-const CATALOG_PATH = '/__gate/catalog'
+const CATALOG_PATH = '/m/catalog'
 const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 export class CatalogError extends Error {
@@ -360,7 +360,17 @@ export function sameOrigin(req) {
   try { return new URL(origin).host === req.headers.host } catch { return false }
 }
 
-const KIND_LABEL = { skill: 'Skill', plugin: 'Plugin', harness_plugin: 'Harness plugin', mcp_server: 'MCP server' }
+/** Sections of the page, in this order; anything else goes under "Other". */
+const SECTIONS = [
+  ['skill', 'Skills', 'Instructions your agents can load when a task needs them.'],
+  ['mcp_server', 'MCP servers', 'Tools your agents can call through the Model Context Protocol.'],
+  ['plugin', 'Plugins', 'Bundles of skills, MCP servers, hooks and subagents (Claude Code / Codex style).'],
+  ['harness_plugin', 'Harness plugins', 'Add-ons for Agent Cloud itself. Install them on the Harness plugins page in Agent Cloud.'],
+  ['specialist', 'Specialists', 'Ready-made agent setups.'],
+]
+
+/** True when Agent Cloud shows the page inside its own window (no navigation of ours). */
+export const embedded = (req) => new URL(req.url, 'http://gate').searchParams.get('embed') === '1'
 
 /** The person's catalog: an HTML page for a browser, JSON otherwise. */
 export function catalogPage(req, res, { entries, enabled }) {
@@ -369,39 +379,50 @@ export function catalogPage(req, res, { entries, enabled }) {
     res.end(JSON.stringify({ entries, enabled }) + '\n')
     return
   }
-  const rows = entries.map((e) => {
+  const embed = embedded(req)
+  const self = embed ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH
+  const row = (e) => {
     const sw = skillSwitch(e, enabled)
     const action = sw
-      ? `<form method="post" action="${CATALOG_PATH}"><input type="hidden" name="skill" value="${escapeHtml(sw.slug)}"><input type="hidden" name="on" value="${sw.on ? 0 : 1}"><span class="state ${sw.on ? 'on' : 'off'}">${sw.on ? 'On' : 'Off'}</span><button type="submit">${sw.on ? 'Turn off' : 'Turn on'}</button></form>`
+      ? `<form method="post" action="${self}"><input type="hidden" name="skill" value="${escapeHtml(sw.slug)}"><input type="hidden" name="on" value="${sw.on ? 0 : 1}"><span class="state ${sw.on ? 'on' : 'off'}">${sw.on ? 'On' : 'Off'}</span><button type="submit">${sw.on ? 'Turn off' : 'Turn on'}</button></form>`
       : '<span class="fixed">Set by the admin</span>'
-    return `<tr><td class="t">${escapeHtml(e.title || e.name)}<span class="slug">${escapeHtml(e.slug ?? e.name ?? '')}</span><p class="d">${escapeHtml(e.description ?? '')}</p></td>`
-      + `<td>${escapeHtml(KIND_LABEL[e.kind] ?? e.kind ?? '')}</td><td class="tier">${escapeHtml(String(e.trust_tier ?? '').replace(/_/g, ' '))}</td><td class="a">${action}</td></tr>`
-  })
-  const body = rows.length === 0
-    ? '<p class="empty">The catalog has nothing installed yet.</p>'
-    : `<table><thead><tr><th>Item</th><th>Kind</th><th>Source</th><th class="a">For you</th></tr></thead><tbody>\n${rows.join('\n')}\n</tbody></table>`
+    return `<li><div class="t"><span class="name">${escapeHtml(e.title || e.name)}</span><span class="slug">${escapeHtml(e.slug ?? e.name ?? '')}</span>`
+      + `<span class="tier">${escapeHtml(String(e.trust_tier ?? '').replace(/_/g, ' '))}</span><p class="d">${escapeHtml(e.description ?? '')}</p></div><div class="a">${action}</div></li>`
+  }
+  const known = new Set(SECTIONS.map(([kind]) => kind))
+  const groups = [...SECTIONS, ['', 'Other', '']].map(([kind, title, blurb]) => {
+    const items = entries.filter((e) => (kind ? e.kind === kind : !known.has(e.kind)))
+    if (items.length === 0 && !['skill', 'mcp_server', 'plugin'].includes(kind)) return ''
+    const list = items.length ? `<ul>${items.map(row).join('\n')}</ul>` : '<p class="none">None installed yet.</p>'
+    return `<section><h2>${title} <span class="count">${items.length}</span></h2><p class="blurb">${blurb}</p>${list}</section>`
+  }).join('\n')
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    // Agent Cloud (same origin) may frame it; no other site may.
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'",
+    'x-frame-options': 'SAMEORIGIN',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
   })
-  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Catalog · Agent Cloud</title>
+  const nav = embed ? '' : '<nav><a href="/m/">All pages</a><a href="/m/conversations">Conversations</a><a class="btn" href="/">Open Agent Cloud</a></nav>'
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Skills, MCP &amp; plugins · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:60rem;margin:2.5rem auto;padding:0 1.25rem}
-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.25rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0;line-height:1.45}
 nav{display:flex;gap:.5rem}nav a{color:#1f2328;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;border:1px solid #d0d7de;white-space:nowrap;background:#fff}nav a.btn{background:#1f2328;color:#fff;border-color:#1f2328}
-table{width:100%;border-collapse:collapse;background:#fff;border-radius:.75rem;overflow:hidden;box-shadow:0 1px 3px #0001}
-th,td{text-align:left;padding:.65rem .9rem;border-bottom:1px solid #eef0f2;vertical-align:top}th{font-size:.8rem;color:#59636e;font-weight:600;background:#fafbfc}
-td.t{font-weight:500}.slug{margin-left:.5rem;font-size:.75rem;color:#59636e;font-family:ui-monospace,monospace;font-weight:400}.d{margin:.3rem 0 0;font-weight:400;color:#424a53;font-size:.9rem}
-.tier{color:#59636e;font-size:.85rem}.a{text-align:right;white-space:nowrap}form{display:inline-flex;align-items:center;gap:.6rem;margin:0}
+section{margin-bottom:1.75rem}h2{font-size:1rem;margin:0;display:flex;align-items:center;gap:.5rem}.count{font-size:.75rem;color:#59636e;background:#eef0f2;border-radius:1rem;padding:0 .5rem;font-weight:600}
+.blurb{color:#59636e;font-size:.85rem;margin:.25rem 0 .6rem}.none{color:#8c959f;font-size:.85rem;margin:0;padding:.75rem 1rem;border:1px dashed #d0d7de;border-radius:.6rem}
+ul{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;overflow:hidden}li{display:flex;gap:1rem;align-items:flex-start;justify-content:space-between;padding:.8rem 1rem;border-top:1px solid #eef0f2}li:first-child{border-top:0}
+.name{font-weight:600}.slug{margin-left:.5rem;font-size:.75rem;color:#59636e;font-family:ui-monospace,monospace}.tier{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem}
+.d{margin:.3rem 0 0;color:#424a53;font-size:.9rem;line-height:1.4}.a{white-space:nowrap;padding-top:.1rem}form{display:inline-flex;align-items:center;gap:.6rem;margin:0}
 .state{font-size:.8rem;font-weight:600;border-radius:1rem;padding:.1rem .55rem}.on{background:#dafbe1;color:#116329}.off{background:#eef0f2;color:#59636e}
 button{font:inherit;font-size:.85rem;padding:.35rem .7rem;border-radius:.45rem;border:1px solid #d0d7de;background:#fff;cursor:pointer}button:hover{background:#f3f4f6}
-.fixed{color:#59636e;font-size:.85rem}.note{color:#59636e;font-size:.85rem;margin-top:1rem}.empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
-<body><main><header><div><h1>Catalog</h1><p class="sub">Skills and plugins your agents can use. Switch a skill off to keep it out of your agents' skill list.</p></div>
-<nav><a href="/__gate/conversations">Conversations</a><a class="btn" href="/">Open Agent Cloud</a></nav></header>
-${body}
+.fixed{color:#59636e;font-size:.85rem}.note{color:#59636e;font-size:.85rem;margin-top:1rem}
+@media (prefers-color-scheme: dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off{background:#21262d;color:#8b949e}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}}</style></head>
+<body><main><header><div><h1>Skills, MCP &amp; plugins</h1><p class="sub">What the platform catalog offers your agents. Switch a skill off to keep it out of your agents' skill list.</p></div>
+${nav}</header>
+${groups}
 <p class="note">Your choices are saved now. Agent Cloud starts following them when per-person skills are switched on; until then every catalog skill stays available.</p></main>
 </body></html>\n`)
 }
@@ -443,7 +464,7 @@ async function handleCatalog(req, res, email, router, catalog) {
       if (skill.length > 64 || !SKILL_SLUG.test(skill) || (on !== '1' && on !== '0')) return send(400, 'Bad request')
       await catalog.set(who.id, skill, on === '1')
       console.log(`access-gate: catalog ${who.id} ${on === '1' ? 'enable' : 'disable'} ${skill}`)
-      res.writeHead(303, { location: CATALOG_PATH, 'cache-control': 'no-store' })
+      res.writeHead(303, { location: embedded(req) ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH, 'cache-control': 'no-store' })
       return res.end()
     }
     return catalogPage(req, res, await catalog.view(who.id))
@@ -453,6 +474,42 @@ async function handleCatalog(req, res, email, router, catalog) {
     console.error(`access-gate: catalog: ${err.message}`)
     return statusPage(req, res, 'catalog_unavailable')
   }
+}
+
+// ---- management pages under /m/ (docs/dsh_specs/dsh-workspaces-specialists.md, Management UI)
+
+/** Our own pages; DSH has no route under /m, and the gate never passes one to it. */
+export const MANAGE_PAGES = [
+  ['/m/conversations', 'Conversations', 'Every conversation you had in Agent Cloud, newest first.'],
+  ['/m/catalog', 'Skills, MCP & plugins', 'What the platform catalog offers your agents, and which skills are on for you.'],
+]
+
+/** Old addresses of these pages, kept working with a redirect. */
+const MOVED = { '/__gate/conversations': '/m/conversations', '/__gate/catalog': '/m/catalog' }
+
+/** The /m/ index: one card per page. */
+export function manageIndex(req, res) {
+  const cards = MANAGE_PAGES.map(([href, title, text]) => `<a class="card" href="${href}"><span class="h">${escapeHtml(title)}</span><span class="p">${escapeHtml(text)}</span></a>`).join('\n')
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'self'; base-uri 'none'",
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Manage · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:52rem;margin:2.5rem auto;padding:0 1.25rem}
+header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0}
+a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:1rem}.card{display:block;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:1rem 1.1rem;text-decoration:none;color:inherit}
+.card:hover{border-color:#8c959f}.h{display:block;font-weight:600;margin-bottom:.3rem}.p{color:#59636e;font-size:.9rem;line-height:1.4}</style></head>
+<body><main><header><div><h1>Manage Agent Cloud</h1><p class="sub">Your pages beside Agent Cloud.</p></div><a class="btn" href="/">Open Agent Cloud</a></header>
+<div class="grid">${cards}</div></main></body></html>\n`)
+}
+
+function notFound(res) {
+  res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+  res.end('Not found\n')
 }
 
 // ---- proxy -----------------------------------------------------------------
@@ -486,7 +543,19 @@ export function start(cfg = config()) {
       return
     }
     if (email.startsWith('deny:')) return deny(res, email)
-    if (multi && req.method === 'GET' && req.url.split('?')[0] === '/__gate/conversations') {
+    const [path, query] = [req.url.split('?')[0], req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '']
+    if (MOVED[path]) {
+      res.writeHead(308, { location: MOVED[path] + query, 'cache-control': 'no-store' })
+      return res.end()
+    }
+    // Our pages: never DSH's. Only in per-person mode.
+    const ours = path === '/m' || path.startsWith('/m/')
+    if (ours && !multi) return notFound(res)
+    if (ours && (path === '/m' || path === '/m/')) {
+      if (req.method !== 'GET') return notFound(res)
+      return manageIndex(req, res)
+    }
+    if (multi && req.method === 'GET' && path === '/m/conversations') {
       let list
       try {
         list = await router.conversations(email)
@@ -497,7 +566,8 @@ export function start(cfg = config()) {
       if (list.state !== 'ready') return statusPage(req, res, list.state)
       return conversationsPage(req, res, list.conversations)
     }
-    if (multi && req.url.split('?')[0] === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog)
+    if (multi && path === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog)
+    if (ours) return notFound(res)
     let to
     try {
       to = await target(email)
