@@ -54,6 +54,7 @@ verify restart
 
 pilot stop postgres
 fixture databaseOffline
+verify databaseUnavailable
 pilot start postgres
 verify databaseRestart
 

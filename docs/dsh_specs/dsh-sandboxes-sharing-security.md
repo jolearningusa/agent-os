@@ -172,7 +172,9 @@ and a base for sharing and the aggregation UI.
 
 **Slice T1a (session database pilot, no DSH patch).** Run two Docker Compose
 services in a separate project with synthetic fixtures. Keep the existing
-chat and personal conversation page on their current paths.
+chat and personal conversation page on their current paths. The pilot
+uses a fixture-only redaction policy and requires an explicit synthetic
+fixture marker before it scans any files.
 
 | Service | Responsibility |
 |---|---|
@@ -212,8 +214,8 @@ writing JSONL. Rebuilding from the same complete records yields the same
 visible sessions and events.
 
 Expose `GET /health`, `POST /v1/sessions/list`, and
-`POST /v1/sessions/events`. The two data endpoints require authenticated
-service callers and return bounded pages with a continuation cursor. In the
+`POST /v1/sessions/events`. The pilot data endpoints use a distinct bearer credential per synthetic
+owner and return bounded pages with a continuation cursor. In the
 later platform integration, `userd` derives the owner from the gate-verified
 identity and passes only the internal owner ID in the request body. The
 service scopes every lookup by owner and returns the same missing result for
@@ -428,6 +430,17 @@ example `make dsh-sandbox-smoke` (AC-1 to AC-4), `make dsh-guard-smoke`
 (AC-5, AC-6), `make dsh-store-smoke` (AC-7) and `make dsh-share-smoke`
 (AC-8, AC-9). Each prints the commands it runs and their results for the PR
 evidence section.
+
+Run the standalone pilot with:
+
+```sh
+bash scripts/dsh/session-pilot-smoke.sh
+```
+
+The script creates synthetic raw and compressed DSH logs, generates
+temporary credentials, and starts `compose.session-pilot.yaml` under a
+unique project name. It prints each check and removes only its own services
+and test volumes on exit. Docker Compose and OpenSSL are required.
 
 ## Rollout and rollback
 

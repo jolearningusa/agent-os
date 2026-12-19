@@ -48,7 +48,7 @@ function project(lines, id) {
   const [header, ...records] = lines.map(line => JSON.parse(line))
   if (!header || header.type !== 'session' || header.id !== id) throw new Error('invalid session header')
   if (header.origin === 'subagent' || (header.parentSession && header.delegationDepth > 0)) return null
-  const summary = { title: 'New conversation', count: 0, created: date(header.createdAt), status: 'unknown' }
+  const summary = { title: 'New conversation', count: 0, created: date(header.createdAt), status: 'unknown', skippedText: 0 }
   const events = []
   for (const [index, record] of records.entries()) {
     if (!record || typeof record.type !== 'string') throw new Error('invalid session record')
@@ -60,12 +60,14 @@ function project(lines, id) {
       summary.count++
       event.role = 'user'
       event.message = messageText(data.content)
+      if (event.message === null) summary.skippedText++
       events.push(event)
     } else if (type === 'assistant/message' && !data?.interrupted &&
                !data?.message?.content?.some?.(block => block?.type === 'tool-call')) {
       event.role = 'assistant'
       event.message = messageText(data?.message?.content)
-      if (event.message !== null) events.push(event)
+      if (event.message === null) summary.skippedText++
+      else events.push(event)
     } else if (type === 'turn/start' || type === 'turn/end') {
       summary.status = type === 'turn/start' ? 'running' : data?.reason?.kind === 'completed' ? 'completed' : 'ended'
       events.push(event)
@@ -153,7 +155,7 @@ async function save(pool, owner, id, snapshot) {
 
 export async function importFixtures(pool, fixtureRoot, owners) {
   const root = realpathSync(fixtureRoot)
-  const stats = { unreadable: 0 }
+  const stats = { unreadable: 0, skippedText: 0 }
   for (const { owner } of owners) {
     for (const [id, log] of localLogs(root, owner)) {
       let snapshot
@@ -173,6 +175,7 @@ export async function importFixtures(pool, fixtureRoot, owners) {
         continue
       }
       await save(pool, owner, id, snapshot)
+      stats.skippedText += snapshot.summary.skippedText
     }
   }
   return stats

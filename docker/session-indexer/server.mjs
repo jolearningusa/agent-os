@@ -37,17 +37,22 @@ let ready = false
 async function poll() {
   let migrated = false
   let previousUnreadable = 0
+  let previousSkippedText = 0
   for (;;) {
     try {
       if (!migrated) {
         await migrate()
         migrated = true
       }
-      const { unreadable } = await importFixtures(pool, root, owners)
+      const { unreadable, skippedText } = await importFixtures(pool, root, owners)
       if (unreadable !== previousUnreadable && unreadable > 0) {
         console.error('session pilot: unreadable fixtures', unreadable)
       }
+      if (skippedText !== previousSkippedText && skippedText > 0) {
+        console.error('session pilot: skipped message text', skippedText)
+      }
       previousUnreadable = unreadable
+      previousSkippedText = skippedText
       ready = true
     } catch {
       if (ready) console.error('session pilot: import temporarily unavailable')

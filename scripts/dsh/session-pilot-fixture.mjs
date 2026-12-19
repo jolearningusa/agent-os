@@ -117,6 +117,10 @@ const checks = {
     assert.deepEqual(await messages('alice'), [...alice, 'Alice increment', 'Alice while indexer stopped'])
     console.log('PASS service restart: Alice 3 → 4 messages exactly once')
   },
+  async databaseUnavailable() {
+    assert.equal((await request('bob', 'list')).status, 503)
+    console.log('PASS database unavailable: API returns 503 while source logs can still be appended')
+  },
   async databaseRestart() {
     assert.deepEqual(await messages('bob'), [...bob, 'Bob while database stopped'])
     console.log('PASS database restart: Bob 2 → 3 messages exactly once')
