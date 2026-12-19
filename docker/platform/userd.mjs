@@ -79,6 +79,41 @@ export const networkNameFor = (stack, id) => `${stack}-u-${id}`
 /** The stack a person's container belongs to; containers from before the label are the live stack's. */
 export const stackOf = (labels) => labels?.['agent-os.stack'] ?? DEFAULT_STACK
 
+const TEAM_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
+/** Team membership from teams.json. A missing or bad file means no teams. */
+export function readTeams(usersDir) {
+  try {
+    const raw = JSON.parse(readFileSync(join(usersDir, 'teams.json'), 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const teams = {}
+    for (const [slug, value] of Object.entries(raw)) {
+      if (!TEAM_SLUG.test(slug) || !value || typeof value !== 'object') continue
+      const emails = (list) => [...new Set((Array.isArray(list) ? list : [])
+        .map((item) => String(item ?? '').trim().toLowerCase())
+        .filter((item) => item.includes('@')))]
+      const maintainers = emails(value.maintainers)
+      const members = [...new Set([...emails(value.members), ...maintainers])]
+      teams[slug] = { members, maintainers }
+    }
+    return teams
+  } catch {
+    return {}
+  }
+}
+
+/** Team slugs this email belongs to, and the ones it maintains. */
+export function teamsFor(email, teams) {
+  email = String(email ?? '').trim().toLowerCase()
+  const member = []
+  const maintainer = []
+  for (const [slug, team] of Object.entries(teams ?? {})) {
+    if (team.members.includes(email) || team.maintainers.includes(email)) member.push(slug)
+    if (team.maintainers.includes(email)) maintainer.push(slug)
+  }
+  return { teams: member.sort(), maintainer_teams: maintainer.sort() }
+}
+
 // ---- registry: email -> user id ---------------------------------------------
 
 export class Registry {
@@ -182,6 +217,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const catalog = catalogOn()
     const tokenHost = catalogTokenHost(id)
     const base = cfg.modelProxyUrl.replace(/\/$/, '')
+    const membership = teamsFor(registry.emailFor(id), readTeams(cfg.usersDir))
     return {
       Image: cfg.image,
       Env: [
@@ -193,6 +229,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         `DEEPSEEK_SEARCH_BASE_URL=${base}/anthropic/v1`,
         `DEEPSEEK_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
         `AGENT_OS_USER=${id}`,
+        ...membership.teams.length ? [`AGENT_OS_TEAMS=${membership.teams.join(',')}`] : [],
         ...catalog ? [
           `DSH_BUNDLED_SKILL_DIR=${CATALOG_MOUNT}/skills`,
           `DSH_CATALOG_PATCH=${CATALOG_MOUNT}/plugins.patch.yml`,
@@ -338,7 +375,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     email = String(email ?? '').trim().toLowerCase()
     if (!email.includes('@')) return { error: 'bad_request' }
     if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
-    return { id: registry.idFor(email) ?? null }
+    return { id: registry.idFor(email) ?? null, ...teamsFor(email, readTeams(cfg.usersDir)) }
   }
 
   async function stop(id, why) {

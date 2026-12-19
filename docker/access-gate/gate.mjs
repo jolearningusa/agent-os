@@ -263,7 +263,12 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     async whois(email) {
       const got = await call('POST', '/whois', { email })
       if (got.json.error) return { state: got.json.error }
-      return { state: 'ready', id: got.json.id ?? null }
+      return {
+        state: 'ready',
+        id: got.json.id ?? null,
+        teams: Array.isArray(got.json.teams) ? got.json.teams : [],
+        maintainerTeams: Array.isArray(got.json.maintainer_teams) ? got.json.maintainer_teams : [],
+      }
     },
   }
 }
@@ -310,20 +315,28 @@ ${body}</main>
 
 const CATALOG_PATH = '/m/catalog'
 const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
+const TEAM_SLUG = SKILL_SLUG
+const DEFAULT_FOR = new Set(['everyone', 'opt-in', 'none'])
 
 export class CatalogError extends Error {
   constructor(status) { super(`catalogd ${status}`); this.status = status }
 }
 
+const slugList = (items) => (Array.isArray(items) ? items : []).filter((item) => TEAM_SLUG.test(item))
+
 /** catalogd calls on behalf of one person; identity comes from the gate, never the browser. */
 export function catalogClient(cfg, fetchImpl = fetch) {
-  const call = async (method, path, id, body) => {
+  const call = async (method, path, who, body) => {
+    const teams = slugList(who.teams).join(',')
+    const maintainers = slugList(who.maintainerTeams).join(',')
     const res = await fetchImpl(`${cfg.catalogdUrl}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${cfg.catalogdToken}`,
-        'x-agent-os-user': id,
+        'x-agent-os-user': who.id,
         'x-agent-os-role': 'user',
+        ...(teams ? { 'x-agent-os-teams': teams } : {}),
+        ...(maintainers ? { 'x-agent-os-maintainer-teams': maintainers } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -331,15 +344,36 @@ export function catalogClient(cfg, fetchImpl = fetch) {
     })
     const text = await res.text()
     if (!res.ok) throw new CatalogError(res.status)
-    return text ? JSON.parse(text) : {}
+    if (res.status === 204 || !text) return {}
+    return JSON.parse(text)
   }
   const person = (id) => `/people/${encodeURIComponent(id)}`
   return {
-    async view(id) {
-      const [list, enabled] = await Promise.all([call('GET', '/entries?limit=200', id), call('GET', `${person(id)}/enabled`, id)])
-      return { entries: Array.isArray(list.entries) ? list.entries : [], enabled }
+    async view(who) {
+      const [list, enabled] = await Promise.all([
+        call('GET', '/entries?limit=200', who),
+        call('GET', `${person(who.id)}/enabled`, who),
+      ])
+      const published = {}
+      for (const team of slugList(who.maintainerTeams)) {
+        const got = await call('GET', `/teams/${encodeURIComponent(team)}/plugins`, who)
+        published[team] = Array.isArray(got.plugins) ? got.plugins : []
+      }
+      return {
+        entries: Array.isArray(list.entries) ? list.entries : [],
+        enabled,
+        teams: slugList(who.teams),
+        maintainerTeams: slugList(who.maintainerTeams),
+        published,
+      }
     },
-    set(id, skill, on) { return call('POST', `${person(id)}/${on ? 'enable' : 'disable'}`, id, { name: skill }) },
+    set(who, skill, on) { return call('POST', `${person(who.id)}/${on ? 'enable' : 'disable'}`, who, { name: skill }) },
+    publish(who, team, body) { return call('POST', `/teams/${encodeURIComponent(team)}/plugins`, who, body) },
+    update(who, team, name, body) { return call('PUT', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}`, who, body) },
+    unpublish(who, team, name) { return call('DELETE', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}`, who) },
+    rollback(who, team, name, version) {
+      return call('POST', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}/rollback`, who, { version })
+    },
   }
 }
 
@@ -372,11 +406,44 @@ const SECTIONS = [
 /** True when Agent Cloud shows the page inside its own window (no navigation of ours). */
 export const embedded = (req) => new URL(req.url, 'http://gate').searchParams.get('embed') === '1'
 
+/** Team Publishing forms for teams this person maintains. */
+function publishPanel(self, maintainerTeams, published) {
+  if (!maintainerTeams.length) return ''
+  const blocks = maintainerTeams.map((team) => {
+    const plugins = published?.[team] ?? []
+    const rows = plugins.length ? plugins.map((plugin) => {
+      const name = escapeHtml(plugin.name ?? '')
+      const versions = (plugin.revisions ?? []).filter((rev) => rev.lifecycle === 'installed').map((rev) => Number(rev.version)).filter((n) => Number.isInteger(n) && n > 0)
+      const rollback = versions.length
+        ? `<form method="post" action="${self}"><input type="hidden" name="action" value="rollback"><input type="hidden" name="team" value="${escapeHtml(team)}"><input type="hidden" name="name" value="${name}"><label>Roll back <select name="version">${versions.map((n) => `<option value="${n}">v${n}</option>`).join('')}</select></label><button type="submit">Roll back</button></form>`
+        : ''
+      return `<li><div class="t"><span class="name">${name}</span><span class="slug">${escapeHtml(plugin.kind ?? 'skill')}</span>`
+        + `<span class="tier">${escapeHtml(String(plugin.lifecycle ?? ''))}</span>`
+        + `<p class="d">Active version ${escapeHtml(plugin.active_version ?? 'none')} · ${escapeHtml(plugin.default_for ?? 'opt-in')}</p></div>`
+        + `<div class="a">${rollback}<form method="post" action="${self}"><input type="hidden" name="action" value="unpublish"><input type="hidden" name="team" value="${escapeHtml(team)}"><input type="hidden" name="name" value="${name}"><button type="submit">Unpublish</button></form></div></li>`
+    }).join('\n') : '<p class="none">No team plugins published yet.</p>'
+    const list = plugins.length ? `<ul>${rows}</ul>` : rows
+    return `<section><h2>Team ${escapeHtml(team)} <span class="count">${plugins.length}</span></h2>`
+      + `<p class="blurb">Publish a skill for this team. Hooks and MCP servers stay off this form.</p>${list}`
+      + `<form class="publish" method="post" action="${self}"><input type="hidden" name="action" value="publish"><input type="hidden" name="team" value="${escapeHtml(team)}">`
+      + `<label>Name <input name="name" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
+      + `<label>Default <select name="default_for"><option value="opt-in">opt-in</option><option value="everyone">everyone</option><option value="none">none</option></select></label>`
+      + `<label>SKILL.md <textarea name="skill_md" rows="8" required></textarea></label>`
+      + `<button type="submit">Publish skill</button></form>`
+      + `<form class="publish" method="post" action="${self}"><input type="hidden" name="action" value="update"><input type="hidden" name="team" value="${escapeHtml(team)}">`
+      + `<label>Update name <input name="name" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
+      + `<label>Default <select name="default_for"><option value="opt-in">opt-in</option><option value="everyone">everyone</option><option value="none">none</option></select></label>`
+      + `<label>SKILL.md <textarea name="skill_md" rows="6" required></textarea></label>`
+      + `<button type="submit">Publish new revision</button></form></section>`
+  }).join('\n')
+  return `<h2 class="pub">Team publishing</h2>${blocks}`
+}
+
 /** The person's catalog: an HTML page for a browser, JSON otherwise. */
-export function catalogPage(req, res, { entries, enabled }) {
+export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {} }) {
   if (!(req.headers.accept ?? '').includes('text/html')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify({ entries, enabled }) + '\n')
+    res.end(JSON.stringify({ entries, enabled, teams, maintainer_teams: maintainerTeams, published }) + '\n')
     return
   }
   const embed = embedded(req)
@@ -419,10 +486,14 @@ ul{list-style:none;margin:0;padding:0;background:#fff;border:1px solid #e5e8eb;b
 .state{font-size:.8rem;font-weight:600;border-radius:1rem;padding:.1rem .55rem}.on{background:#dafbe1;color:#116329}.off{background:#eef0f2;color:#59636e}
 button{font:inherit;font-size:.85rem;padding:.35rem .7rem;border-radius:.45rem;border:1px solid #d0d7de;background:#fff;cursor:pointer}button:hover{background:#f3f4f6}
 .fixed{color:#59636e;font-size:.85rem}.note{color:#59636e;font-size:.85rem;margin-top:1rem}
+.pub{margin:2rem 0 .75rem}form.publish{display:flex;flex-direction:column;gap:.45rem;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:.9rem 1rem;margin:.75rem 0}
+form.publish label{display:flex;flex-direction:column;gap:.2rem;font-size:.85rem;color:#424a53}form.publish input,form.publish select,form.publish textarea{font:inherit;padding:.35rem .5rem;border:1px solid #d0d7de;border-radius:.4rem}
+li form{display:inline-flex;margin-left:.4rem}
 @media (prefers-color-scheme: dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off{background:#21262d;color:#8b949e}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}}</style></head>
 <body><main><header><div><h1>Skills, MCP &amp; plugins</h1><p class="sub">What the platform catalog offers your agents. Switch a skill off to keep it out of your agents' skill list.</p></div>
 ${nav}</header>
 ${groups}
+${publishPanel(self, maintainerTeams, published)}
 <p class="note">Your choices are saved now. Agent Cloud starts following them when per-person skills are switched on; until then every catalog skill stays available.</p></main>
 </body></html>\n`)
 }
@@ -456,21 +527,59 @@ async function handleCatalog(req, res, email, router, catalog) {
   if (who.state !== 'ready') return statusPage(req, res, who.state)
   if (!who.id) return statusPage(req, res, 'no_workspace')
   try {
+    const identity = { id: who.id, teams: who.teams ?? [], maintainerTeams: who.maintainerTeams ?? [] }
     if (req.method === 'POST') {
       if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the catalog page.')
-      const form = new URLSearchParams(await readSmallBody(req))
-      const skill = form.get('skill') ?? ''
-      const on = form.get('on')
-      if (skill.length > 64 || !SKILL_SLUG.test(skill) || (on !== '1' && on !== '0')) return send(400, 'Bad request')
-      await catalog.set(who.id, skill, on === '1')
-      console.log(`access-gate: catalog ${who.id} ${on === '1' ? 'enable' : 'disable'} ${skill}`)
-      res.writeHead(303, { location: embedded(req) ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH, 'cache-control': 'no-store' })
-      return res.end()
+      const raw = await readSmallBody(req, 65536)
+      const form = new URLSearchParams(raw)
+      const action = form.get('action') || 'switch'
+      const redirect = () => {
+        res.writeHead(303, { location: embedded(req) ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH, 'cache-control': 'no-store' })
+        return res.end()
+      }
+      if (action === 'switch') {
+        if (raw.length > 4096) return send(413, 'Request too large')
+        const skill = form.get('skill') ?? ''
+        const on = form.get('on')
+        if (skill.length > 64 || !SKILL_SLUG.test(skill) || (on !== '1' && on !== '0')) return send(400, 'Bad request')
+        await catalog.set(identity, skill, on === '1')
+        console.log(`access-gate: catalog ${who.id} ${on === '1' ? 'enable' : 'disable'} ${skill}`)
+        return redirect()
+      }
+      const team = form.get('team') ?? ''
+      const name = form.get('name') ?? ''
+      if (!TEAM_SLUG.test(team) || !(identity.maintainerTeams ?? []).includes(team)) return send(403, 'Forbidden: you do not maintain that team.')
+      if (name.length > 64 || !SKILL_SLUG.test(name)) return send(400, 'Bad request')
+      if (action === 'unpublish') {
+        await catalog.unpublish(identity, team, name)
+        console.log(`access-gate: catalog ${who.id} unpublish ${team}/${name}`)
+        return redirect()
+      }
+      if (action === 'rollback') {
+        const version = Number(form.get('version'))
+        if (!Number.isInteger(version) || version < 1) return send(400, 'Bad request')
+        await catalog.rollback(identity, team, name, version)
+        console.log(`access-gate: catalog ${who.id} rollback ${team}/${name}`)
+        return redirect()
+      }
+      if (action === 'publish' || action === 'update') {
+        const skillMd = form.get('skill_md') ?? ''
+        const defaultFor = form.get('default_for') || 'opt-in'
+        if (!skillMd.trim() || !DEFAULT_FOR.has(defaultFor)) return send(400, 'Bad request')
+        const body = { name, kind: 'skill', skill_md: skillMd, default_for: defaultFor }
+        if (action === 'publish') await catalog.publish(identity, team, body)
+        else await catalog.update(identity, team, name, body)
+        console.log(`access-gate: catalog ${who.id} ${action} ${team}/${name}`)
+        return redirect()
+      }
+      return send(400, 'Bad request')
     }
-    return catalogPage(req, res, await catalog.view(who.id))
+    return catalogPage(req, res, await catalog.view(identity))
   } catch (err) {
     if (err.status === 413) return send(413, 'Request too large')
     if (err.status === 404) return send(404, 'That catalog item cannot be switched.')
+    if (err.status === 403) return send(403, 'Forbidden')
+    if (err.status === 409) return send(409, 'That team plugin name is already taken or clashes with a git-backed entry.')
     console.error(`access-gate: catalog: ${err.message}`)
     return statusPage(req, res, 'catalog_unavailable')
   }

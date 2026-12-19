@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { catalogPage, sameOrigin, skillSwitch, start as startGate } from '../access-gate/gate.mjs'
-import { createUserd } from './userd.mjs'
+import { createUserd, readTeams, teamsFor } from './userd.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 const closers = []
@@ -44,8 +44,8 @@ test('userd /whois gives the id, never registers anyone and never touches Docker
   const call = (email, token = 't') => fetch(`http://127.0.0.1:${port}/whois`, {
     method: 'POST', body: JSON.stringify({ email }), headers: { authorization: `Bearer ${token}` },
   })
-  assert.deepEqual(await (await call(' Alice-Test@example.com ')).json(), { id: alice })
-  assert.deepEqual(await (await call('new-test@example.com')).json(), { id: null })
+  assert.deepEqual(await (await call(' Alice-Test@example.com ')).json(), { id: alice, teams: [], maintainer_teams: [] })
+  assert.deepEqual(await (await call('new-test@example.com')).json(), { id: null, teams: [], maintainer_teams: [] })
   assert.equal(u.registry.idFor('new-test@example.com'), undefined, 'asking does not register')
   assert.equal((await call('alice-test@example.com', 'wrong')).status, 401)
   assert.equal((await call('not-an-email')).status, 400)
@@ -55,6 +55,40 @@ test('userd /whois gives the id, never registers anyone and never touches Docker
 test('userd /whois applies the allow-list', () => {
   const { u } = userd({ allowedEmails: ['alice-test@example.com'] })
   assert.deepEqual(u.whois('eve-test@example.com'), { error: 'not_invited' })
+})
+
+test('teams.json names members and maintainers; a bad file means no teams', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'teams-'))
+  writeFileSync(join(dir, 'teams.json'), JSON.stringify({
+    research: { members: ['Bob-Test@example.com'], maintainers: ['Alice-Test@example.com'] },
+    'Bad Team': { members: ['alice-test@example.com'] },
+  }))
+  const teams = readTeams(dir)
+  assert.deepEqual(teamsFor('alice-test@example.com', teams), { teams: ['research'], maintainer_teams: ['research'] })
+  assert.deepEqual(teamsFor('bob-test@example.com', teams), { teams: ['research'], maintainer_teams: [] })
+  writeFileSync(join(dir, 'teams.json'), '{')
+  assert.deepEqual(readTeams(dir), {})
+})
+
+test('userd /whois returns team membership from teams.json', async () => {
+  const usersDir = mkdtempSync(join(tmpdir(), 'userd-teams-'))
+  writeFileSync(join(usersDir, 'teams.json'), JSON.stringify({
+    research: { members: ['bob-test@example.com'], maintainers: ['alice-test@example.com'] },
+  }))
+  const { u } = userd({ usersDir })
+  const alice = u.registry.create('alice-test@example.com')
+  u.registry.create('bob-test@example.com')
+  const port = await listen(u.server)
+  closers.push(() => u.server.close())
+  const call = (email) => fetch(`http://127.0.0.1:${port}/whois`, {
+    method: 'POST', body: JSON.stringify({ email }), headers: { authorization: 'Bearer t' },
+  })
+  assert.deepEqual(await (await call('alice-test@example.com')).json(), {
+    id: alice, teams: ['research'], maintainer_teams: ['research'],
+  })
+  assert.deepEqual(await (await call('bob-test@example.com')).json(), {
+    id: u.registry.idFor('bob-test@example.com'), teams: ['research'], maintainer_teams: [],
+  })
 })
 
 // ---- page pieces ----------------------------------------------------------------
@@ -142,19 +176,57 @@ async function rig() {
     if (req.url.endsWith('/activity')) { res.statusCode = 204; return res.end() }
     const { email } = JSON.parse(body)
     if (email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
-    res.end(JSON.stringify({ id: email === 'new-test@example.com' ? null : 'uaaaaaaaaaaaa' }))
+    const known = email !== 'new-test@example.com'
+    res.end(JSON.stringify({
+      id: known ? 'uaaaaaaaaaaaa' : null,
+      teams: known ? ['research'] : [],
+      maintainer_teams: email === 'alice-test@example.com' ? ['research'] : [],
+    }))
   })
-  const state = { enabled: [], disabled: [], down: false }
+  const state = { enabled: [], disabled: [], down: false, plugins: [] }
   const catalogdAsked = []
   const fakeCatalogd = http.createServer(async (req, res) => {
     let body = ''
     for await (const c of req) body += c
-    catalogdAsked.push({ method: req.method, url: req.url, auth: req.headers.authorization, user: req.headers['x-agent-os-user'], role: req.headers['x-agent-os-role'], body })
+    catalogdAsked.push({
+      method: req.method, url: req.url, auth: req.headers.authorization, user: req.headers['x-agent-os-user'],
+      role: req.headers['x-agent-os-role'], teams: req.headers['x-agent-os-teams'],
+      maintainers: req.headers['x-agent-os-maintainer-teams'], body,
+    })
     if (state.down) { res.statusCode = 503; return res.end('{"error":"catalog unavailable"}') }
     if (req.url.startsWith('/entries')) return res.end(JSON.stringify({ total: 2, entries: [skill('spec-writer'), skill('tax-helper', { default_for: 'opt-in' })] }))
     if (req.url === '/people/uaaaaaaaaaaaa/enabled') {
       const skills = ['spec-writer', ...state.enabled].filter((s) => !state.disabled.includes(s))
       return res.end(JSON.stringify({ enabled: state.enabled, disabled: state.disabled, skills }))
+    }
+    if (req.method === 'GET' && req.url === '/teams/research/plugins') {
+      return res.end(JSON.stringify({ plugins: state.plugins }))
+    }
+    if (req.method === 'POST' && req.url === '/teams/research/plugins') {
+      const bodyJson = JSON.parse(body)
+      if (state.plugins.some((p) => p.name === bodyJson.name)) { res.statusCode = 409; return res.end('{"error":"plugin already exists"}') }
+      state.plugins.push({ name: bodyJson.name, kind: 'skill', active_version: 1, lifecycle: 'installed', default_for: bodyJson.default_for, revisions: [{ version: 1, lifecycle: 'installed' }] })
+      res.statusCode = 201
+      return res.end(JSON.stringify({ name: bodyJson.name, version: 1 }))
+    }
+    const teamWrite = req.url.match(/^\/teams\/research\/plugins\/([^/]+)(?:\/(rollback))?$/)
+    if (teamWrite) {
+      const plugin = state.plugins.find((p) => p.name === teamWrite[1])
+      if (!plugin) { res.statusCode = 404; return res.end('{"error":"not found"}') }
+      if (req.method === 'DELETE') {
+        state.plugins = state.plugins.filter((p) => p.name !== teamWrite[1])
+        res.statusCode = 204
+        return res.end()
+      }
+      if (req.method === 'PUT') {
+        plugin.revisions.push({ version: plugin.revisions.length + 1, lifecycle: 'installed' })
+        plugin.active_version = plugin.revisions.length
+        return res.end(JSON.stringify({ name: plugin.name, version: plugin.active_version }))
+      }
+      if (req.method === 'POST' && teamWrite[2] === 'rollback') {
+        plugin.active_version = JSON.parse(body).version
+        return res.end(JSON.stringify({ name: plugin.name, version: plugin.active_version }))
+      }
     }
     const m = req.url.match(/^\/people\/uaaaaaaaaaaaa\/(enable|disable)$/)
     if (m) {
@@ -205,7 +277,11 @@ test('gate shows the person\'s catalog with the person\'s id from userd and the 
     assert.equal(call.auth, 'Bearer cat-token')
     assert.equal(call.user, 'uaaaaaaaaaaaa', 'userd id, never the email')
     assert.equal(call.role, 'user')
+    assert.equal(call.teams, 'research')
+    assert.equal(call.maintainers, 'research')
   }
+  assert.match(html, /Team publishing/)
+  assert.match(html, /Publish skill/)
   const json = await (await get('alice-test@example.com', 'application/json')).json()
   assert.deepEqual(json.enabled.skills, ['spec-writer'])
 })
@@ -245,6 +321,50 @@ test('gate refuses cross-site posts, bad input and people without access', async
   const down = await get('alice-test@example.com')
   assert.equal(down.status, 503)
   assert.match(await down.text(), /catalog is unavailable/)
+})
+
+test('a maintainer can publish, revise, roll back and unpublish a team skill', async () => {
+  const { get, post, state, catalogdAsked } = await rig()
+  const skillMd = '---\nname: team-notes\ndescription: Notes\n---\nWrite notes.\n'
+  const published = await post('alice-test@example.com', {
+    action: 'publish', team: 'research', name: 'team-notes', skill_md: skillMd, default_for: 'opt-in',
+  })
+  assert.equal(published.status, 303)
+  assert.equal(state.plugins[0].name, 'team-notes')
+  const sent = catalogdAsked.at(-1)
+  assert.equal(sent.method, 'POST')
+  assert.equal(sent.url, '/teams/research/plugins')
+  assert.equal(sent.maintainers, 'research')
+  assert.equal(JSON.parse(sent.body).skill_md, skillMd)
+  const page = await (await get('alice-test@example.com')).text()
+  assert.match(page, /team-notes/)
+  assert.equal((await post('alice-test@example.com', {
+    action: 'update', team: 'research', name: 'team-notes', skill_md: skillMd, default_for: 'everyone',
+  })).status, 303)
+  assert.equal(state.plugins[0].active_version, 2)
+  assert.equal((await post('alice-test@example.com', {
+    action: 'rollback', team: 'research', name: 'team-notes', version: '1',
+  })).status, 303)
+  assert.equal(state.plugins[0].active_version, 1)
+  assert.equal((await post('alice-test@example.com', {
+    action: 'unpublish', team: 'research', name: 'team-notes',
+  })).status, 303)
+  assert.deepEqual(state.plugins, [])
+})
+
+test('a member who is not a maintainer cannot publish, and a missing team is refused', async () => {
+  const { get, post, catalogdAsked } = await rig()
+  const before = catalogdAsked.length
+  assert.equal((await post('bob-test@example.com', {
+    action: 'publish', team: 'research', name: 'team-notes', skill_md: '---\nname: team-notes\n---\nHi\n', default_for: 'opt-in',
+  })).status, 403)
+  assert.equal((await post('alice-test@example.com', {
+    action: 'publish', team: 'other', name: 'team-notes', skill_md: '---\nname: team-notes\n---\nHi\n', default_for: 'opt-in',
+  })).status, 403)
+  assert.equal(catalogdAsked.filter((call) => String(call.url).startsWith('/teams/') && call.method !== 'GET').length, 0)
+  const memberPage = await (await get('bob-test@example.com')).text()
+  assert.doesNotMatch(memberPage, /Team publishing/)
+  assert.ok(catalogdAsked.length >= before)
 })
 
 test('without catalogd the gate answers the page itself instead of passing it to DSH', async () => {
