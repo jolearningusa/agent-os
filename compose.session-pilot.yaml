@@ -1,0 +1,45 @@
+# Standalone synthetic-only session import pilot. See the DSH session store spec.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: session_pilot
+      POSTGRES_PASSWORD_FILE: /run/secrets/db-admin
+    secrets: [db-admin, db-app]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./docker/session-indexer/init-db.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d session_pilot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [pilot]
+  session-indexer:
+    build:
+      context: .
+      dockerfile: docker/session-indexer/Dockerfile
+    environment:
+      PGHOST: postgres
+      PGDATABASE: session_pilot
+      PGUSER: session_indexer
+    secrets: [db-app, owners]
+    volumes:
+      - ${SESSION_PILOT_INPUT:?set SESSION_PILOT_INPUT}:/fixtures:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    networks: [pilot]
+secrets:
+  db-admin:
+    file: ${SESSION_PILOT_DB_ADMIN:?set SESSION_PILOT_DB_ADMIN}
+  db-app:
+    file: ${SESSION_PILOT_DB_APP:?set SESSION_PILOT_DB_APP}
+  owners:
+    file: ${SESSION_PILOT_OWNERS:?set SESSION_PILOT_OWNERS}
+networks:
+  pilot:
+    internal: true
+volumes:
+  pg-data:
