@@ -222,6 +222,12 @@ async function rig() {
     enabled: [], disabled: [], down: false, plugins: [],
     sources: [], installs: [], updates: [], requests: [],
     sourcePlugins: {},
+    discovered: [{
+      id: 'plugin/anthropic-skills/document-skills', slug: 'document-skills', title: 'document-skills', kind: 'plugin',
+      description: 'Office <documents>', trust_tier: 'official_directory', lifecycle: 'discovered',
+      components: { skills: ['xlsx', 'docx', 'pptx', 'pdf'], mcp_servers: [] },
+      sources: [{ registry_id: 'anthropic-skills', repo: 'https://github.com/anthropics/skills.git' }],
+    }],
   }
   const catalogdAsked = []
   const fakeCatalogd = http.createServer(async (req, res) => {
@@ -233,7 +239,24 @@ async function rig() {
       maintainers: req.headers['x-agent-os-maintainer-teams'], body,
     })
     if (state.down) { res.statusCode = 503; return res.end('{"error":"catalog unavailable"}') }
+    if (req.url.startsWith('/entries?') && new URL(req.url, 'http://c').searchParams.get('lifecycle') === 'discovered') {
+      return res.end(JSON.stringify({ total: state.discovered.length + 40, entries: state.discovered }))
+    }
     if (req.url.startsWith('/entries')) return res.end(JSON.stringify({ total: 2, entries: [skill('spec-writer'), skill('tax-helper', { default_for: 'opt-in' })] }))
+    if (req.method === 'GET' && req.url === '/registries') {
+      return res.end(JSON.stringify({ registries: [
+        { id: 'anthropic-skills', title: 'Anthropic Agent Skills', enabled: true, snapshot_present: true, entry_count: 5 },
+        { id: 'glama', title: 'Glama', enabled: false, snapshot_present: false, entry_count: 0 },
+      ] }))
+    }
+    if (req.method === 'POST' && req.url === '/requests') {
+      const { entry_id: entryId } = JSON.parse(body)
+      if (!state.discovered.some((e) => e.id === entryId)) { res.statusCode = 404; return res.end('{"error":"catalog entry not found"}') }
+      const row = { id: `req-${state.requests.length + 1}`, entry_id: entryId, status: 'pending', requested_by: req.headers['x-agent-os-user'] }
+      state.requests.push(row)
+      res.statusCode = 201
+      return res.end(JSON.stringify(row))
+    }
     if (req.url === '/people/uaaaaaaaaaaaa/enabled') {
       const skills = ['spec-writer', ...state.enabled].filter((s) => !state.disabled.includes(s))
       return res.end(JSON.stringify({ enabled: state.enabled, disabled: state.disabled, skills }))
@@ -594,6 +617,53 @@ test('a non-admin cannot run admin catalog actions, and sees only their own requ
   assert.doesNotMatch(page, /Admin catalog/)
   assert.match(page, /external\/acme\/notes/)
   assert.doesNotMatch(page, /external\/acme\/other/)
+})
+
+test('everyone sees Discover: public registry items, searchable and paged through catalogd', async () => {
+  const { raw, catalogdAsked } = await rig()
+  const page = await raw('/m/catalog?q=docs&kind=plugin&page=2')
+  assert.equal(page.status, 200)
+  const html = await page.text()
+  assert.match(html, /id="discover">Discover <span class="count">41</)
+  assert.match(html, /Anthropic Agent Skills <b>5<\/b>/)
+  assert.doesNotMatch(html, /Glama/, 'only registries that synced')
+  assert.match(html, /4 skills: xlsx, docx, pptx, pdf/)
+  assert.match(html, /Office &#60;documents&#62;/)
+  assert.match(html, /github\.com\/anthropics\/skills</)
+  assert.match(html, /value="docs"/)
+  assert.match(html, /<option value="plugin" selected>/)
+  assert.match(html, /Page 2 of 2/)
+  assert.match(html, /\?q=docs&#38;kind=plugin#discover">← Previous/)
+  const asked = catalogdAsked.find((c) => c.url.includes('lifecycle=discovered'))
+  const params = new URL(asked.url, 'http://c').searchParams
+  assert.deepEqual([params.get('q'), params.get('kind'), params.get('limit'), params.get('offset')], ['docs', 'plugin', '25', '25'])
+  assert.equal(asked.role, 'user')
+  const odd = await raw('/m/catalog?kind=../x&page=-3')
+  assert.equal(odd.status, 200)
+  const oddAsked = catalogdAsked.filter((c) => c.url.includes('lifecycle=discovered')).at(-1)
+  assert.equal(new URL(oddAsked.url, 'http://c').searchParams.get('kind'), null)
+  assert.equal(new URL(oddAsked.url, 'http://c').searchParams.get('offset'), '0')
+})
+
+test('a person requests a discovered item, goes back to the same search, and sees it as requested', async () => {
+  const { get, post, raw, state, catalogdAsked } = await rig()
+  const id = 'plugin/anthropic-skills/document-skills'
+  const done = await post('alice-test@example.com', { action: 'request', entry_id: id, back: '/m/catalog?q=docs&page=2&evil=1' })
+  assert.equal(done.status, 303)
+  assert.equal(done.headers.get('location'), '/m/catalog?q=docs&page=2#discover')
+  const sent = catalogdAsked.at(-1)
+  assert.deepEqual([sent.method, sent.url, JSON.parse(sent.body), sent.user], ['POST', '/requests', { entry_id: id }, 'uaaaaaaaaaaaa'])
+  assert.equal(state.requests[0].requested_by, 'uaaaaaaaaaaaa')
+  const html = await (await raw('/m/catalog')).text()
+  assert.match(html, /<span class="state on">Requested<\/span>/)
+  const inside = await post('alice-test@example.com', { action: 'request', entry_id: id }, { 'sec-fetch-site': 'same-origin' }, '?embed=1')
+  assert.equal(inside.headers.get('location'), '/m/catalog?embed=1#discover')
+  const before = catalogdAsked.length
+  assert.equal((await post('alice-test@example.com', { action: 'request', entry_id: '../../etc/passwd' })).status, 400)
+  assert.equal((await post('alice-test@example.com', { action: 'request', entry_id: id }, { 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal(catalogdAsked.length, before, 'nothing reached catalogd')
+  assert.equal((await post('alice-test@example.com', { action: 'request', entry_id: 'plugin/x/gone' })).status, 404)
+  assert.ok(get)
 })
 
 test('without catalogd the gate answers the page itself instead of passing it to DSH', async () => {
