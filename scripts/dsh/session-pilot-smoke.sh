@@ -72,7 +72,8 @@ if [[ $(sql "SELECT count(*) FROM session_pilot.session_events WHERE message ~ '
   echo "Unexpected fixture content in Postgres" >&2
   exit 1
 fi
-if pilot logs session-indexer | grep -Eq 'tok_|@example.invalid|hidden-thought|tool-secret|unmarked-body'; then
+pilot logs session-indexer > "$root/service.log" 2>&1
+if grep -Eq 'tok_|@example.invalid|hidden-thought|tool-secret|unmarked-body' "$root/service.log"; then
   echo "Unexpected fixture content in service logs" >&2
   exit 1
 fi

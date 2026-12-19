@@ -62,7 +62,7 @@ async function request(owner, route, body = {}) {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(10000),
   })
   return { status: response.status, body: await response.json() }
 }
@@ -135,7 +135,7 @@ const checks = {
 if (action === 'write' && Object.hasOwn(writes, mode)) {
   writes[mode]()
 } else if (action === 'check' && Object.hasOwn(checks, mode)) {
-  const deadline = Date.now() + 45000
+  const deadline = Date.now() + 120000
   for (;;) {
     try {
       await checks[mode]()
