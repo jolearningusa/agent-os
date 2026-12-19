@@ -9,7 +9,8 @@ Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in Rust;
 load `@jolearningusa/dsh-catalog` into the web profile; C1b enable/disable
 routes on the loopback forwarder); amended 2026-12-19 (C3 pin, team
-membership file, and the Team Publishing panel on `/m/catalog`).
+membership file, and the Team Publishing panel on `/m/catalog`;
+admin identity, sources, updates, approve, and install-request screens).
 
 ## Terms
 
@@ -518,9 +519,8 @@ how the platform uses it.
   page to **Harness plugins** (English; Chinese "Harness 插件"), matching
   this spec's terms, so people do not confuse the two. Other languages keep
   DSH's text.
-  - Admin roles, sources, install requests and quarantined-revision
-    approval are not on this page; admins use `catalogd`'s API until they
-    are added.
+  - Admin screens for sources, updates, approve, and install requests
+    are specified below.
   - Until W2 switches `DSH_BUNDLED_SKILL_DIR` to `.catalog-skills`, people's
     DSH still loads every catalog skill: the page stores the choice and
     keeps the links, and says so.
@@ -548,6 +548,36 @@ how the platform uses it.
   ![Catalog page with the empty Team Publishing form](img/catalog-publish-empty.png)
 
   ![Catalog page after publishing team-notes](img/catalog-publish-listed.png)
+
+- **Admin identity (2026-12-19):** `userd` reads
+  `<PLATFORM_USERS_DIR>/admins.json` on each lookup. The file is a JSON
+  array of emails. A missing or unreadable file means nobody is an admin.
+  Emails are lowercased. `POST /whois` also returns `admin` (boolean) and,
+  when `admin` is true, `admin_teams` (every team slug in `teams.json`).
+  The gate sends `X-Agent-OS-Role: admin` only when `whois` says the
+  signed-in person is an admin. The browser never chooses the role. The
+  DSH loopback forwarder still forces `user`.
+- **Admin catalog screens:** when the caller is an admin, `/m/catalog`
+  shows these sections under Team Publishing.
+  - **Sources:** `GET /sources`, a form to `POST /sources` (`id`, `url`,
+    optional `ref`), refresh, delete, and for each source the plugins
+    from `GET /sources/{id}/plugins` with an install form (`plugin`,
+    40-hex `commit`). Install of a plugin with hooks, `.mcp.json`, or a
+    harness plugin first returns catalogd's confirmation payload; the
+    page shows that payload and a second post with `confirm_hooks=1`.
+  - **Updates:** `GET /updates` lists installed vs available SHA, commit
+    subjects, changed files, and whether hooks or MCP changed. Upgrade
+    posts `POST /plugins/{name}/upgrade {commit}`; rollback posts
+    `POST /plugins/{name}/rollback`. Neither happens automatically.
+  - **Approve:** for each team in `admin_teams`, quarantined Path B
+    revisions from `GET /teams/{team}/plugins` get an Approve form that
+    posts `POST /teams/{team}/plugins/{name}/approve {version}`.
+  - **Install requests:** every signed-in person sees `GET /requests`
+    (own rows). An admin sees every row. There is no deny route; an
+    admin fulfills a request by installing the pinned source plugin.
+  Admin posts are same-origin, names are kebab-case, and the body limit
+  is 64 KB. Catalog text is HTML-escaped. Source refresh and install
+  may take up to 60 seconds.
 
 ## Harness plugins: register, search, install (W5)
 
@@ -1006,7 +1036,8 @@ Each slice is one PR to `main`, deployed to staging by the existing workflow
 before the live site. The `llm-agents` pin that contains
 `@jolearningusa/dsh-catalog` also loads that bundle into the web profile
 (AC-17). The `catalogd` compose service and the first `/m/catalog` page
-are on `main`. This change bumps the pin to C3 and adds team publishing.
+are on `main`. C3 team publishing is on `main`. This change adds the
+admin catalog screens.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
