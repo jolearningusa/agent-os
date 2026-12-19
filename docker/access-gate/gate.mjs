@@ -268,6 +268,8 @@ export function userdRouter(cfg, fetchImpl = fetch) {
         id: got.json.id ?? null,
         teams: Array.isArray(got.json.teams) ? got.json.teams : [],
         maintainerTeams: Array.isArray(got.json.maintainer_teams) ? got.json.maintainer_teams : [],
+        admin: got.json.admin === true,
+        adminTeams: Array.isArray(got.json.admin_teams) ? got.json.admin_teams : [],
       }
     },
   }
@@ -317,16 +319,22 @@ const CATALOG_PATH = '/m/catalog'
 const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const TEAM_SLUG = SKILL_SLUG
 const DEFAULT_FOR = new Set(['everyone', 'opt-in', 'none'])
+const COMMIT_SHA = /^[0-9a-f]{40}$/i
+const ADMIN_ACTIONS = new Set(['add-source', 'delete-source', 'refresh-source', 'install', 'upgrade', 'rollback-plugin', 'approve'])
 
 export class CatalogError extends Error {
-  constructor(status) { super(`catalogd ${status}`); this.status = status }
+  constructor(status, payload) {
+    super(`catalogd ${status}`)
+    this.status = status
+    this.payload = payload
+  }
 }
 
 const slugList = (items) => (Array.isArray(items) ? items : []).filter((item) => TEAM_SLUG.test(item))
 
 /** catalogd calls on behalf of one person; identity comes from the gate, never the browser. */
 export function catalogClient(cfg, fetchImpl = fetch) {
-  const call = async (method, path, who, body) => {
+  const call = async (method, path, who, body, timeoutMs = 5000) => {
     const teams = slugList(who.teams).join(',')
     const maintainers = slugList(who.maintainerTeams).join(',')
     const res = await fetchImpl(`${cfg.catalogdUrl}${path}`, {
@@ -334,18 +342,20 @@ export function catalogClient(cfg, fetchImpl = fetch) {
       headers: {
         authorization: `Bearer ${cfg.catalogdToken}`,
         'x-agent-os-user': who.id,
-        'x-agent-os-role': 'user',
+        'x-agent-os-role': who.admin ? 'admin' : 'user',
         ...(teams ? { 'x-agent-os-teams': teams } : {}),
         ...(maintainers ? { 'x-agent-os-maintainer-teams': maintainers } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const text = await res.text()
-    if (!res.ok) throw new CatalogError(res.status)
+    let payload
+    try { payload = text ? JSON.parse(text) : {} } catch { payload = { error: text } }
+    if (!res.ok) throw new CatalogError(res.status, payload)
     if (res.status === 204 || !text) return {}
-    return JSON.parse(text)
+    return payload
   }
   const person = (id) => `/people/${encodeURIComponent(id)}`
   return {
@@ -359,12 +369,43 @@ export function catalogClient(cfg, fetchImpl = fetch) {
         const got = await call('GET', `/teams/${encodeURIComponent(team)}/plugins`, who)
         published[team] = Array.isArray(got.plugins) ? got.plugins : []
       }
+      const requests = await call('GET', '/requests', who)
+      const admin = {
+        sources: [],
+        installs: [],
+        sourcePlugins: {},
+        updates: [],
+        quarantined: {},
+      }
+      if (who.admin) {
+        const listed = await call('GET', '/sources', who)
+        admin.sources = Array.isArray(listed.sources) ? listed.sources : []
+        admin.installs = Array.isArray(listed.installs) ? listed.installs : []
+        for (const source of admin.sources) {
+          try {
+            const plugins = await call('GET', `/sources/${encodeURIComponent(source.id)}/plugins`, who, undefined, 60000)
+            admin.sourcePlugins[source.id] = Array.isArray(plugins.plugins) ? plugins.plugins : []
+          } catch {
+            admin.sourcePlugins[source.id] = []
+          }
+        }
+        const updates = await call('GET', '/updates', who)
+        admin.updates = Array.isArray(updates.updates) ? updates.updates : []
+        for (const team of slugList(who.adminTeams)) {
+          const got = await call('GET', `/teams/${encodeURIComponent(team)}/plugins`, who)
+          admin.quarantined[team] = (Array.isArray(got.plugins) ? got.plugins : []).filter((plugin) =>
+            (plugin.revisions ?? []).some((rev) => rev.lifecycle === 'quarantined') || plugin.lifecycle === 'quarantined')
+        }
+      }
       return {
         entries: Array.isArray(list.entries) ? list.entries : [],
         enabled,
         teams: slugList(who.teams),
         maintainerTeams: slugList(who.maintainerTeams),
         published,
+        requests: Array.isArray(requests.requests) ? requests.requests : [],
+        admin: Boolean(who.admin),
+        adminView: admin,
       }
     },
     set(who, skill, on) { return call('POST', `${person(who.id)}/${on ? 'enable' : 'disable'}`, who, { name: skill }) },
@@ -373,6 +414,15 @@ export function catalogClient(cfg, fetchImpl = fetch) {
     unpublish(who, team, name) { return call('DELETE', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}`, who) },
     rollback(who, team, name, version) {
       return call('POST', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}/rollback`, who, { version })
+    },
+    addSource(who, body) { return call('POST', '/sources', who, body, 60000) },
+    deleteSource(who, id) { return call('DELETE', `/sources/${encodeURIComponent(id)}`, who, undefined, 60000) },
+    refreshSource(who, id) { return call('POST', `/sources/${encodeURIComponent(id)}/refresh`, who, {}, 60000) },
+    install(who, id, body) { return call('POST', `/sources/${encodeURIComponent(id)}/install`, who, body, 60000) },
+    upgrade(who, name, body) { return call('POST', `/plugins/${encodeURIComponent(name)}/upgrade`, who, body, 60000) },
+    rollbackPlugin(who, name) { return call('POST', `/plugins/${encodeURIComponent(name)}/rollback`, who, {}, 60000) },
+    approve(who, team, name, version) {
+      return call('POST', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}/approve`, who, { version })
     },
   }
 }
@@ -439,11 +489,92 @@ function publishPanel(self, maintainerTeams, published) {
   return `<h2 class="pub">Team publishing</h2>${blocks}`
 }
 
+function requestsPanel(self, requests, admin) {
+  const rows = (requests ?? []).length
+    ? `<ul>${requests.map((row) => `<li><div class="t"><span class="name">${escapeHtml(row.entry_id ?? '')}</span>`
+      + `<span class="tier">${escapeHtml(row.status ?? '')}</span>`
+      + `<p class="d">${escapeHtml(row.requested_by ?? '')}${row.reason ? ` · ${escapeHtml(row.reason)}` : ''}</p></div></li>`).join('\n')}</ul>`
+    : '<p class="none">No install requests yet.</p>'
+  return `<h2 class="pub">Install requests</h2><section><p class="blurb">${admin ? 'Every pending request. Install the pinned source plugin to fulfill one.' : 'Your requests for discovered catalog items.'}</p>${rows}</section>`
+}
+
+function adminPanel(self, adminView) {
+  const sources = adminView?.sources ?? []
+  const sourceBlocks = sources.length ? sources.map((source) => {
+    const id = escapeHtml(source.id ?? '')
+    const plugins = adminView.sourcePlugins?.[source.id] ?? []
+    const pluginRows = plugins.length ? `<ul>${plugins.map((plugin) => {
+      const name = escapeHtml(plugin.name ?? '')
+      const commit = escapeHtml(plugin.latest_commit ?? '')
+      return `<li><div class="t"><span class="name">${name}</span><span class="slug">${escapeHtml(plugin.installed ? 'installed' : 'available')}</span>`
+        + `<p class="d">${escapeHtml(plugin.description ?? '')}</p></div><div class="a">`
+        + `<form method="post" action="${self}"><input type="hidden" name="action" value="install"><input type="hidden" name="source" value="${id}"><input type="hidden" name="plugin" value="${name}"><input type="hidden" name="commit" value="${commit}"><button type="submit">Install</button></form>`
+        + `</div></li>`
+    }).join('\n')}</ul>` : '<p class="none">No plugins discovered yet. Refresh the source.</p>'
+    return `<section><h2>Source ${id} <span class="count">${plugins.length}</span></h2>`
+      + `<p class="blurb">${escapeHtml(source.url ?? '')} · ${escapeHtml(source.ref ?? 'main')}${source.last_error ? ` · ${escapeHtml(source.last_error)}` : ''}</p>`
+      + `<form method="post" action="${self}"><input type="hidden" name="action" value="refresh-source"><input type="hidden" name="source" value="${id}"><button type="submit">Refresh</button></form> `
+      + `<form method="post" action="${self}"><input type="hidden" name="action" value="delete-source"><input type="hidden" name="source" value="${id}"><button type="submit">Remove source</button></form>`
+      + `${pluginRows}</section>`
+  }).join('\n') : '<p class="none">No external sources registered yet.</p>'
+  const updates = adminView?.updates ?? []
+  const updateRows = updates.length ? `<ul>${updates.map((row) => {
+    const name = escapeHtml(row.name ?? '')
+    const available = escapeHtml(row.available_commit ?? '')
+    return `<li><div class="t"><span class="name">${name}</span><span class="slug">${escapeHtml(row.source_id ?? '')}</span>`
+      + `<p class="d">Installed ${escapeHtml(row.installed_commit ?? '')} · available ${available}${row.hooks_or_mcp_changed ? ' · hooks or MCP changed' : ''}</p>`
+      + `<p class="d">${escapeHtml((row.subjects ?? []).join('; '))}</p></div><div class="a">`
+      + `<form method="post" action="${self}"><input type="hidden" name="action" value="upgrade"><input type="hidden" name="name" value="${name}"><input type="hidden" name="commit" value="${available}"><button type="submit">Upgrade</button></form>`
+      + `<form method="post" action="${self}"><input type="hidden" name="action" value="rollback-plugin"><input type="hidden" name="name" value="${name}"><button type="submit">Roll back</button></form>`
+      + `</div></li>`
+  }).join('\n')}</ul>` : '<p class="none">No plugin updates.</p>'
+  const quarantined = Object.entries(adminView?.quarantined ?? {}).flatMap(([team, plugins]) =>
+    plugins.flatMap((plugin) => (plugin.revisions ?? []).filter((rev) => rev.lifecycle === 'quarantined').map((rev) => ({ team, plugin, rev }))))
+  const approveRows = quarantined.length ? `<ul>${quarantined.map(({ team, plugin, rev }) =>
+    `<li><div class="t"><span class="name">${escapeHtml(plugin.name ?? '')}</span><span class="slug">${escapeHtml(team)}</span>`
+    + `<p class="d">Quarantined version ${escapeHtml(rev.version)}</p></div><div class="a">`
+    + `<form method="post" action="${self}"><input type="hidden" name="action" value="approve"><input type="hidden" name="team" value="${escapeHtml(team)}"><input type="hidden" name="name" value="${escapeHtml(plugin.name ?? '')}"><input type="hidden" name="version" value="${escapeHtml(rev.version)}"><button type="submit">Approve</button></form>`
+    + `</div></li>`).join('\n')}</ul>` : '<p class="none">No quarantined team revisions.</p>'
+  return `<h2 class="pub">Admin catalog</h2>`
+    + `<section><h2>Sources <span class="count">${sources.length}</span></h2>`
+    + `<p class="blurb">Register an external git plugin repo, refresh it, and install a pinned commit.</p>${sourceBlocks}`
+    + `<form class="publish" method="post" action="${self}"><input type="hidden" name="action" value="add-source">`
+    + `<label>Id <input name="id" required maxlength="64" pattern="[a-z0-9]+(-[a-z0-9]+)*"></label>`
+    + `<label>URL <input name="url" required maxlength="500"></label>`
+    + `<label>Ref <input name="ref" maxlength="64" value="main"></label>`
+    + `<button type="submit">Add source</button></form></section>`
+    + `<section><h2>Updates <span class="count">${updates.length}</span></h2><p class="blurb">Upstream moved. Upgrade or roll back only after you review the change.</p>${updateRows}</section>`
+    + `<section><h2>Approve <span class="count">${quarantined.length}</span></h2><p class="blurb">Path B revisions with hooks or MCP stay quarantined until you approve them.</p>${approveRows}</section>`
+}
+
+function confirmPage(req, res, { action, source, plugin, name, commit, review }) {
+  const embed = embedded(req)
+  const self = embed ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH
+  const hidden = action === 'upgrade'
+    ? `<input type="hidden" name="action" value="upgrade"><input type="hidden" name="name" value="${escapeHtml(name)}"><input type="hidden" name="commit" value="${escapeHtml(commit)}">`
+    : `<input type="hidden" name="action" value="install"><input type="hidden" name="source" value="${escapeHtml(source)}"><input type="hidden" name="plugin" value="${escapeHtml(plugin)}"><input type="hidden" name="commit" value="${escapeHtml(commit)}">`
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'self'; base-uri 'none'",
+    'x-frame-options': 'SAMEORIGIN',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Confirm catalog install · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:15px system-ui,sans-serif;margin:2rem;color:#1f2328}pre{white-space:pre-wrap;background:#f6f7f9;padding:1rem;border-radius:.6rem}button{font:inherit;padding:.4rem .8rem}</style></head>
+<body><h1>Confirm hooks or MCP</h1><p>This plugin runs code or starts servers. Review the definitions, then confirm.</p>
+<pre>${escapeHtml(JSON.stringify(review ?? {}, null, 2))}</pre>
+<form method="post" action="${self}">${hidden}<input type="hidden" name="confirm_hooks" value="1"><button type="submit">Confirm install</button></form>
+<p><a href="${self}">Back to catalog</a></p></body></html>\n`)
+}
+
 /** The person's catalog: an HTML page for a browser, JSON otherwise. */
-export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {} }) {
+export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {}, requests = [], admin = false, adminView = {} }) {
   if (!(req.headers.accept ?? '').includes('text/html')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify({ entries, enabled, teams, maintainer_teams: maintainerTeams, published }) + '\n')
+    res.end(JSON.stringify({ entries, enabled, teams, maintainer_teams: maintainerTeams, published, requests, admin, admin_view: adminView }) + '\n')
     return
   }
   const embed = embedded(req)
@@ -494,6 +625,8 @@ li form{display:inline-flex;margin-left:.4rem}
 ${nav}</header>
 ${groups}
 ${publishPanel(self, maintainerTeams, published)}
+${requestsPanel(self, requests, admin)}
+${admin ? adminPanel(self, adminView) : ''}
 <p class="note">Your choices are saved now. Agent Cloud starts following them when per-person skills are switched on; until then every catalog skill stays available.</p></main>
 </body></html>\n`)
 }
@@ -527,7 +660,13 @@ async function handleCatalog(req, res, email, router, catalog) {
   if (who.state !== 'ready') return statusPage(req, res, who.state)
   if (!who.id) return statusPage(req, res, 'no_workspace')
   try {
-    const identity = { id: who.id, teams: who.teams ?? [], maintainerTeams: who.maintainerTeams ?? [] }
+    const identity = {
+      id: who.id,
+      teams: who.teams ?? [],
+      maintainerTeams: who.maintainerTeams ?? [],
+      admin: who.admin === true,
+      adminTeams: who.adminTeams ?? [],
+    }
     if (req.method === 'POST') {
       if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the catalog page.')
       const raw = await readSmallBody(req, 65536)
@@ -544,6 +683,49 @@ async function handleCatalog(req, res, email, router, catalog) {
         if (skill.length > 64 || !SKILL_SLUG.test(skill) || (on !== '1' && on !== '0')) return send(400, 'Bad request')
         await catalog.set(identity, skill, on === '1')
         console.log(`access-gate: catalog ${who.id} ${on === '1' ? 'enable' : 'disable'} ${skill}`)
+        return redirect()
+      }
+      const actionName = action
+      if (ADMIN_ACTIONS.has(actionName)) {
+        if (!identity.admin) return send(403, 'Forbidden: admin only.')
+        const source = form.get('source') ?? form.get('id') ?? ''
+        const plugin = form.get('plugin') ?? form.get('name') ?? ''
+        const commit = (form.get('commit') ?? '').trim().toLowerCase()
+        const confirm = form.get('confirm_hooks') === '1'
+        try {
+          if (actionName === 'add-source') {
+            const url = (form.get('url') ?? '').trim()
+            const ref = (form.get('ref') ?? 'main').trim() || 'main'
+            if (!SKILL_SLUG.test(source) || !url || url.length > 500) return send(400, 'Bad request')
+            await catalog.addSource(identity, { id: source, url, ref })
+          } else if (actionName === 'delete-source') {
+            if (!SKILL_SLUG.test(source)) return send(400, 'Bad request')
+            await catalog.deleteSource(identity, source)
+          } else if (actionName === 'refresh-source') {
+            if (!SKILL_SLUG.test(source)) return send(400, 'Bad request')
+            await catalog.refreshSource(identity, source)
+          } else if (actionName === 'install') {
+            if (!SKILL_SLUG.test(source) || !SKILL_SLUG.test(plugin) || !COMMIT_SHA.test(commit)) return send(400, 'Bad request')
+            await catalog.install(identity, source, { plugin, commit, confirm_hooks: confirm })
+          } else if (actionName === 'upgrade') {
+            if (!SKILL_SLUG.test(plugin) || !COMMIT_SHA.test(commit)) return send(400, 'Bad request')
+            await catalog.upgrade(identity, plugin, { commit, confirm_hooks: confirm })
+          } else if (actionName === 'rollback-plugin') {
+            if (!SKILL_SLUG.test(plugin)) return send(400, 'Bad request')
+            await catalog.rollbackPlugin(identity, plugin)
+          } else if (actionName === 'approve') {
+            const team = form.get('team') ?? ''
+            const version = Number(form.get('version'))
+            if (!TEAM_SLUG.test(team) || !SKILL_SLUG.test(plugin) || !Number.isInteger(version) || version < 1) return send(400, 'Bad request')
+            await catalog.approve(identity, team, plugin, version)
+          }
+        } catch (err) {
+          if (err.status === 409 && err.payload?.error === 'confirmation required') {
+            return confirmPage(req, res, { action: actionName, source, plugin, name: plugin, commit, review: err.payload })
+          }
+          throw err
+        }
+        console.log(`access-gate: catalog ${who.id} ${actionName}`)
         return redirect()
       }
       const team = form.get('team') ?? ''
@@ -579,7 +761,7 @@ async function handleCatalog(req, res, email, router, catalog) {
     if (err.status === 413) return send(413, 'Request too large')
     if (err.status === 404) return send(404, 'That catalog item cannot be switched.')
     if (err.status === 403) return send(403, 'Forbidden')
-    if (err.status === 409) return send(409, 'That team plugin name is already taken or clashes with a git-backed entry.')
+    if (err.status === 409) return send(409, err.payload?.error === 'source already exists' ? 'That source id is already registered.' : 'That team plugin name is already taken or clashes with a git-backed entry.')
     console.error(`access-gate: catalog: ${err.message}`)
     return statusPage(req, res, 'catalog_unavailable')
   }

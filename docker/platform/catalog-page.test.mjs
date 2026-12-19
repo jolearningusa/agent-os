@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { catalogPage, sameOrigin, skillSwitch, start as startGate } from '../access-gate/gate.mjs'
-import { createUserd, readTeams, teamsFor } from './userd.mjs'
+import { createUserd, isAdmin, readAdmins, readTeams, teamsFor } from './userd.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 const closers = []
@@ -44,8 +44,8 @@ test('userd /whois gives the id, never registers anyone and never touches Docker
   const call = (email, token = 't') => fetch(`http://127.0.0.1:${port}/whois`, {
     method: 'POST', body: JSON.stringify({ email }), headers: { authorization: `Bearer ${token}` },
   })
-  assert.deepEqual(await (await call(' Alice-Test@example.com ')).json(), { id: alice, teams: [], maintainer_teams: [] })
-  assert.deepEqual(await (await call('new-test@example.com')).json(), { id: null, teams: [], maintainer_teams: [] })
+  assert.deepEqual(await (await call(' Alice-Test@example.com ')).json(), { id: alice, teams: [], maintainer_teams: [], admin: false, admin_teams: [] })
+  assert.deepEqual(await (await call('new-test@example.com')).json(), { id: null, teams: [], maintainer_teams: [], admin: false, admin_teams: [] })
   assert.equal(u.registry.idFor('new-test@example.com'), undefined, 'asking does not register')
   assert.equal((await call('alice-test@example.com', 'wrong')).status, 401)
   assert.equal((await call('not-an-email')).status, 400)
@@ -84,10 +84,43 @@ test('userd /whois returns team membership from teams.json', async () => {
     method: 'POST', body: JSON.stringify({ email }), headers: { authorization: 'Bearer t' },
   })
   assert.deepEqual(await (await call('alice-test@example.com')).json(), {
-    id: alice, teams: ['research'], maintainer_teams: ['research'],
+    id: alice, teams: ['research'], maintainer_teams: ['research'], admin: false, admin_teams: [],
   })
   assert.deepEqual(await (await call('bob-test@example.com')).json(), {
-    id: u.registry.idFor('bob-test@example.com'), teams: ['research'], maintainer_teams: [],
+    id: u.registry.idFor('bob-test@example.com'), teams: ['research'], maintainer_teams: [], admin: false, admin_teams: [],
+  })
+})
+
+test('admins.json names server admins; a bad file means no admins', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'admins-'))
+  writeFileSync(join(dir, 'admins.json'), JSON.stringify(['Admin-Test@example.com', 'nope']))
+  assert.deepEqual(readAdmins(dir), ['admin-test@example.com'])
+  assert.equal(isAdmin('admin-test@example.com', readAdmins(dir)), true)
+  writeFileSync(join(dir, 'admins.json'), '{')
+  assert.deepEqual(readAdmins(dir), [])
+})
+
+test('userd /whois returns admin and every team slug from admins.json', async () => {
+  const usersDir = mkdtempSync(join(tmpdir(), 'userd-admins-'))
+  writeFileSync(join(usersDir, 'teams.json'), JSON.stringify({
+    research: { members: ['alice-test@example.com'], maintainers: ['alice-test@example.com'] },
+    ops: { members: [], maintainers: [] },
+  }))
+  writeFileSync(join(usersDir, 'admins.json'), JSON.stringify(['admin-test@example.com']))
+  const { u } = userd({ usersDir })
+  const admin = u.registry.create('admin-test@example.com')
+  u.registry.create('alice-test@example.com')
+  const port = await listen(u.server)
+  closers.push(() => u.server.close())
+  const call = (email) => fetch(`http://127.0.0.1:${port}/whois`, {
+    method: 'POST', body: JSON.stringify({ email }), headers: { authorization: 'Bearer t' },
+  })
+  assert.deepEqual(await (await call('admin-test@example.com')).json(), {
+    id: admin, teams: [], maintainer_teams: [], admin: true, admin_teams: ['ops', 'research'],
+  })
+  assert.deepEqual(await (await call('alice-test@example.com')).json(), {
+    id: u.registry.idFor('alice-test@example.com'), teams: ['research'], maintainer_teams: ['research'],
+    admin: false, admin_teams: [],
   })
 })
 
@@ -181,9 +214,15 @@ async function rig() {
       id: known ? 'uaaaaaaaaaaaa' : null,
       teams: known ? ['research'] : [],
       maintainer_teams: email === 'alice-test@example.com' ? ['research'] : [],
+      admin: email === 'admin-test@example.com',
+      admin_teams: email === 'admin-test@example.com' ? ['research'] : [],
     }))
   })
-  const state = { enabled: [], disabled: [], down: false, plugins: [] }
+  const state = {
+    enabled: [], disabled: [], down: false, plugins: [],
+    sources: [], installs: [], updates: [], requests: [],
+    sourcePlugins: {},
+  }
   const catalogdAsked = []
   const fakeCatalogd = http.createServer(async (req, res) => {
     let body = ''
@@ -201,6 +240,74 @@ async function rig() {
     }
     if (req.method === 'GET' && req.url === '/teams/research/plugins') {
       return res.end(JSON.stringify({ plugins: state.plugins }))
+    }
+    if (req.method === 'GET' && req.url === '/requests') {
+      const admin = req.headers['x-agent-os-role'] === 'admin'
+      const rows = admin ? state.requests : state.requests.filter((row) => row.requested_by === req.headers['x-agent-os-user'])
+      return res.end(JSON.stringify({ requests: rows }))
+    }
+    if (req.headers['x-agent-os-role'] !== 'admin' && (req.url === '/sources' || req.url.startsWith('/sources/') || req.url === '/updates' || req.url.startsWith('/plugins/'))) {
+      res.statusCode = 403
+      return res.end('{"error":"forbidden"}')
+    }
+    if (req.method === 'GET' && req.url === '/sources') {
+      return res.end(JSON.stringify({ sources: state.sources, installs: state.installs }))
+    }
+    if (req.method === 'POST' && req.url === '/sources') {
+      const bodyJson = JSON.parse(body)
+      if (state.sources.some((s) => s.id === bodyJson.id)) { res.statusCode = 409; return res.end('{"error":"source already exists"}') }
+      state.sources.push({ id: bodyJson.id, url: bodyJson.url, ref: bodyJson.ref || 'main' })
+      res.statusCode = 201
+      return res.end(JSON.stringify(bodyJson))
+    }
+    const sourcePath = req.url.match(/^\/sources\/([^/]+)(?:\/(plugins|refresh|install))?$/)
+    if (sourcePath) {
+      const source = state.sources.find((s) => s.id === sourcePath[1])
+      if (!source) { res.statusCode = 404; return res.end('{"error":"not found"}') }
+      if (req.method === 'DELETE' && !sourcePath[2]) {
+        state.sources = state.sources.filter((s) => s.id !== sourcePath[1])
+        res.statusCode = 204
+        return res.end()
+      }
+      if (req.method === 'GET' && sourcePath[2] === 'plugins') {
+        return res.end(JSON.stringify({ plugins: state.sourcePlugins[source.id] ?? [] }))
+      }
+      if (req.method === 'POST' && sourcePath[2] === 'refresh') {
+        source.last_commit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        return res.end('{"ok":true}')
+      }
+      if (req.method === 'POST' && sourcePath[2] === 'install') {
+        const bodyJson = JSON.parse(body)
+        const plugin = (state.sourcePlugins[source.id] ?? []).find((p) => p.name === bodyJson.plugin)
+        if (plugin?.needs_confirm && bodyJson.confirm_hooks !== true) {
+          res.statusCode = 409
+          return res.end(JSON.stringify({ error: 'confirmation required', hooks: { PreToolUse: ['echo hi'] } }))
+        }
+        plugin.installed = true
+        plugin.pinned_commit = bodyJson.commit
+        state.installs.push({ name: bodyJson.plugin, source_id: source.id, commit: bodyJson.commit })
+        return res.end(JSON.stringify({ name: bodyJson.plugin, commit: bodyJson.commit }))
+      }
+    }
+    if (req.method === 'GET' && req.url === '/updates') {
+      return res.end(JSON.stringify({ updates: state.updates }))
+    }
+    const pluginPath = req.url.match(/^\/plugins\/([^/]+)\/(upgrade|rollback)$/)
+    if (pluginPath && req.method === 'POST') {
+      const install = state.installs.find((row) => row.name === pluginPath[1])
+      if (!install) { res.statusCode = 404; return res.end('{"error":"not found"}') }
+      if (pluginPath[2] === 'upgrade') install.commit = JSON.parse(body).commit
+      if (pluginPath[2] === 'rollback') install.commit = install.previous_commit || install.commit
+      state.updates = state.updates.filter((row) => row.name !== pluginPath[1])
+      return res.end(JSON.stringify({ name: pluginPath[1], commit: install.commit }))
+    }
+    if (req.method === 'POST' && req.url === '/teams/research/plugins/hooks-skill/approve') {
+      const plugin = state.plugins.find((p) => p.name === 'hooks-skill')
+      if (!plugin) { res.statusCode = 404; return res.end('{"error":"not found"}') }
+      plugin.lifecycle = 'installed'
+      plugin.active_version = JSON.parse(body).version
+      for (const rev of plugin.revisions) if (rev.version === plugin.active_version) rev.lifecycle = 'installed'
+      return res.end(JSON.stringify({ name: plugin.name, version: plugin.active_version }))
     }
     if (req.method === 'POST' && req.url === '/teams/research/plugins') {
       const bodyJson = JSON.parse(body)
@@ -365,6 +472,71 @@ test('a member who is not a maintainer cannot publish, and a missing team is ref
   const memberPage = await (await get('bob-test@example.com')).text()
   assert.doesNotMatch(memberPage, /Team publishing/)
   assert.ok(catalogdAsked.length >= before)
+})
+
+test('an admin can manage sources, updates, approve, and see every install request', async () => {
+  const { get, post, state, catalogdAsked } = await rig()
+  state.requests.push(
+    { id: 'req-1', entry_id: 'external/acme/notes', status: 'pending', requested_by: 'uaaaaaaaaaaaa', reason: 'need notes' },
+    { id: 'req-2', entry_id: 'external/acme/other', status: 'pending', requested_by: 'ubbbbbbbbbbbb' },
+  )
+  state.plugins.push({
+    name: 'hooks-skill', kind: 'plugin', active_version: null, lifecycle: 'quarantined', default_for: 'opt-in',
+    revisions: [{ version: 1, lifecycle: 'quarantined' }],
+  })
+  const commit = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  assert.equal((await post('admin-test@example.com', {
+    action: 'add-source', id: 'acme', url: 'file:///tmp/acme.git', ref: 'main',
+  })).status, 303)
+  assert.equal(state.sources[0].id, 'acme')
+  assert.equal(catalogdAsked.at(-1).role, 'admin')
+  state.sourcePlugins.acme = [{ name: 'notes', description: 'Notes', latest_commit: commit, installed: false, needs_confirm: true }]
+  assert.equal((await post('admin-test@example.com', { action: 'refresh-source', source: 'acme' })).status, 303)
+  const blocked = await post('admin-test@example.com', { action: 'install', source: 'acme', plugin: 'notes', commit })
+  assert.equal(blocked.status, 200)
+  assert.match(await blocked.text(), /Confirm hooks or MCP/)
+  assert.equal((await post('admin-test@example.com', {
+    action: 'install', source: 'acme', plugin: 'notes', commit, confirm_hooks: '1',
+  })).status, 303)
+  assert.equal(state.installs[0].name, 'notes')
+  state.updates.push({
+    name: 'notes', source_id: 'acme', installed_commit: commit,
+    available_commit: 'cccccccccccccccccccccccccccccccccccccccc',
+    subjects: ['update notes'], changed_files: ['SKILL.md'], hooks_or_mcp_changed: false,
+  })
+  state.installs[0].previous_commit = commit
+  const page = await (await get('admin-test@example.com')).text()
+  assert.match(page, /Admin catalog/)
+  assert.match(page, /Source acme/)
+  assert.match(page, /update notes/)
+  assert.match(page, /hooks-skill/)
+  assert.match(page, /external\/acme\/other/)
+  assert.equal((await post('admin-test@example.com', {
+    action: 'upgrade', name: 'notes', commit: 'cccccccccccccccccccccccccccccccccccccccc',
+  })).status, 303)
+  assert.equal(state.installs[0].commit, 'cccccccccccccccccccccccccccccccccccccccc')
+  assert.equal((await post('admin-test@example.com', { action: 'rollback-plugin', name: 'notes' })).status, 303)
+  assert.equal((await post('admin-test@example.com', {
+    action: 'approve', team: 'research', name: 'hooks-skill', version: '1',
+  })).status, 303)
+  assert.equal(state.plugins.find((p) => p.name === 'hooks-skill').lifecycle, 'installed')
+})
+
+test('a non-admin cannot run admin catalog actions, and sees only their own requests', async () => {
+  const { get, post, state, catalogdAsked } = await rig()
+  state.requests.push(
+    { id: 'req-1', entry_id: 'external/acme/notes', status: 'pending', requested_by: 'uaaaaaaaaaaaa' },
+    { id: 'req-2', entry_id: 'external/acme/other', status: 'pending', requested_by: 'ubbbbbbbbbbbb' },
+  )
+  const before = catalogdAsked.length
+  assert.equal((await post('alice-test@example.com', {
+    action: 'add-source', id: 'acme', url: 'file:///tmp/acme.git', ref: 'main',
+  })).status, 403)
+  assert.equal(catalogdAsked.length, before)
+  const page = await (await get('alice-test@example.com')).text()
+  assert.doesNotMatch(page, /Admin catalog/)
+  assert.match(page, /external\/acme\/notes/)
+  assert.doesNotMatch(page, /external\/acme\/other/)
 })
 
 test('without catalogd the gate answers the page itself instead of passing it to DSH', async () => {
