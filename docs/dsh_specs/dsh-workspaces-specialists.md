@@ -530,7 +530,8 @@ how the platform uses it.
   `{ "members": ["email", ...], "maintainers": ["email", ...] }`. A
   missing or unreadable file means nobody belongs to a team. Emails are
   lowercased. A maintainer is also a member. `POST /whois` returns
-  `{ id, teams, maintainer_teams }` and still never starts a container.
+  `{ id, teams, maintainer_teams }` plus the admin fields below, and
+  still never starts a container.
   The gate sends those slugs as `X-Agent-OS-Teams` and
   `X-Agent-OS-Maintainer-Teams`. `userd` also sets `AGENT_OS_TEAMS` on
   the person's DSH so search can see that person's team entries.
@@ -578,6 +579,12 @@ how the platform uses it.
   Admin posts are same-origin, names are kebab-case, and the body limit
   is 64 KB. Catalog text is HTML-escaped. Source refresh and install
   may take up to 60 seconds.
+
+  ![Admin catalog page with sources, updates, approve, and install requests](img/catalog-admin.png)
+
+  ![Member catalog page showing only that person's install request](img/catalog-requests-member.png)
+
+  ![Confirmation page before installing a plugin with hooks](img/catalog-confirm-hooks.png)
 
 ## Harness plugins: register, search, install (W5)
 
