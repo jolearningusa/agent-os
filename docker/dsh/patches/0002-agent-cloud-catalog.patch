@@ -1,6 +1,6 @@
 diff --git a/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx b/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
 new file mode 100644
-index 00000000..9780af98
+index 00000000..3b1a5575
 --- /dev/null
 +++ b/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
 @@ -0,0 +1,41 @@
@@ -10,8 +10,8 @@ index 00000000..9780af98
 + * no catalog code of its own. Spec: agent-os
 + * docs/dsh_specs/dsh-workspaces-specialists.md ("Catalog in the sidebar").
 + */
-+import { IconSkillOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
++import { IconSkillOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
++import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 +import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 +
 +/** The sidebar row's label. */
@@ -46,23 +46,24 @@ index 00000000..9780af98
 +  )
 +}
 diff --git a/packages/client/ui-brand-official/src/client/index.ts b/packages/client/ui-brand-official/src/client/index.ts
-index f0e26d22..b2f3df4d 100644
+index 8b90476b..45fef6ae 100644
 --- a/packages/client/ui-brand-official/src/client/index.ts
 +++ b/packages/client/ui-brand-official/src/client/index.ts
-@@ -3,7 +3,12 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
+@@ -3,8 +3,13 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
  import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
  import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
  import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 +import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+ import { PixelWhale } from './home-whale/PixelWhale.tsx'
  import { AgentCloudHeroMark, AgentCloudMark, AgentCloudName } from './AgentCloudBrand.tsx'
 +import { CATALOG_LABEL, CatalogPage, CatalogPanelIcon } from './AgentCloudCatalog.tsx'
 +
 +/** Sidebar entry and main panel id of the Agent Cloud catalog. */
 +const CATALOG_PANEL = 'agent-cloud-catalog' as MainPanelId
  
- /** Required service: the UI slot registry. */
- export const inject = ['slots']
-@@ -22,4 +27,13 @@ export function apply(ctx: ClientContext): void {
+ /** Required services: the UI slot registry, and `theme`, whose owner publishes the `useTheme` prop the whale reads. */
+ export const inject = ['slots', 'theme']
+@@ -27,4 +32,13 @@ export function apply(ctx: ClientContext): void {
      }))
    ctx.slots.inject('conversation.hero.brand.mark', () =>
      ctx.slots.register({ name: 'conversation.hero.brand.mark' }, AgentCloudHeroMark))
@@ -77,12 +78,12 @@ index f0e26d22..b2f3df4d 100644
 +  }, CatalogPanelIcon))
  }
 diff --git a/packages/client/ui-brand-official/tsconfig.json b/packages/client/ui-brand-official/tsconfig.json
-index db9c32b0..ac1e2d71 100644
+index ba4d76a2..fd608dac 100644
 --- a/packages/client/ui-brand-official/tsconfig.json
 +++ b/packages/client/ui-brand-official/tsconfig.json
-@@ -14,6 +14,9 @@
+@@ -11,6 +11,9 @@
      {
-       "path": "../ui-conversation/tsconfig.client.json"
+       "path": "../../../vendor/cordis"
      },
 +    {
 +      "path": "../ui-layout"
@@ -91,23 +92,26 @@ index db9c32b0..ac1e2d71 100644
        "path": "../ui-renderer"
      },
 diff --git a/packages/client/ui-plugin-manager/src/client/locales.ts b/packages/client/ui-plugin-manager/src/client/locales.ts
-index 6b31b7ff..108272c9 100644
+index 77b9e42b..5da2a3d6 100644
 --- a/packages/client/ui-plugin-manager/src/client/locales.ts
 +++ b/packages/client/ui-plugin-manager/src/client/locales.ts
-@@ -7,9 +7,9 @@ export const INSTALL_PATH_EXAMPLE = '/Users/name/my-plugin'
+@@ -7,12 +7,12 @@ export const INSTALL_PATH_EXAMPLE = '/Users/name/my-plugin'
  
  /** Simplified Chinese dictionary and key source of truth. */
  export const zh = {
 -  panel: '插件',
++  panel: 'Harness 插件',
+   clientSyncing: '正在同步本页面的插件…',
+   clientSyncFailed: '本页面的插件未能完成同步；服务端的启用状态保持不变。',
+   clientSyncRetry: '重试本页面同步',
 -  title: '插件',
 -  intro: '安装、启用和配置插件',
-+  panel: 'Harness 插件',
 +  title: 'Harness 插件',
 +  intro: '安装、启用和配置 Harness 插件',
    infoLabel: '插件说明',
-   infoDescription: '在这里配置官方插件，安装和管理其他插件。内置插件列表及运行状态可在「设置 → 内置插件」中查看',
+   infoDescription: '在这里配置官方插件，安装、管理和配置其他插件。',
    loading: '正在读取插件…',
-@@ -64,8 +64,8 @@ export const zh = {
+@@ -68,8 +68,8 @@ export const zh = {
    enableToggle: '启用 {name}',
    applyingChange: '正在应用 {name} 的更改',
    openDetail: '查看 {name}',
@@ -118,20 +122,23 @@ index 6b31b7ff..108272c9 100644
    backToPackage: '返回 {name}',
    configureRow: '配置 {name}',
    rowStateIdle: '未运行',
-@@ -305,9 +305,9 @@ export type PluginManagerLocaleKey = keyof typeof zh
+@@ -320,12 +320,12 @@ export type PluginManagerLocaleKey = keyof typeof zh
  
  /** English dictionary checked against the Chinese key set. */
  export const en = {
 -  panel: 'Plugins',
++  panel: 'Harness plugins',
+   clientSyncing: 'Syncing plugins on this page…',
+   clientSyncFailed: 'Some plugins could not sync on this page. Host enablement is unchanged.',
+   clientSyncRetry: 'Retry this page',
 -  title: 'Plugins',
 -  intro: 'Install, enable, and configure plugins',
-+  panel: 'Harness plugins',
 +  title: 'Harness plugins',
 +  intro: 'Install, enable, and configure harness plugins',
    infoLabel: 'About plugins',
-   infoDescription: 'Configure official plugins and install or manage other plugins here. View the built-in plugin list and runtime status in Settings → Built-in plugins.',
+   infoDescription: 'Configure official plugins, and install, manage, and configure other plugins here.',
    loading: 'Reading plugins…',
-@@ -362,8 +362,8 @@ export const en = {
+@@ -381,8 +381,8 @@ export const en = {
    enableToggle: 'Enable {name}',
    applyingChange: 'Applying changes to {name}',
    openDetail: 'View {name}',

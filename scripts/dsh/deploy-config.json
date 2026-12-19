@@ -38,7 +38,7 @@
         "arm64",
         "x64"
       ],
-      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-{arch}.tar.gz",
+      "node_install": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-darwin-{arch}.tar.gz",
       "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
       "dsh_home": "~/.local/agent-os/dsh-home",
       "env_exports": [
@@ -53,7 +53,7 @@
         "x64",
         "arm64"
       ],
-      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-{arch}.tar.xz",
+      "node_install": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-{arch}.tar.xz",
       "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
       "dsh_home": "~/.local/agent-os/dsh-home",
       "env_exports": [
@@ -68,7 +68,7 @@
         "x64",
         "arm64"
       ],
-      "node_install": "https://nodejs.org/dist/v24.9.0/node-v24.9.0-linux-{arch}.tar.xz",
+      "node_install": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-{arch}.tar.xz",
       "pnpm_install": "corepack enable && corepack prepare pnpm@11.28.5 --activate",
       "dsh_home": "~/.local/agent-os/dsh-home",
       "env_exports": [
@@ -78,7 +78,7 @@
     }
   },
   "runtime_requirements": {
-    "node": ">=24.9.0",
+    "node": ">=24.22.3",
     "pnpm": "11.28.5",
     "python": ">=3.13",
     "docker": "optional — enables containerized sandboxing for code execution"

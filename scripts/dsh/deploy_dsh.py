@@ -24,7 +24,7 @@ Prerequisites that this script checks but does not install:
       the deploy itself runs on the macOS system python3 (3.9+).
 
 Prerequisites that this script installs:
-    - Node.js >= 24.9.0 (downloaded to ~/.local/agent-os/node)
+    - Node.js >= 24.22.3 (downloaded to ~/.local/agent-os/node)
     - pnpm 11.28.5 (via corepack)
 
 Prerequisites that the operator installs separately:
@@ -50,7 +50,7 @@ INSTALL_PREFIX = Path.home() / ".local" / "agent-os"
 NODE_PREFIX = INSTALL_PREFIX / "node"
 DSH_HOME = INSTALL_PREFIX / "dsh-home"
 SHELL_RC_SUGGESTION = "~/.bashrc or ~/.zshrc"
-NODE_MIN_VERSION = "24.9.0"
+NODE_MIN_VERSION = "24.22.3"
 PNPM_VERSION = "11.28.5"
 
 

@@ -52,7 +52,7 @@ class PredefinedConfigTests(unittest.TestCase):
     def test_every_target_declares_installable_node_tarball(self):
         for name, target in self.config['targets'].items():
             url = target['node_install']
-            self.assertTrue(url.startswith('https://nodejs.org/dist/v24.9.0/'), name)
+            self.assertTrue(url.startswith('https://nodejs.org/dist/v24.22.3/'), name)
             self.assertTrue(url.endswith(('.tar.gz', '.tar.xz')), name)
 
     def test_every_target_declares_corepack_pnpm_pin(self):
@@ -70,11 +70,11 @@ class PredefinedConfigTests(unittest.TestCase):
         self.assertEqual(set(mac['node_arches']), {'arm64', 'x64'})
         self.assertEqual(
             deploy.resolve_node_url(mac, 'arm64'),
-            'https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-arm64.tar.gz',
+            'https://nodejs.org/dist/v24.22.3/node-v24.22.3-darwin-arm64.tar.gz',
         )
         self.assertEqual(
             deploy.resolve_node_url(mac, 'x64'),
-            'https://nodejs.org/dist/v24.9.0/node-v24.9.0-darwin-x64.tar.gz',
+            'https://nodejs.org/dist/v24.22.3/node-v24.22.3-darwin-x64.tar.gz',
         )
 
     def test_unsupported_arch_is_rejected(self):
@@ -95,7 +95,7 @@ class PredefinedConfigTests(unittest.TestCase):
     def test_runtime_requirements_match_dsh_engines(self):
         pkg = load(ROOT / 'vendor/dsh/package.json') if (ROOT / 'vendor/dsh/package.json').exists() else None
         required = self.config['runtime_requirements']
-        self.assertEqual(required['node'], '>=24.9.0')
+        self.assertEqual(required['node'], '>=24.22.3')
         self.assertEqual(required['pnpm'], '11.28.5')
         self.assertTrue(required['python'].startswith('>='))
         if pkg is not None:
@@ -156,16 +156,16 @@ class VersionComparisonTests(unittest.TestCase):
     def test_accepts_equal_and_newer(self):
         self.assertTrue(deploy.compare_versions('3.13.0', '3.13'))
         self.assertTrue(deploy.compare_versions('3.14.1', '3.13'))
-        self.assertTrue(deploy.compare_versions('24.9.0', '24.9.0'))
-        self.assertTrue(deploy.compare_versions('26.0.0', '24.9.0'))
+        self.assertTrue(deploy.compare_versions('24.22.3', '24.22.3'))
+        self.assertTrue(deploy.compare_versions('26.0.0', '24.22.3'))
 
     def test_rejects_older(self):
         self.assertFalse(deploy.compare_versions('3.11.9', '3.13'))
-        self.assertFalse(deploy.compare_versions('20.11.0', '24.9.0'))
-        self.assertFalse(deploy.compare_versions('24.8.9', '24.9.0'))
+        self.assertFalse(deploy.compare_versions('20.11.0', '24.22.3'))
+        self.assertFalse(deploy.compare_versions('24.8.9', '24.22.3'))
 
     def test_handles_prefixes_and_suffixes(self):
-        self.assertTrue(deploy.compare_versions('v24.9.0', '24.9.0'))
+        self.assertTrue(deploy.compare_versions('v24.22.3', '24.22.3'))
         self.assertTrue(deploy.compare_versions('Python 3.13.2', '3.13'))
         self.assertTrue(deploy.compare_versions('git version 2.43.0', '2.0'))
 
@@ -406,14 +406,14 @@ class HostAndInstallTests(unittest.TestCase):
 
     def test_checksum_lookup_reads_shasums(self):
         import tempfile
-        name = 'node-v24.9.0-darwin-x64.tar.gz'
+        name = 'node-v24.22.3-darwin-x64.tar.gz'
 
         def fake_download(url, dest):
             Path(dest).write_text(f'abc123  {name}\ndef456  other.tar.gz\n', encoding='utf-8')
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(deploy, 'download', side_effect=fake_download):
-            got = deploy.expected_node_sha256(f'https://nodejs.org/dist/v24.9.0/{name}', tmp)
+            got = deploy.expected_node_sha256(f'https://nodejs.org/dist/v24.22.3/{name}', tmp)
         self.assertEqual(got, 'abc123')
 
 

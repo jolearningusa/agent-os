@@ -3,8 +3,8 @@
 # pinned vendor/dsh submodule is the only DSH source that goes in.
 # Spec: docs/dsh_specs/dsh-docker.md
 
-# Node version matches dsh.lock.json upstream_runtime (>=24.9.0).
-ARG NODE_IMAGE=node:24.9.0-bookworm
+# Node version matches dsh.lock.json upstream_runtime (>=24.22.3).
+ARG NODE_IMAGE=node:24.22.3-bookworm
 FROM ${NODE_IMAGE}
 
 ARG PNPM_VERSION=11.28.5

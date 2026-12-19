@@ -22,7 +22,9 @@ session-logging backend, are added beside it.
 In scope:
 
 - `docker/dsh/Dockerfile` builds the pinned `vendor/dsh` checkout (Node
-  24.9.0, pnpm 11.28.5, `pnpm install --frozen-lockfile`, `pnpm run build`).
+  24.22.3, pnpm 11.28.5, `pnpm install --frozen-lockfile`, `pnpm run build`).
+  The pin is upstream release `dsh-v0.3.0-rc.4` (commit `22a53e1`), mirrored
+  unmodified in our fork; DSH 0.3.0-rc.4 requires Node `^24.22.3`.
 - `compose.yaml` service `dsh`: web UI on `127.0.0.1:3080`, chat history in a
   host folder, one mounted workspace, healthcheck, restart policy, log
   rotation, shared `agent-os` network.
@@ -87,9 +89,12 @@ emblem, without forking `vendor/dsh`:
   (`docker/dsh/patches/README.md`).
 
 The empty-chat headline and its "preview" badge are DSH's own text and are
-unchanged.
+unchanged. Since DSH 0.3.0-rc.4, `ui-brand-official` also frames the blank
+home with DSH's click-triggered pixel whale (`conversation.hero.frame`); the
+patch keeps that layer.
 
-Screenshots of the built app (2026-12-15): [dark, Chinese](img/agent-cloud-dark.png),
+Screenshots on DSH 0.3.0-rc.4 (2026-12-19): [home](img/dsh-0.3.0-rc4-home.png),
+[Harness plugins](img/dsh-0.3.0-rc4-harness-plugins.png). Screenshots of the built app (2026-12-15): [dark, Chinese](img/agent-cloud-dark.png),
 [light, English](img/agent-cloud-light.png).
 
 ## Boundaries: security, privacy, data

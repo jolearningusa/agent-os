@@ -39,7 +39,7 @@ Hermes 的 fork 策略一致。
 |---|---|
 | `upstream` | `https://github.com/deepseek-ai/deepseek-harness.git` |
 | `fork` | `https://github.com/jolearningusa/deepseek-harness.git` |
-| `commit` | `ce7073d51254c26cd63b22a60835b8f948deb447` |
+| `commit` | `22a53e17f6b4c38096bfa655da76c46f2f9887b3` |
 | `branch` | `master` |
 | `license` | MIT |
 | `submodule_path` | `vendor/dsh` |
@@ -146,5 +146,5 @@ sha256sum LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml \
   commit 一致性校验。
 - **L-dsh-2**：评估 DSH 作为 Agent OS 执行平面的适配器可行性，定义项目自有
   `AgentRuntime` 接口到 DSH 插件系统的适配契约。
-- **L-dsh-3**：DSH 运行时环境搭建（Node >= 24.9.0、pnpm、Docker 沙箱）和
+- **L-dsh-3**：DSH 运行时环境搭建（Node >= 24.22.3、pnpm、Docker 沙箱）和
   合成实验配置。

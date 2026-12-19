@@ -41,7 +41,7 @@ Non-goals for this slice:
 |---|---|---|
 | Submodule | `vendor/dsh` at the commit in `dsh.lock.json` | `git submodule update --init vendor/dsh` |
 | Python | 3.11+ standard library only | Runs `scripts/dsh_e2e.py`; no Agent OS venv needed |
-| Node.js | `>=24.9.0` | `dsh.lock.json` `upstream_runtime` |
+| Node.js | `>=24.22.3` | `dsh.lock.json` `upstream_runtime` |
 | pnpm | Version from DSH `package.json` `packageManager`, via Corepack | DSH lockfile |
 | Browser | Chromium from the Playwright version already in DSH `pnpm-lock.yaml` | No new Agent OS dependency |
 | Network (prepare only) | npm registry and `cdn.sheetjs.com` (DSH pins `xlsx` from that CDN) | DSH lockfile |
