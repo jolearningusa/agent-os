@@ -104,7 +104,7 @@ rendered into DSH's own Cordis patch layer. We don't need OpenCode Console
 | **C. Copy the Console pattern on our side (recommended)** | Reuses `catalogd`/`userd` and DSH's own coding bundles; keeps data on our server; one UI | We build the guard plugin and dev image ourselves |
 
 Recommendation: C. B stays possible later as a delegate through
-`subagent-oar` (open question 3), not as the main engine.
+`subagent-oar` (open question 2), not as the main engine.
 
 ## Scope and non-goals
 
@@ -215,7 +215,7 @@ language:
 
 Go (`gopls`) and other languages are later layers. Web projects can run a
 dev server in a watchable terminal (`terminal-bundle`); viewing it from the
-browser is out of scope for CW1 (see open questions). `userd` starts a person's container
+browser is deferred to a later slice (decided 2026-12-19). `userd` starts a person's container
 from `dsh-dev` when they have at least one coding workspace, else the slim
 image. When `sandboxd` exists (sandboxes spec), toolchains move into the
 sandbox image and DSH runs tools there over its SSH provider, so the DSH
@@ -291,6 +291,7 @@ using `lsp` and the change request panel.
 | CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
 | CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub App credential helper |
 | CW5 | Move tool execution into sandboxd; DSH image back to slim |
+| Later | Dev-server preview links for web apps through the gate |
 
 Rollback: set `kind: general` (or remove the field); `userd` stops rendering
 coding rows on the next start; the checkout stays.
@@ -298,13 +299,12 @@ coding rows on the next start; the checkout stays.
 ## Open questions
 
 Decided 2026-12-19 by the user: first languages are TypeScript/JavaScript
-(Node.js, including web), Python, Rust, C and C++ (CW1); GitHub access uses a platform GitHub App.
+(Node.js, including web), Python, Rust, C and C++ (CW1); GitHub access uses a platform GitHub App. Dev-server preview links for web apps
+(opening e.g. `localhost:5173` in the container through the gate, behind its
+login) are deferred to a later slice, after CW5.
 
 1. Should a coding workspace also honour a repo's `opencode.json`,
    `.opencode/agents/*.md` or `.claude/` settings (import as specialists and
    skills)? Proposal: AGENTS.md and `.claude/skills` only at first.
-2. Web apps: should a person be able to open a running dev server (for
-   example `localhost:5173` in the container) from the browser through the
-   gate, as a preview link? Proposal: a later slice, behind the gate's login.
-3. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
+2. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
    or OpenCode when the person has those accounts?
