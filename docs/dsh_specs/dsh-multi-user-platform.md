@@ -519,23 +519,45 @@ and now uses Tailscale and the existing GPU Ollama after [#94](https://github.co
 The author reported the staging UI and gate working on the server after the
 [#95](https://github.com/jolearningusa/agent-os/pull/95) login fix, with the same
 seven live container IDs. A [push-triggered staging deployment](https://github.com/jolearningusa/agent-os/actions/runs/49747573727)
-also passed. Keep that evidence separate from the remaining checks below.
+also passed. The checks below record the later on-server acceptance.
 
-1. **Staging deployment.** Record the deployed SHA, workflow run and staging
-   health. For staging AC-7, compare live container IDs before and after the
-   same automatic deployment. Exercise a staging deploy during a synthetic
-   active turn and record whether the turn completes and the session survives.
-   Track the active-turn result separately against the AC-7 in this spec.
-2. **Personal conversation list.** Complete [conversation-list AC-6](dsh-conversation-list.md)
-   on the home server, starting in staging. Use two authorized test identities
-   with synthetic conversations. Stop one person's DSH, confirm their list
-   still shows their conversation without starting a container, and verify
-   neither identity can list the other's conversation. Record the tested SHA,
-   before/after container state, the CLI results and sanitized browser
-   screenshots. If only one test identity is available, leave the two-person
-   check pending. The personal list in [#92](https://github.com/jolearningusa/agent-os/pull/92)
-   is merged and has synthetic test evidence. Keep the server check pending until
-   that evidence exists.
+#### On-server results (2026-12-18, Pacific time)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Personal list with DSH stopped ([conversation-list AC-6](dsh-conversation-list.md#acceptance-criteria)) | Passed | At `2135e12`, the personal list returned the same synthetic session before and after stopping its DSH. Docker reported the same container ID and start time, with state `exited` both immediately after the stop and after the list request. |
+| Active reply during an image-changing deploy (this spec's AC-7) | Failed. The session survived. | Staging temporarily ran `14811e7`, then [the manually dispatched workflow](https://github.com/jolearningusa/agent-os/actions/runs/50451123608) deployed `2135e12`. The DSH image ID changed from `50b3e591` to `d6ac0ef3`. The browser showed reconnecting while the reply was generating. Docker recorded the old DSH container being killed and removed. After reopening the same session, the test message was present and its turn showed `Failed` / `Connection error`. |
+| Staging deployment and live isolation | The manual staging run passed. | Staging returned HTTP `200` after the deploy, and the same seven live container IDs were present before and after. The workflow used manual dispatch for timing. A same-run live-container comparison on a push-triggered deployment remains to be recorded for [staging AC-7](dsh-staging.md#acceptance-criteria). |
+| Two-account personal-list isolation | Pending on-server acceptance | [#92](https://github.com/jolearningusa/agent-os/pull/92) covers isolation with synthetic fixtures. When two staging test identities are available, create distinct synthetic sessions and verify that each identity sees its own session and cannot list the other's. Record redacted browser or API evidence for both directions. |
+
+#### Next: let active turns finish before changing the image
+
+1. Build the candidate staging image before starting the cutover. At cutover,
+   pause new turns for that stack at the server-side admission point, including
+   requests arriving on already-open connections. Keep the old gate, model
+   proxy, and DSH serving admitted turns. Track active turns until their
+   terminal state is persisted, including turns whose browser has disconnected.
+2. Wait for the active-turn count to reach zero before recreating the serving
+   path or removing old DSH containers. Keep admission paused across that
+   transition so a new turn cannot race the zero-count check. If the drain
+   deadline expires or turn state cannot be determined, abort the cutover and
+   reopen admission on the old image. Report the outcome without logging
+   conversation content.
+3. On a successful drain, switch to the new image, verify health, and reopen
+   admission. The next DSH start uses the new image and the same persistent
+   home. If health fails after the switch, restore the previous staging
+   revision and verify health before reopening admission.
+
+Add deterministic lifecycle coverage for a turn admitted before the drain,
+a new turn attempting admission during the drain, and a drain timeout that
+leaves the old image serving. Then repeat the staging test with two distinct
+image IDs and a synthetic streamed reply with a unique final marker. Observe
+the reply already running when deployment begins. Verify that the browser
+receives the final marker and the turn reaches `Completed` before the old
+container is removed. Reopen the same session and verify that the completed
+reply is still present, then start DSH on the new image. Record the workflow
+run, revision, timestamps, image and container IDs, redacted browser evidence,
+and live-container state. Repeat the stopped-DSH list check after the rollout.
 
 For each slice, record merge, deployment and on-server acceptance separately.
 The personal list is the first part of M2. A shared index, team views, backups
