@@ -1,0 +1,310 @@
+# Coding workspaces (an OpenCode-style coding environment on DSH)
+
+Status: Draft · Owner: agent (thread "Design coding environment like OpenCode") ·
+Related: [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md),
+[DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md),
+[One DSH per person](dsh-per-user.md)
+
+## Purpose
+
+Give a person a workspace that is ready for coding the moment they open it: a
+Git repository checked out, language servers and toolchains installed, the
+right DSH coding bundles turned on, coding specialists (build, plan, review)
+to pick from, and their models, MCP servers, skills, instructions and
+policies applied, without editing any DSH config by hand.
+
+The user asked (2026-12-19) how OpenCode sets up a person's environment, since
+OpenCode can drive DeepSeek Harness (DSH), and whether we can copy that for a
+coding-specific environment. This spec answers that and proposes how.
+
+## How OpenCode sets up a person's environment
+
+Read from source, not marketing pages: `sst/opencode` at `7668a91`
+(docs under `services/site/src/docs/content/`) and
+`anomalyco/opencode-console-cli` at `45aeb40` (MIT). opencode.ai is not
+reachable from our cloud sandbox, so the repositories were read instead.
+
+### OpenCode itself: layered config files
+
+- Config `opencode.json(c)` merges from low to high precedence: global
+  (`~/.config/opencode/`), every `opencode.json` and `.opencode/` from the
+  project up to the filesystem root, then a system/managed directory (and
+  macOS MDM `ai.opencode.managed`) that nobody below can override
+  (`config.mdx`, "Locations").
+- One file covers: model and providers, agents, permissions/policies, MCP
+  servers, skills, commands, instructions (AGENTS.md and extra files),
+  formatters, LSP, worktree directory, snapshots (`/undo`), plugins.
+- Agents are Markdown files (`.opencode/agents/<name>.md`) with frontmatter
+  for `mode` (primary or subagent), `model` and `permissions`; the body is
+  the system prompt (`agents.mdx`). Built-in primaries are a full "build"
+  agent and a read-only "plan" agent.
+- Worktrees: Git by default, under a configurable directory; plugins can add
+  other strategies (`config.mdx`, "Worktrees").
+
+### OpenCode Console: one workspace, pushed into any harness
+
+OpenCode Console is the hosted side. A Console **workspace** holds members,
+models/providers, budgets, policies, MCP servers, skills and instructions.
+`npx @opencode/console setup <harness>` connects another agent to it:
+Claude Code, Codex, Hermes, OpenClaw, Pi, and **DeepSeek Harness**
+(`console/harnesses/index.mdx`). That is the "OpenCode uses DSH" the user
+saw. For DSH, setup (`src/deepseek-harness.ts`, `src/dsh-plugin.ts`):
+
+1. **Writes one marked block into `~/.dsh/cordis.patch.yml`** (or
+   `$DSH_HOME`), the patch layer every DSH profile applies (web, headless,
+   ACP, SDK, desktop). The block sits between `# opencode-console:start` and
+   `:end` markers, is rewritten on every sync, and `--remove` deletes it. Rows
+   the person wrote themselves are never overwritten.
+2. **Loads a Cordis plugin** (`opencode-console`) with its own credential
+   realm, and makes `agent-loop` wait for it, so DSH runs no agent at all if
+   the plugin fails to load.
+3. **Models**: one `llm-pi-ai` provider route per workspace provider, with
+   `apiKeyEnv: OPENCODE_CONSOLE_TOKEN`. The plugin answers that name from
+   memory, so **no token is ever written to DSH's files**. It also sets
+   `agent-default-model`.
+4. **MCP servers**: one `@deepseek-ai/dsh-mcp-client` row per server whose
+   `config` is a `!!js` expression that reads URL and headers from the
+   plugin's service at start, again keeping tokens in memory only.
+5. **Skills**: written into `<DSH_HOME>/skills/<slug>`, tracked in a manifest
+   so later syncs update only changed ones and `--remove` deletes only its own.
+6. **Instructions**: the workspace's instructions are added to the system
+   prompt through `ctx.systemPrompt`.
+7. **Policies**: `ctx.tools.guard` plus `tools/pre-execute` checks every tool
+   call, `/skill` and model request. Each DSH tool maps to OpenCode's
+   permission vocabulary: `bash` → `shell`; `write`/`edit`/`apply_patch` →
+   `edit` on every file; `read`/`lsp` → `read`; `web_fetch` → `webfetch`;
+   `subagent*` → `subagent` on the preset; `run_code`, `workflow`,
+   `terminal_*` → an "opaque" shell check; paths outside the session folder
+   need `external_directory`; MCP tools → `mcp.use` on the server plus
+   `<server>_<tool>`. A call that can't be read is blocked, not allowed.
+8. **Sync**: a background sync refreshes models, MCP, skills and policies
+   from the workspace; it can wake an idle session with updates.
+
+### What this means for us
+
+The Console pattern is the same shape we already chose in
+[Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md):
+a server-side source of truth (Console workspace ↔ our `catalogd` + `userd`)
+rendered into DSH's own Cordis patch layer. We don't need OpenCode Console
+(hosted, paid, data leaves our server). We copy four of its ideas:
+
+| OpenCode Console idea | Our version |
+|---|---|
+| Marked block in `cordis.patch.yml`, rewritten each sync | We own the container, so `userd` renders whole `--patch` files (already done for catalog and launcher patches in `docker/dsh/entrypoint.sh`); no in-place editing |
+| Credentials answered from memory (`apiKeyEnv` + plugin realm, `!!js` MCP config) | Same, in our `agent-os-guard` harness plugin; secrets come from `userd` over the local socket, never land in `DSH_HOME` |
+| Tool-call guard with a permission vocabulary | Layer 1 of the security manager in the sandboxes spec, with OpenCode's tool→permission mapping as the starting table (MIT, credited) |
+| Agents as Markdown with `mode`/`permissions` | Coding specialists rendered as DSH agent presets |
+
+### Options
+
+| Option | For | Against |
+|---|---|---|
+| A. Use OpenCode Console + `setup deepseek-harness` as is | Works today | Hosted and paid; models, policies and usage go through opencode.ai; one person's `~/.dsh`, not our per-person containers |
+| B. Run OpenCode's own server per person as the coding engine | Mature coding agent, own TUI/web | A second agent server and UI beside DSH; conversations would not be in DSH logs, so not in our list |
+| **C. Copy the Console pattern on our side (recommended)** | Reuses `catalogd`/`userd` and DSH's own coding bundles; keeps data on our server; one UI | We build the guard plugin and dev image ourselves |
+
+Recommendation: C. B stays possible later as a delegate through
+`subagent-oar` (open question 2), not as the main engine.
+
+## Scope and non-goals
+
+In scope: a workspace kind `coding`; repo checkout on create; a dev image
+with toolchains and language servers; the DSH coding bundles turned on for
+coding workspaces; coding specialists; the guard plugin's permission rules
+for coding; keeping secrets out of files.
+
+Not in scope: running OpenCode itself as a second agent server; using
+OpenCode Console; reading `opencode.json` or `.opencode/agents` from repos
+(possible later import, see open questions); a code editor in the browser.
+
+## User flow
+
+1. On `/m/workspaces` the person clicks **New coding workspace**, picks a
+   GitHub repository they can access (or pastes a Git URL) and a branch.
+2. `userd` clones it to `/workspace/<slug>`, writes
+   `.agent-os/workspace.yaml` with `kind: coding`, and detects toolchains
+   from the repo (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`).
+3. The person opens the workspace in Agent Cloud. New threads default to the
+   **coder** specialist; **planner** and **reviewer** are also offered.
+4. The agent has `lsp` (go to definition, references, symbols, diagnostics),
+   `enter_worktree`/`exit_worktree`, watchable terminals, and the change
+   request panel (GitHub PRs) from DSH's existing bundles.
+5. Pushing and opening a PR use a short-lived GitHub token that the guard
+   plugin hands to `git`/`gh` through a credential helper, never a file.
+
+## Interfaces
+
+### Workspace manifest additions
+
+```yaml
+# /workspace/<slug>/.agent-os/workspace.yaml
+kind: coding                 # default: general
+repo:
+  url: https://github.com/<owner>/<name>.git
+  branch: main
+toolchains: [node, python, rust, cpp]   # detected on create, editable
+lsp: auto                    # auto = servers for the detected toolchains
+specialists:
+  default: coder
+```
+
+### DSH bundles turned on for `kind: coding`
+
+All exist in our pinned DSH (`vendor/dsh`, rc.4); we only enable them in the
+patch `userd` renders for coding workspaces.
+
+| Need | DSH package |
+|---|---|
+| Code navigation | `dsh-lsp`, `dsh-lsp-stdio` (servers per toolchain), `dsh-tool-lsp` |
+| Worktrees + change requests | `dsh-experimental-forge-bundle` (worktree runtime, `tool-worktree`, `forge-github`), `dsh-experimental-sandbox-policy-git` |
+| Long-running commands | `dsh-experimental-terminal-bundle` |
+| Delegating to another coding agent (later) | `dsh-experimental-subagent-oar` (registry includes `claude`, `codex`, `opencode`) |
+
+LSP rows (example rendered for `toolchains: [node, python, rust, cpp]`):
+
+```yaml
+- name: '@deepseek-ai/dsh-lsp-stdio'
+  config:
+    servers:
+      typescript:
+        command: typescript-language-server
+        args: ['--stdio']
+        extensionToLanguage: { '.ts': typescript, '.tsx': typescriptreact, '.js': javascript }
+      python:
+        command: pyright-langserver
+        args: ['--stdio']
+        extensionToLanguage: { '.py': python }
+      rust:
+        command: rust-analyzer
+        extensionToLanguage: { '.rs': rust }
+      cpp:
+        command: clangd
+        extensionToLanguage: { '.c': c, '.h': c, '.cc': cpp, '.cpp': cpp, '.hpp': cpp }
+```
+
+Toolchain detection on create: `package.json` → node, `pyproject.toml` or
+`requirements.txt` → python, `Cargo.toml` → rust, `CMakeLists.txt`,
+`Makefile` with C sources, or `compile_commands.json` → cpp. clangd works
+best with `compile_commands.json`; the coder specialist's instructions say
+to generate it (`cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`).
+
+### Coding specialists (agent presets)
+
+Modelled on OpenCode's build/plan agents and its reviewer example.
+
+| Specialist | Mode | Allowed |
+|---|---|---|
+| `coder` | primary | read, edit, shell, lsp, worktree, terminal, subagent → `reviewer` |
+| `planner` | primary | read, glob, grep, lsp, web; edit/shell denied (writes only to `.agent-os/plans/`) |
+| `reviewer` | subagent | read, glob, grep, lsp, `git diff`/`git log` shell only |
+
+They ship as catalog specialists (`llm-agents` `catalog/specialists/`) so a
+person or workspace can override them like any other specialist.
+
+### Dev image
+
+`agent-os/dsh-dev` = our DSH image plus `ripgrep`, `gh`, and one layer per
+language:
+
+| Language | Runtime / build | Language server |
+|---|---|---|
+| TypeScript / JavaScript (Node.js, web front and back ends) | Node 24 and pnpm (already in the DSH image), `npm`/`npx` | `typescript-language-server` |
+| Python | `python3`, `uv` | `pyright` |
+| Rust | `rustup` stable toolchain, `cargo` | `rust-analyzer` |
+| C and C++ | `build-essential` (gcc, g++, make), `cmake`, `ninja`, `gdb` | `clangd` |
+
+Go (`gopls`) and other languages are later layers. Web projects can run a
+dev server in a watchable terminal (`terminal-bundle`); viewing it from the
+browser is deferred to a later slice (decided 2026-12-19). `userd` starts a person's container
+from `dsh-dev` when they have at least one coding workspace, else the slim
+image. When `sandboxd` exists (sandboxes spec), toolchains move into the
+sandbox image and DSH runs tools there over its SSH provider, so the DSH
+image stays slim.
+
+### Guard plugin permission rules (coding)
+
+`agent-os-guard` adopts OpenCode's tool→permission mapping (section above).
+Defaults for coding workspaces:
+
+| Action | Default |
+|---|---|
+| `read`, `glob`, `grep`, `lsp` inside the workspace | allow |
+| `edit` inside the workspace | allow |
+| `shell` | allow, except `git push --force`, `rm -rf /`, writes outside `/workspace/<slug>` → deny |
+| `external_directory` | deny (other workspaces, `DSH_HOME`) |
+| opaque code (`run_code`, `workflow`, `terminal_*`) | allow in the sandbox; deny on the DSH host until sandboxd |
+| `webfetch` | allow-list (package registries, docs) as in the egress rules |
+
+## Boundaries: security, privacy, data
+
+- No token in any file under `DSH_HOME` or `/workspace`: model keys, MCP
+  headers and GitHub tokens are answered from the guard plugin's memory.
+- GitHub access (decided 2026-12-19): a platform GitHub App. `userd` mints
+  an installation token per repo on demand, 1 hour lifetime, scoped to that
+  repository. People never paste personal tokens.
+- A coding workspace's tools can't read another workspace's folder
+  (`external_directory` deny) or the person's DSH home.
+- Logs stay content-free (ids, repo names, commit SHAs, timings).
+
+## Failure modes
+
+- Clone fails (no access, network): the workspace is created empty with the
+  error on `/m/workspaces`; the person can retry.
+- Language server missing from the image: `dsh-lsp-stdio` refuses to load
+  *all* servers when one command is missing, so `userd` renders only servers
+  whose binary is present in the image.
+- Guard plugin fails to load: `agent-loop` waits on it (as OpenCode does), so
+  no agent runs rather than running unguarded.
+
+## Acceptance criteria
+
+- AC-1: Creating a coding workspace from a GitHub URL clones the repo into
+  `/workspace/<slug>` and writes `kind: coding`.
+- AC-2: In a coding workspace thread, the `lsp` tool returns a definition in
+  a TypeScript, a Python, a Rust and a C++ file of the checked-out repo.
+- AC-3: `enter_worktree` creates a worktree and the session's file writes
+  land there; the change request panel shows the branch.
+- AC-4: The coder, planner and reviewer specialists are offered; planner's
+  `edit` outside `.agent-os/plans/` is refused by the guard.
+- AC-5: `grep -r` for the model key and GitHub token over `DSH_HOME` and
+  `/workspace` finds nothing after a push.
+- AC-6: A general (non-coding) workspace shows none of the coding bundles.
+
+## Verification
+
+```bash
+# in the person's container
+ls /workspace/<slug>/.git && cat /workspace/<slug>/.agent-os/workspace.yaml
+which typescript-language-server pyright-langserver rust-analyzer clangd
+grep -rl "$DEEPSEEK_API_KEY" /data/dsh-home /workspace || echo clean
+```
+
+Plus Playwright screenshots of the New coding workspace form and a thread
+using `lsp` and the change request panel.
+
+## Rollout and rollback
+
+| Slice | What |
+|---|---|
+| CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
+| CW2 | `/m/workspaces` "New coding workspace": GitHub picker, clone, toolchain detection |
+| CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
+| CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub App credential helper |
+| CW5 | Move tool execution into sandboxd; DSH image back to slim |
+| Later | Dev-server preview links for web apps through the gate |
+
+Rollback: set `kind: general` (or remove the field); `userd` stops rendering
+coding rows on the next start; the checkout stays.
+
+## Open questions
+
+Decided 2026-12-19 by the user: first languages are TypeScript/JavaScript
+(Node.js, including web), Python, Rust, C and C++ (CW1); GitHub access uses a platform GitHub App. Dev-server preview links for web apps
+(opening e.g. `localhost:5173` in the container through the gate, behind its
+login) are deferred to a later slice, after CW5.
+
+1. Should a coding workspace also honour a repo's `opencode.json`,
+   `.opencode/agents/*.md` or `.claude/` settings (import as specialists and
+   skills)? Proposal: AGENTS.md and `.claude/skills` only at first.
+2. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
+   or OpenCode when the person has those accounts?
