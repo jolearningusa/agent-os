@@ -6,6 +6,11 @@ agent harnesses where they provide a strong foundation.
 This repository's Agent OS is the project documented here. It is not Agno's
 AgentOS product. Agno is cited only as an external completeness checklist.
 
+## 名词表 / Glossary
+
+工作区、模式（preset）、specialist、persona、上下文组装、Plugin 与 Harness plugin 等名词的统一用法：
+[Agent OS 名词表](docs/glossary.zh-CN.md)。
+
 ## Research and architecture
 
 - [Agent OS landscape and recommended architecture](docs/research/agent-os-landscape.md)
