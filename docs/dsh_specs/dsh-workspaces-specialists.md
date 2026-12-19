@@ -7,7 +7,8 @@ Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
 
 Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in Rust;
-load `@jolearningusa/dsh-catalog` into the web profile).
+load `@jolearningusa/dsh-catalog` into the web profile; C1b enable/disable
+routes on the loopback forwarder).
 
 ## Terms
 
@@ -365,9 +366,12 @@ are in the
 `@jolearningusa/dsh-catalog` (llm-agents
 `catalog/harness-plugins/dsh-catalog/`) is the Cordis bundle a DSH workspace
 uses to search and inspect `catalogd`. Admin source registration, approval,
-and pinning stay on `/__gate/catalog`. `toggle_skill` and `request_install`
-stay in the plugin and return `CATALOG_NOT_IMPLEMENTED` until `catalogd`
-C1b; this repo does not add those routes.
+and pinning stay on `/__gate/catalog`. After llm-agents C1b, `toggle_skill`
+posts `/people/{user}/enable` or `/disable` and `request_install` posts
+`/requests`. The loopback forwarder allows those plugin routes, plus the
+compatibility aliases `POST` and `DELETE /people/{user}/skills/{name}`.
+A `catalogd` that still answers `405` or `501` maps to
+`CATALOG_NOT_IMPLEMENTED` in the plugin.
 
 When the mounted catalog checkout contains that bundle,
 `docker/dsh/entrypoint.sh` runs `docker/platform/dsh-catalog.mjs` before
@@ -398,6 +402,7 @@ When the mounted catalog checkout contains that bundle,
    starts a loopback forwarder that keeps the token in memory. The forwarder sets
    `Authorization` and forces `x-agent-os-role: user`. It proxies only
    `GET /healthz`, `GET /entries`, `GET /entries/{id}`, `GET /registries`,
+   `POST /people/{user}/enable`, `POST /people/{user}/disable`,
    `POST` and `DELETE /people/{user}/skills/{name}`, and `POST /requests`.
    Other paths, including admin source and pin routes, are refused locally.
    When a token was present, a `--patch` overlay sets the plugin `baseUrl`
@@ -857,9 +862,9 @@ host: ~/agent-os-data/
 - AC-17: When the catalog checkout contains `@jolearningusa/dsh-catalog`, the
   person's web profile lists that bundle, the DSH process environment does
   not contain `CATALOGD_TOKEN`, and search/inspect through the loopback
-  forwarder reach `catalogd` with role `user`. `toggle_skill` and
-  `request_install` against C1a return `CATALOG_NOT_IMPLEMENTED`. Admin
-  paths are not forwarded.
+  forwarder reach `catalogd` with role `user`. After C1b, `toggle_skill`
+  and `request_install` use the forwarded enable, disable, and request
+  routes. Admin paths are not forwarded.
 
 ## Verification
 

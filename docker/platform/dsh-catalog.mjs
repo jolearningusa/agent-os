@@ -168,6 +168,9 @@ export function routeAllowed(method, pathname) {
     return true
   }
   if (method === 'GET' && pathname.startsWith('/entries/')) return true
+  if (method === 'POST' && /^\/people\/[^/]+\/(enable|disable)$/.test(pathname)) {
+    return true
+  }
   if ((method === 'POST' || method === 'DELETE') && /^\/people\/[^/]+\/skills\/[^/]+$/.test(pathname)) {
     return true
   }
