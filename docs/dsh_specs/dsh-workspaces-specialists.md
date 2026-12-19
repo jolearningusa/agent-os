@@ -478,7 +478,9 @@ how the platform uses it.
     anyone; a person who has not opened Agent Cloud yet sees "Open Agent
     Cloud once first". The gate then calls `catalogd` `GET /entries` and
     `GET /people/{id}/enabled` with the bearer token,
-    `X-Agent-OS-User: <id>` and `X-Agent-OS-Role: user`. The person id is
+    `X-Agent-OS-User: <id>` and `X-Agent-OS-Role: user`. After C3 the same
+    calls also send `X-Agent-OS-Teams` and `X-Agent-OS-Maintainer-Teams`
+    from `whois`. The person id is
     `userd`'s id (`u` + 12 characters), never the email, so the gate and the
     DSH forwarder name the same person and `.catalog-skills` lands in that
     person's home.
@@ -502,7 +504,10 @@ how the platform uses it.
     that allows only inline styles and forms posting to the same origin,
     with `frame-ancestors 'self'` (and `X-Frame-Options: SAMEORIGIN`) so
     only Agent Cloud on the same address can frame it. All catalog text is
-    HTML-escaped.
+    HTML-escaped. After C3, JSON clients also get `teams`,
+    `maintainer_teams` and `published`. A maintainer `POST` may also send
+    `action=publish|update|unpublish|rollback` as described below; a switch
+    post still uses the 4 KB limit.
 - **Catalog in the sidebar (user request 2026-12-19):** Agent Cloud's left
   sidebar has an entry **Skills, MCP & plugins** (skill icon), placed above
   DSH's own plugin entry. It opens a main panel that frames
@@ -539,6 +544,10 @@ how the platform uses it.
   `maintainer_teams`, the names are kebab-case, and the post is
   same-origin. The body limit for these posts is 64 KB. Catalog and
   `SKILL.md` text is HTML-escaped.
+
+  ![Catalog page with the empty Team Publishing form](img/catalog-publish-empty.png)
+
+  ![Catalog page after publishing team-notes](img/catalog-publish-listed.png)
 
 ## Harness plugins: register, search, install (W5)
 

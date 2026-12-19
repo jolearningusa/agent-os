@@ -143,14 +143,21 @@ export function ensureProfile({ home, profile = 'web', pluginDir, runtimeVersion
   return { dir, exempted, version: pkg.version }
 }
 
-export function renderOverlay({ baseUrl, userId } = {}) {
+const TEAM_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
+export function parseTeams(raw) {
+  return String(raw ?? '').split(',').map((item) => item.trim()).filter((item) => TEAM_SLUG.test(item))
+}
+
+export function renderOverlay({ baseUrl, userId, teams } = {}) {
   if (userId !== undefined && userId !== '' && !USER_ID_RE.test(userId)) {
     throw new Error('dsh-catalog: refusing unsafe user id')
   }
   if (baseUrl !== undefined && !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) {
     throw new Error('dsh-catalog: forwarder baseUrl must be loopback')
   }
-  if (!baseUrl && !userId) return ''
+  const teamList = parseTeams(Array.isArray(teams) ? teams.join(',') : teams)
+  if (!baseUrl && !userId && teamList.length === 0) return ''
   const lines = [
     '# Generated at container start for @jolearningusa/dsh-catalog.',
     '# The admin bearer is not written here.',
@@ -159,6 +166,7 @@ export function renderOverlay({ baseUrl, userId } = {}) {
   ]
   if (baseUrl) lines.push(`    baseUrl: ${baseUrl}`)
   if (userId) lines.push(`    userId: ${userId}`)
+  if (teamList.length) lines.push(`    teams: [${teamList.join(', ')}]`)
   return `${lines.join('\n')}\n`
 }
 
@@ -191,9 +199,10 @@ function checkUpstream(raw) {
   return url
 }
 
-export function startForwarder({ token, upstream, userId }) {
+export function startForwarder({ token, upstream, userId, teams }) {
   if (!token) throw new Error('dsh-catalog: forwarder requires a token')
   const upstreamUrl = checkUpstream(upstream)
+  const teamHeader = parseTeams(Array.isArray(teams) ? teams.join(',') : teams).join(',')
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
     if (!routeAllowed(req.method, url.pathname)) {
@@ -221,8 +230,7 @@ export function startForwarder({ token, upstream, userId }) {
     const incomingUser = req.headers['x-agent-os-user']
     if (typeof incomingUser === 'string' && incomingUser.trim() !== '') headers['x-agent-os-user'] = incomingUser
     else if (userId) headers['x-agent-os-user'] = userId
-    const teams = req.headers['x-agent-os-teams']
-    if (typeof teams === 'string' && teams.trim() !== '') headers['x-agent-os-teams'] = teams
+    if (teamHeader) headers['x-agent-os-teams'] = teamHeader
     if (body.length > 0) headers['content-type'] = 'application/json'
     const target = new URL(url.pathname + url.search, upstreamUrl)
     try {
@@ -282,15 +290,16 @@ export async function prepare(env, deps = {}) {
   const token = readToken(env)
   if (token && /[\r\n\0]/.test(token)) throw new Error('dsh-catalog: token contains forbidden characters')
   const userId = env.AGENT_OS_USER || ''
+  const teams = parseTeams(env.AGENT_OS_TEAMS)
   let forwarder = null
   let baseUrl
   if (token) {
     const upstream = env.DSH_CATALOG_UPSTREAM || DEFAULT_UPSTREAM
     const start = deps.spawnForwarder ?? startForwarder
-    forwarder = await start({ token, upstream, userId })
+    forwarder = await start({ token, upstream, userId, teams })
     baseUrl = forwarder.url
   }
-  const yaml = renderOverlay({ baseUrl, userId })
+  const yaml = renderOverlay({ baseUrl, userId, teams })
   if (!yaml) return { patch: '', forwarder, profile }
   const patchPath = env.DSH_CATALOG_PLUGIN_PATCH || DEFAULT_PATCH
   writeFileSync(patchPath, yaml, { mode: 0o644 })
@@ -319,11 +328,14 @@ function waitForPortFile(portFile) {
 }
 
 /** Child process so the token stays out of DSH's environment and argv. */
-export async function spawnDetachedForwarder({ token, upstream, userId }) {
+export async function spawnDetachedForwarder({ token, upstream, userId, teams }) {
   const portFile = join(tmpdir(), `dsh-catalog-${randomBytes(6).toString('hex')}.port`)
   const childEnv = { ...process.env, DSH_CATALOG_UPSTREAM: upstream, DSH_CATALOG_PORT_FILE: portFile }
   if (userId) childEnv.AGENT_OS_USER = userId
   else delete childEnv.AGENT_OS_USER
+  const teamHeader = parseTeams(Array.isArray(teams) ? teams.join(',') : teams).join(',')
+  if (teamHeader) childEnv.AGENT_OS_TEAMS = teamHeader
+  else delete childEnv.AGENT_OS_TEAMS
   delete childEnv.CATALOGD_TOKEN
   delete childEnv.DSH_CATALOG_TOKEN_FILE
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'forward'], {
@@ -355,6 +367,7 @@ async function forwardMain() {
     token,
     upstream: process.env.DSH_CATALOG_UPSTREAM || DEFAULT_UPSTREAM,
     userId: process.env.AGENT_OS_USER || '',
+    teams: process.env.AGENT_OS_TEAMS || '',
   })
   writeFileSync(portFile, String(forwarder.port), { mode: 0o600 })
 }

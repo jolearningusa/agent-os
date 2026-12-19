@@ -122,6 +122,7 @@ test('an ambient CATALOGD_TOKEN is not copied into the plugin overlay', async ()
     DSH_RUNTIME_VERSION: EXEMPT_DSH_VERSION,
     DSH_CATALOG_PLUGIN_PATCH: patch,
     AGENT_OS_USER: 'uabc123',
+    AGENT_OS_TEAMS: 'research,ops',
     CATALOGD_TOKEN: 'should-not-be-copied',
   }, {
     spawnForwarder: async () => {
@@ -134,6 +135,7 @@ test('an ambient CATALOGD_TOKEN is not copied into the plugin overlay', async ()
   assert.equal(text.includes('should-not-be-copied'), false)
   assert.equal(text.includes('CATALOGD_TOKEN'), false)
   assert.match(text, /userId: uabc123/)
+  assert.match(text, /teams: \[research, ops\]/)
   assert.equal(text.includes('baseUrl'), false)
 })
 
@@ -149,6 +151,8 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
         authorization: req.headers.authorization,
         role: req.headers['x-agent-os-role'],
         user: req.headers['x-agent-os-user'],
+        teams: req.headers['x-agent-os-teams'],
+        maintainers: req.headers['x-agent-os-maintainer-teams'],
         body: Buffer.concat(chunks).toString('utf8'),
       })
       if (req.method === 'GET' && req.url.startsWith('/entries?')) {
@@ -182,6 +186,7 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
     token,
     upstream: `http://127.0.0.1:${upstream.address().port}`,
     userId: 'uperson',
+    teams: ['research'],
   })
   closers.push(() => forwarder.close())
 
@@ -191,10 +196,14 @@ test('the forwarder forces role user, serves search and inspect, and blocks admi
   assert.equal(admin.status, 403)
   assert.equal(seen.length, 0)
 
-  const clientHeaders = { 'x-agent-os-role': 'admin', 'x-agent-os-user': 'someone' }
+  const clientHeaders = { 'x-agent-os-role': 'admin', 'x-agent-os-user': 'someone', 'x-agent-os-teams': 'spoofed', 'x-agent-os-maintainer-teams': 'research' }
   const listed = await fetch(`${forwarder.url}/entries?q=spec`, { headers: clientHeaders })
   assert.equal(listed.status, 200)
   assert.equal((await listed.json()).entries[0].id, ENTRY.id)
+  assert.equal(seen[0].teams, 'research')
+  assert.equal(seen[0].maintainers, undefined)
+  const teamWrite = await fetch(`${forwarder.url}/teams/research/plugins`, { method: 'POST', headers: clientHeaders })
+  assert.equal(teamWrite.status, 403)
   const inspected = await fetch(`${forwarder.url}/entries/${ENTRY.id}`, { headers: clientHeaders })
   assert.equal(inspected.status, 200)
   assert.equal((await inspected.json()).slug, 'spec-writer')
@@ -319,6 +328,8 @@ test('route allow-list matches the plugin actions and refuses admin paths', () =
   assert.equal(routeAllowed('GET', '/people/me/enabled'), false)
   assert.equal(routeAllowed('GET', '/sources'), false)
   assert.equal(routeAllowed('POST', '/plugins/example/upgrade'), false)
+  assert.equal(routeAllowed('GET', '/teams/research/plugins'), false)
+  assert.equal(routeAllowed('POST', '/teams/research/plugins'), false)
   assert.equal(routeAllowed('GET', '/entries/../sources'), false)
   assert.equal(DEFAULT_PLUGIN_DIR.endsWith('/catalog/harness-plugins/dsh-catalog'), true)
 })
