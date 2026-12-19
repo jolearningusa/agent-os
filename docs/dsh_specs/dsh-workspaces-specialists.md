@@ -510,6 +510,39 @@ how the platform uses it.
     `maintainer_teams` and `published`. A maintainer `POST` may also send
     `action=publish|update|unpublish|rollback` as described below; a switch
     post still uses the 4 KB limit.
+- **Discover section (user request 2026-12-19, "we haven't pulled
+  plugins/skills from the known public repos"):** `catalogd` already syncs
+  the public registries in llm-agents `catalog/registries.json` into
+  `discovered` entries, but the page asked only for installed ones. Under
+  the installed sections, `/m/catalog` now shows **Discover** for every
+  signed-in person:
+  - The gate calls `GET /entries?lifecycle=discovered&limit=25&offset=…`
+    with optional `q` (at most 100 characters) and `kind` (`plugin`,
+    `mcp_server`, `skill`, or all), taken from the page's own query string
+    `?q=&kind=&page=`; anything else falls back to the default. It also
+    calls `GET /registries` and shows one chip per enabled registry that
+    has a snapshot, with its item count.
+  - Each row shows title, kind, trust tier, a description cut to 220
+    characters, the registries it came from, the skills it bundles (first
+    six), and a link to its `https://` repo. Pages of 25 with Previous and
+    Next.
+  - **Request** posts `action=request&entry_id=<id>` (same-origin, the id
+    matches `kind/registry/slug`, at most 256 bytes) and the gate calls
+    `catalogd` `POST /requests {entry_id}` as the caller. It redirects back
+    to the same search (`#discover`, `?embed=1` kept). A pending request
+    shows **Requested** on the row and appears under Install requests,
+    where an admin sees it. catalogd `404` → "no longer exists", `409` →
+    "already installed".
+  - Discover does not install. An admin installs a requested item the
+    existing way: register its repo as a source and install a pinned
+    commit.
+  - JSON clients also get `discover {q, kind, page, total, entries,
+    registries}`.
+
+  ![Discover section with registry chips and search](img/catalog-discover.png)
+
+  ![Discover search for pdf plugins after requesting one](img/catalog-discover-requested.png)
+
 - **Catalog in the sidebar (user request 2026-12-19):** Agent Cloud's left
   sidebar has an entry **Skills, MCP & plugins** (skill icon), placed above
   DSH's own plugin entry. It opens a main panel that frames

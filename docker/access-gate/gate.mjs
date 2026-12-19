@@ -321,6 +321,29 @@ const TEAM_SLUG = SKILL_SLUG
 const DEFAULT_FOR = new Set(['everyone', 'opt-in', 'none'])
 const COMMIT_SHA = /^[0-9a-f]{40}$/i
 const ADMIN_ACTIONS = new Set(['add-source', 'delete-source', 'refresh-source', 'install', 'upgrade', 'rollback-plugin', 'approve'])
+/** Discover: items catalogd found in public registries (lifecycle discovered). */
+const DISCOVER_PAGE = 25
+const DISCOVER_KINDS = new Map([['', 'Everything'], ['plugin', 'Plugins'], ['mcp_server', 'MCP servers'], ['skill', 'Skills']])
+/** A catalog entry id such as plugin/anthropic-skills/document-skills. */
+const ENTRY_ID = /^[a-z0-9_-]+(\/[a-z0-9._-]+){1,4}$/i
+
+/** The Discover search from a query string; anything odd falls back to the default. */
+export function discoverQuery(search) {
+  const params = new URLSearchParams(search)
+  const q = (params.get('q') ?? '').trim().slice(0, 100)
+  const kind = DISCOVER_KINDS.has(params.get('kind') ?? '') ? params.get('kind') ?? '' : ''
+  const page = Number(params.get('page'))
+  return { q, kind, page: Number.isInteger(page) && page >= 1 && page <= 2000 ? page : 1 }
+}
+
+/** The query string that shows this Discover search again (embed kept). */
+function discoverHref(base, { q, kind, page }) {
+  const url = new URL(base, 'http://gate')
+  if (q) url.searchParams.set('q', q)
+  if (kind) url.searchParams.set('kind', kind)
+  if (page > 1) url.searchParams.set('page', String(page))
+  return `${url.pathname}${url.search}`
+}
 
 export class CatalogError extends Error {
   constructor(status, payload) {
@@ -359,10 +382,17 @@ export function catalogClient(cfg, fetchImpl = fetch) {
   }
   const person = (id) => `/people/${encodeURIComponent(id)}`
   return {
-    async view(who) {
-      const [list, enabled] = await Promise.all([
+    async view(who, discover = discoverQuery('')) {
+      const found = new URLSearchParams({
+        lifecycle: 'discovered', limit: String(DISCOVER_PAGE), offset: String((discover.page - 1) * DISCOVER_PAGE),
+      })
+      if (discover.q) found.set('q', discover.q)
+      if (discover.kind) found.set('kind', discover.kind)
+      const [list, enabled, discovered, registries] = await Promise.all([
         call('GET', '/entries?limit=200', who),
         call('GET', `${person(who.id)}/enabled`, who),
+        call('GET', `/entries?${found}`, who),
+        call('GET', '/registries', who),
       ])
       const published = {}
       for (const team of slugList(who.maintainerTeams)) {
@@ -406,8 +436,15 @@ export function catalogClient(cfg, fetchImpl = fetch) {
         requests: Array.isArray(requests.requests) ? requests.requests : [],
         admin: Boolean(who.admin),
         adminView: admin,
+        discover: {
+          ...discover,
+          total: Number.isInteger(discovered.total) ? discovered.total : 0,
+          entries: Array.isArray(discovered.entries) ? discovered.entries : [],
+          registries: Array.isArray(registries.registries) ? registries.registries : [],
+        },
       }
     },
+    request(who, entryId) { return call('POST', '/requests', who, { entry_id: entryId }) },
     set(who, skill, on) { return call('POST', `${person(who.id)}/${on ? 'enable' : 'disable'}`, who, { name: skill }) },
     publish(who, team, body) { return call('POST', `/teams/${encodeURIComponent(team)}/plugins`, who, body) },
     update(who, team, name, body) { return call('PUT', `/teams/${encodeURIComponent(team)}/plugins/${encodeURIComponent(name)}`, who, body) },
@@ -544,6 +581,51 @@ function pluginFiles(form) {
   return files
 }
 
+/** Items from public registries, searchable; a person asks the admin for one. */
+function discoverPanel(self, discover, requests) {
+  if (!discover) return ''
+  const { q = '', kind = '', page = 1, total = 0, entries = [], registries = [] } = discover
+  const pending = new Set((requests ?? []).filter((row) => row.status === 'pending').map((row) => row.entry_id))
+  const synced = registries.filter((r) => r.enabled && r.snapshot_present)
+  const chips = synced.map((r) => `<span class="chip">${escapeHtml(r.title ?? r.id)} <b>${Number(r.entry_count) || 0}</b></span>`).join(' ')
+  const kinds = [...DISCOVER_KINDS].map(([value, label]) => `<option value="${value}"${value === kind ? ' selected' : ''}>${label}</option>`).join('')
+  const embedField = self.includes('embed=1') ? '<input type="hidden" name="embed" value="1">' : ''
+  const back = discoverHref(self, { q, kind, page })
+  const short = (text) => (text.length > 220 ? `${text.slice(0, 217)}…` : text)
+  const rows = entries.map((e) => {
+    const id = String(e.id ?? '')
+    const from = [...new Set((e.sources ?? []).map((s) => s.registry_id).filter(Boolean))]
+    const titles = from.map((rid) => registries.find((r) => r.id === rid)?.title ?? rid)
+    const skills = e.components?.skills ?? []
+    const mcp = e.components?.mcp_servers ?? []
+    const parts = [
+      skills.length ? `${skills.length} skill${skills.length === 1 ? '' : 's'}: ${skills.slice(0, 6).join(', ')}${skills.length > 6 ? ', …' : ''}` : '',
+      mcp.length ? `${mcp.length} MCP server${mcp.length === 1 ? '' : 's'}` : '',
+    ].filter(Boolean)
+    const repo = (e.sources ?? []).map((s) => s.repo).find((r) => typeof r === 'string' && /^https:\/\//.test(r))
+    const action = !ENTRY_ID.test(id) ? ''
+      : pending.has(id) ? '<span class="state on">Requested</span>'
+        : `<form method="post" action="${self}"><input type="hidden" name="action" value="request"><input type="hidden" name="entry_id" value="${escapeHtml(id)}"><input type="hidden" name="back" value="${escapeHtml(back)}"><button type="submit">Request</button></form>`
+    return `<li><div class="t"><span class="name">${escapeHtml(e.title || e.name || id)}</span><span class="tier">${escapeHtml(String(e.kind ?? '').replace(/_/g, ' '))}</span>`
+      + `<span class="tier">${escapeHtml(String(e.trust_tier ?? '').replace(/_/g, ' '))}</span>`
+      + `<p class="d">${escapeHtml(short(String(e.description ?? '')))}</p>`
+      + `<p class="m">${escapeHtml(titles.join(' · '))}${parts.length ? ` · ${escapeHtml(parts.join(' · '))}` : ''}${repo ? ` · <a href="${escapeHtml(repo)}" target="_blank" rel="noopener noreferrer">${escapeHtml(repo.replace(/^https:\/\/(www\.)?/, '').replace(/\.git$/, ''))}</a>` : ''}</p>`
+      + `</div><div class="a">${action}</div></li>`
+  }).join('\n')
+  const pages = Math.max(1, Math.ceil(total / DISCOVER_PAGE))
+  const pager = total > DISCOVER_PAGE
+    ? `<p class="pager">${page > 1 ? `<a href="${escapeHtml(discoverHref(self, { q, kind, page: page - 1 }))}#discover">← Previous</a>` : ''}`
+      + `<span>Page ${page} of ${pages}</span>`
+      + `${page < pages ? `<a href="${escapeHtml(discoverHref(self, { q, kind, page: page + 1 }))}#discover">Next →</a>` : ''}</p>`
+    : ''
+  const list = entries.length ? `<ul>${rows}</ul>` : `<p class="none">${q || kind ? 'Nothing matches that search.' : 'Nothing discovered yet. The catalog checks the public registries every 6 hours.'}</p>`
+  return `<h2 class="pub" id="discover">Discover <span class="count">${total}</span></h2><section>`
+    + `<p class="blurb">Plugins, skills and MCP servers from public registries. They are not installed. Ask the admin for one with Request; you will see it under Install requests.</p>`
+    + (chips ? `<p class="chips">${chips}</p>` : '')
+    + `<form class="search" method="get" action="${CATALOG_PATH}#discover">${embedField}<input type="search" name="q" value="${escapeHtml(q)}" maxlength="100" placeholder="Search name or description"><select name="kind">${kinds}</select><button type="submit">Search</button></form>`
+    + `${list}${pager}</section>`
+}
+
 function requestsPanel(self, requests, admin) {
   const rows = (requests ?? []).length
     ? `<ul>${requests.map((row) => `<li><div class="t"><span class="name">${escapeHtml(row.entry_id ?? '')}</span>`
@@ -626,10 +708,10 @@ function confirmPage(req, res, { action, source, plugin, name, commit, review })
 }
 
 /** The person's catalog: an HTML page for a browser, JSON otherwise. */
-export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {}, requests = [], admin = false, adminView = {} }) {
+export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {}, requests = [], admin = false, adminView = {}, discover }) {
   if (!(req.headers.accept ?? '').includes('text/html')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify({ entries, enabled, teams, maintainer_teams: maintainerTeams, published, requests, admin, admin_view: adminView }) + '\n')
+    res.end(JSON.stringify({ entries, enabled, teams, maintainer_teams: maintainerTeams, published, requests, admin, admin_view: adminView, discover }) + '\n')
     return
   }
   const embed = embedded(req)
@@ -675,10 +757,14 @@ button{font:inherit;font-size:.85rem;padding:.35rem .7rem;border-radius:.45rem;b
 .pub{margin:2rem 0 .75rem}form.publish{display:flex;flex-direction:column;gap:.45rem;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:.9rem 1rem;margin:.75rem 0}
 form.publish label{display:flex;flex-direction:column;gap:.2rem;font-size:.85rem;color:#424a53}form.publish input,form.publish select,form.publish textarea{font:inherit;padding:.35rem .5rem;border:1px solid #d0d7de;border-radius:.4rem}
 li form{display:inline-flex;margin-left:.4rem}
-@media (prefers-color-scheme: dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off{background:#21262d;color:#8b949e}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}}</style></head>
+.m{margin:.3rem 0 0;color:#59636e;font-size:.8rem}.m a{color:inherit}.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:0 0 .6rem}.chip{font-size:.75rem;color:#424a53;background:#eef0f2;border-radius:1rem;padding:.1rem .6rem}
+form.search{display:flex;gap:.5rem;margin:0 0 .75rem;width:100%}form.search input{flex:1;font:inherit;padding:.4rem .6rem;border:1px solid #d0d7de;border-radius:.45rem}form.search select{font:inherit;padding:.35rem;border:1px solid #d0d7de;border-radius:.45rem}
+.pager{display:flex;gap:1rem;justify-content:center;align-items:center;font-size:.85rem;color:#59636e;margin:.75rem 0 0}.pager a{color:#1f2328}
+@media (prefers-color-scheme: dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off,.chip{background:#21262d;color:#8b949e}.m,.pager,.pager a{color:#8b949e}form.search input,form.search select{background:#0d1117;color:#e6edf3;border-color:#30363d}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}}</style></head>
 <body><main><header><div><h1>Skills, MCP &amp; plugins</h1><p class="sub">What the platform catalog offers your agents. Switch a skill off to keep it out of your agents' skill list.</p></div>
 ${nav}</header>
 ${groups}
+${discoverPanel(self, discover, requests)}
 ${publishPanel(self, maintainerTeams, published)}
 ${requestsPanel(self, requests, admin)}
 ${admin ? adminPanel(self, adminView) : ''}
@@ -729,6 +815,22 @@ async function handleCatalog(req, res, email, router, catalog) {
       const action = form.get('action') || 'switch'
       const redirect = () => {
         res.writeHead(303, { location: embedded(req) ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH, 'cache-control': 'no-store' })
+        return res.end()
+      }
+      if (action === 'request') {
+        const entryId = form.get('entry_id') ?? ''
+        if (entryId.length > 256 || !ENTRY_ID.test(entryId)) return send(400, 'Bad request')
+        try {
+          await catalog.request(identity, entryId)
+        } catch (err) {
+          if (err.status === 404) return send(404, 'That catalog item no longer exists. Refresh the page.')
+          if (err.status === 409) return send(409, 'That item is already installed.')
+          if (err.status === 400) return send(400, 'That item cannot be requested.')
+          throw err
+        }
+        console.log(`access-gate: catalog ${who.id} request ${entryId}`)
+        const back = discoverQuery(new URL(form.get('back') ?? '', 'http://gate').search)
+        res.writeHead(303, { location: `${discoverHref(embedded(req) ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH, back)}#discover`, 'cache-control': 'no-store' })
         return res.end()
       }
       if (action === 'switch') {
@@ -821,7 +923,7 @@ async function handleCatalog(req, res, email, router, catalog) {
       }
       return send(400, 'Bad request')
     }
-    return catalogPage(req, res, await catalog.view(identity))
+    return catalogPage(req, res, await catalog.view(identity, discoverQuery(new URL(req.url, 'http://gate').search)))
   } catch (err) {
     if (err.status === 413) return send(413, 'Request too large')
     if (err.status === 404) return send(404, 'That catalog item cannot be switched.')
