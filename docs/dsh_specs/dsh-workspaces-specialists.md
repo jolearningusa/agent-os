@@ -10,7 +10,8 @@ Date: 2026-12-17; amended 2026-12-18 (`catalogd` moves to llm-agents, written in
 load `@jolearningusa/dsh-catalog` into the web profile; C1b enable/disable
 routes on the loopback forwarder); amended 2026-12-19 (C3 pin, team
 membership file, and the Team Publishing panel on `/m/catalog`;
-admin identity, sources, updates, approve, and install-request screens).
+admin identity, sources, updates, approve, and install-request screens;
+plugin-file Path B publishing).
 
 ## Terms
 
@@ -538,17 +539,30 @@ how the platform uses it.
 - **Team Publishing panel (C3):** when the caller maintains at least one
   team, `/m/catalog` shows a Team Publishing section under the catalog
   list. For each maintained team it lists Path B plugins from
-  `GET /teams/{team}/plugins` and offers skill-only forms: publish
+  `GET /teams/{team}/plugins` and offers skill forms: publish
   (`name`, `skill_md`, `default_for`), update an existing name, unpublish,
-  and roll back to an approved version. Plugin-file publish stays later.
-  The gate refuses a write unless the team is in the caller's
-  `maintainer_teams`, the names are kebab-case, and the post is
-  same-origin. The body limit for these posts is 64 KB. Catalog and
-  `SKILL.md` text is HTML-escaped.
+  and roll back to an approved version.
+  Plugin-file publish (2026-12-19) adds, on the same panel, a publish
+  form and an update form for `kind: plugin`. Each form sends `name`,
+  `default_for`, and a `files` map:
+  `.claude-plugin/plugin.json` (required JSON object), optional
+  `skills/<skill>/SKILL.md` (`skill` is kebab-case and matches the
+  frontmatter `name`), optional `hooks/hooks.json` (JSON), and optional
+  `.mcp.json` (JSON). The gate does not accept other paths from the
+  browser. A revision that includes hooks or `.mcp.json` is stored
+  quarantined; the list shows that lifecycle, and an admin approves it
+  on the Approve screen. The gate refuses a write unless the team is in
+  the caller's `maintainer_teams`, the names are kebab-case, and the
+  post is same-origin. The body limit for these posts is 64 KB. Catalog,
+  `SKILL.md`, and plugin-file text is HTML-escaped.
 
   ![Catalog page with the empty Team Publishing form](img/catalog-publish-empty.png)
 
   ![Catalog page after publishing team-notes](img/catalog-publish-listed.png)
+
+  ![Catalog page after publishing a team plugin with hooks](img/catalog-plugin-publish.png)
+
+  ![Admin Approve screen for the quarantined team plugin](img/catalog-plugin-approve.png)
 
 - **Admin identity (2026-12-19):** `userd` reads
   `<PLATFORM_USERS_DIR>/admins.json` on each lookup. The file is a JSON
@@ -1043,8 +1057,8 @@ Each slice is one PR to `main`, deployed to staging by the existing workflow
 before the live site. The `llm-agents` pin that contains
 `@jolearningusa/dsh-catalog` also loads that bundle into the web profile
 (AC-17). The `catalogd` compose service and the first `/m/catalog` page
-are on `main`. C3 team publishing is on `main`. This change adds the
-admin catalog screens.
+are on `main`. C3 team publishing and the admin catalog screens are on
+`main`. This change adds plugin-file Path B publishing on `/m/catalog`.
 
 | Slice | Delivers | Needs DSH patch |
 |---|---|---|
