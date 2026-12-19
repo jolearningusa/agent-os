@@ -203,7 +203,10 @@ if [ ! -d "$dir/.git" ]; then
   git clone --quiet "$repo" "$dir"
 fi
 cd "$dir"
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+# Submodules are left out: after a deploy that moves the checkout, the
+# re-executed script sees vendor/dsh or llm-agents still at the old pin until
+# the `git submodule update` below, which is not a local change.
+if [ -n "$(git status --porcelain --untracked-files=no --ignore-submodules=all)" ]; then
   die "$dir has local changes to tracked files; commit or discard them first"
 fi
 before="$(git rev-parse --short HEAD)"
