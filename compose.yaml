@@ -90,7 +90,7 @@ services:
       # Set (to http://userd:8070) to route each person to their own DSH.
       USERD_URL: ${PLATFORM_USERD_URL:-}
       USERD_TOKEN: ${USERD_TOKEN:-}
-      # Set (to http://catalogd:8075) for the Catalog page, /__gate/catalog.
+      # Set (to http://catalogd:8075) for the Catalog page, /m/catalog.
       CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}
       CATALOGD_TOKEN: ${CATALOGD_TOKEN:-}
     volumes:
@@ -203,7 +203,7 @@ services:
 
   # Catalog service (Rust, from the llm-agents submodule; its spec is
   # llm-agents docs/specs/catalogd.md). Serves the catalog to the Catalog page
-  # (/__gate/catalog) and, as `catalogd` on each person's network, to their DSH
+  # (/m/catalog) and, as `catalogd` on each person's network, to their DSH
   # (market index, per-person skill switches). Runs as uid 1000, the owner of
   # the catalog folder and of people's homes, where it keeps .catalog-skills.
   catalogd:

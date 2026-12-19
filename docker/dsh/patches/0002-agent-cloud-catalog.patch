@@ -1,0 +1,144 @@
+diff --git a/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx b/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
+new file mode 100644
+index 00000000..9780af98
+--- /dev/null
++++ b/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
+@@ -0,0 +1,41 @@
++/**
++ * Agent Cloud's catalog entry in the left sidebar (agent-os). The page itself
++ * is the gate's /m/catalog, shown inside DSH's main area, so DSH needs
++ * no catalog code of its own. Spec: agent-os
++ * docs/dsh_specs/dsh-workspaces-specialists.md ("Catalog in the sidebar").
++ */
++import { IconSkillOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
++import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
++import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
++
++/** The sidebar row's label. */
++export const CATALOG_LABEL = 'Skills, MCP & plugins'
++
++/** Gate page, embedded mode (no navigation buttons of its own). */
++export const CATALOG_URL = '/m/catalog?embed=1'
++
++/**
++ * Render the skill glyph at the size the sidebar asks for.
++ * @param props - the sidebar's icon share: the requested edge.
++ * @returns the icon element.
++ */
++export function CatalogPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
++  return <IconSkillOutlineRegular size={size} />
++}
++
++/**
++ * The catalog page in DSH's main area: the gate's page in a frame.
++ * @returns the framed page, filling the panel.
++ */
++export function CatalogPage() {
++  return (
++    <iframe
++      src={CATALOG_URL}
++      title={CATALOG_LABEL}
++      // Same origin (the gate serves both); forms post back to the gate, and
++      // "Open" links may leave the frame only on a click.
++      sandbox="allow-forms allow-same-origin allow-top-navigation-by-user-activation"
++      style={{ border: 0, width: '100%', height: '100%', display: 'block', background: 'transparent' }}
++    />
++  )
++}
+diff --git a/packages/client/ui-brand-official/src/client/index.ts b/packages/client/ui-brand-official/src/client/index.ts
+index f0e26d22..b2f3df4d 100644
+--- a/packages/client/ui-brand-official/src/client/index.ts
++++ b/packages/client/ui-brand-official/src/client/index.ts
+@@ -3,7 +3,12 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
+ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
++import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+ import { AgentCloudHeroMark, AgentCloudMark, AgentCloudName } from './AgentCloudBrand.tsx'
++import { CATALOG_LABEL, CatalogPage, CatalogPanelIcon } from './AgentCloudCatalog.tsx'
++
++/** Sidebar entry and main panel id of the Agent Cloud catalog. */
++const CATALOG_PANEL = 'agent-cloud-catalog' as MainPanelId
+ 
+ /** Required service: the UI slot registry. */
+ export const inject = ['slots']
+@@ -22,4 +27,13 @@ export function apply(ctx: ClientContext): void {
+     }))
+   ctx.slots.inject('conversation.hero.brand.mark', () =>
+     ctx.slots.register({ name: 'conversation.hero.brand.mark' }, AgentCloudHeroMark))
++  // The Agent Cloud catalog (skills, MCP servers, plugins) as a sidebar entry
++  // that opens the gate's page in the main area, just above Harness plugins.
++  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: CATALOG_PANEL }, CatalogPage))
++  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
++    name: 'sidebar.panellist',
++    id: CATALOG_PANEL,
++    order: -10,
++    label: () => CATALOG_LABEL,
++  }, CatalogPanelIcon))
+ }
+diff --git a/packages/client/ui-brand-official/tsconfig.json b/packages/client/ui-brand-official/tsconfig.json
+index db9c32b0..ac1e2d71 100644
+--- a/packages/client/ui-brand-official/tsconfig.json
++++ b/packages/client/ui-brand-official/tsconfig.json
+@@ -14,6 +14,9 @@
+     {
+       "path": "../ui-conversation/tsconfig.client.json"
+     },
++    {
++      "path": "../ui-layout"
++    },
+     {
+       "path": "../ui-renderer"
+     },
+diff --git a/packages/client/ui-plugin-manager/src/client/locales.ts b/packages/client/ui-plugin-manager/src/client/locales.ts
+index 6b31b7ff..108272c9 100644
+--- a/packages/client/ui-plugin-manager/src/client/locales.ts
++++ b/packages/client/ui-plugin-manager/src/client/locales.ts
+@@ -7,9 +7,9 @@ export const INSTALL_PATH_EXAMPLE = '/Users/name/my-plugin'
+ 
+ /** Simplified Chinese dictionary and key source of truth. */
+ export const zh = {
+-  panel: '插件',
+-  title: '插件',
+-  intro: '安装、启用和配置插件',
++  panel: 'Harness 插件',
++  title: 'Harness 插件',
++  intro: '安装、启用和配置 Harness 插件',
+   infoLabel: '插件说明',
+   infoDescription: '在这里配置官方插件，安装和管理其他插件。内置插件列表及运行状态可在「设置 → 内置插件」中查看',
+   loading: '正在读取插件…',
+@@ -64,8 +64,8 @@ export const zh = {
+   enableToggle: '启用 {name}',
+   applyingChange: '正在应用 {name} 的更改',
+   openDetail: '查看 {name}',
+-  backToList: '返回插件',
+-  crumbRoot: '插件',
++  backToList: '返回 Harness 插件',
++  crumbRoot: 'Harness 插件',
+   backToPackage: '返回 {name}',
+   configureRow: '配置 {name}',
+   rowStateIdle: '未运行',
+@@ -305,9 +305,9 @@ export type PluginManagerLocaleKey = keyof typeof zh
+ 
+ /** English dictionary checked against the Chinese key set. */
+ export const en = {
+-  panel: 'Plugins',
+-  title: 'Plugins',
+-  intro: 'Install, enable, and configure plugins',
++  panel: 'Harness plugins',
++  title: 'Harness plugins',
++  intro: 'Install, enable, and configure harness plugins',
+   infoLabel: 'About plugins',
+   infoDescription: 'Configure official plugins and install or manage other plugins here. View the built-in plugin list and runtime status in Settings → Built-in plugins.',
+   loading: 'Reading plugins…',
+@@ -362,8 +362,8 @@ export const en = {
+   enableToggle: 'Enable {name}',
+   applyingChange: 'Applying changes to {name}',
+   openDetail: 'View {name}',
+-  backToList: 'Back to plugins',
+-  crumbRoot: 'Plugins',
++  backToList: 'Back to harness plugins',
++  crumbRoot: 'Harness plugins',
+   backToPackage: 'Back to {name}',
+   configureRow: 'Configure {name}',
+   rowStateIdle: 'Not running',

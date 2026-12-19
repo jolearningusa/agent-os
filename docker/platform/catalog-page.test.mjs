@@ -1,11 +1,11 @@
-// Tests for the Catalog page (/__gate/catalog): userd's /whois call and the
+// Tests for the Catalog page (/m/catalog): userd's /whois call and the
 // gate's page and form, against a stand-in catalogd.
 //   node --test docker/platform/catalog-page.test.mjs
 // Spec: docs/dsh_specs/dsh-workspaces-specialists.md ("catalogd", first
 // version of the page).
 import assert from 'node:assert/strict'
 import { createSign, generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -81,7 +81,7 @@ test('form posts count only from the same site', () => {
 test('the page escapes catalog text and locks down what it can load', () => {
   const out = (accept) => {
     const res = { head: null, body: '', writeHead(status, headers) { this.head = { status, headers } }, end(text) { this.body = text } }
-    catalogPage({ headers: { accept } }, res, {
+    catalogPage({ url: '/m/catalog', headers: { accept } }, res, {
       entries: [skill('evil', { title: '<script>alert(1)</script>', description: '"><img src=x>' })],
       enabled: { skills: ['evil'] },
     })
@@ -94,7 +94,28 @@ test('the page escapes catalog text and locks down what it can load', () => {
   assert.match(html.body, /&#60;script&#62;/)
   assert.match(html.head.headers['content-security-policy'], /default-src 'none'.*form-action 'self'/)
   assert.match(html.body, /Turn off/)
+  assert.match(html.head.headers['content-security-policy'], /frame-ancestors 'self'/, 'only Agent Cloud itself may frame it')
   assert.equal(JSON.parse(out('application/json').body).entries[0].slug, 'evil')
+})
+
+test('the page groups items by kind and, inside Agent Cloud, drops its own navigation', () => {
+  const render = (url) => {
+    const res = { head: null, body: '', writeHead(status, headers) { this.head = { status, headers } }, end(text) { this.body = text } }
+    catalogPage({ url, headers: { accept: 'text/html' } }, res, {
+      entries: [skill('spec-writer'), { ...skill('github'), kind: 'mcp_server', title: 'GitHub' }, { ...skill('dsh-catalog'), kind: 'harness_plugin' }],
+      enabled: { skills: ['spec-writer'] },
+    })
+    return res.body
+  }
+  const page = render('/m/catalog')
+  const order = ['Skills', 'MCP servers', 'Plugins', 'Harness plugins'].map((h) => page.indexOf(`<h2>${h} `))
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), 'sections in order')
+  assert.match(page, /<h2>Plugins <span class="count">0<\/span>/)
+  assert.match(page, /Open Agent Cloud/)
+  assert.match(page, /action="\/m\/catalog"/)
+  const inside = render('/m/catalog?embed=1')
+  assert.doesNotMatch(inside, /Open Agent Cloud/)
+  assert.match(inside, /action="\/m\/catalog\?embed=1"/)
 })
 
 // ---- gate against a stand-in catalogd ---------------------------------------------
@@ -116,6 +137,9 @@ async function rig() {
     let body = ''
     for await (const c of req) body += c
     userdAsked.push(`${req.method} ${req.url}`)
+    if (req.url === '/ensure') return res.end('{"id":"uaaaaaaaaaaaa","state":"ready","host":"localhost"}')
+    if (req.url.endsWith('/browser-secret')) return res.end(JSON.stringify({ secret: Buffer.alloc(32, 7).toString('base64url') }))
+    if (req.url.endsWith('/activity')) { res.statusCode = 204; return res.end() }
     const { email } = JSON.parse(body)
     if (email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
     res.end(JSON.stringify({ id: email === 'new-test@example.com' ? null : 'uaaaaaaaaaaaa' }))
@@ -145,7 +169,8 @@ async function rig() {
     res.statusCode = 404
     res.end('{"error":"not found"}')
   })
-  const dsh = http.createServer((req, res) => res.end('dsh'))
+  const dshAsked = []
+  const dsh = http.createServer((req, res) => { dshAsked.push(req.url); res.end('dsh') })
   const [certsPort, userdPort, catalogdPort, dshPort] = await Promise.all([certs, fakeUserd, fakeCatalogd, dsh].map(listen))
   const gate = startGate({
     listenPort: 0, upstreamHost: 'unused', upstreamPort: dshPort, teamDomain: 'team.example', audience: 'aud', emailDomain: 'example.com',
@@ -154,13 +179,17 @@ async function rig() {
   })
   await new Promise((r) => gate.once('listening', r))
   closers.push(() => { gate.close(); certs.close(); fakeUserd.close(); fakeCatalogd.close(); dsh.close() })
-  const url = `http://127.0.0.1:${gate.address().port}/__gate/catalog`
+  const url = `http://127.0.0.1:${gate.address().port}/m/catalog`
   const get = (email, accept = 'text/html') => fetch(url, { headers: { accept, ...(email ? { 'cf-access-jwt-assertion': jwt(email) } : {}) } })
-  const post = (email, form, headers = { 'sec-fetch-site': 'same-origin' }) => fetch(url, {
+  const post = (email, form, headers = { 'sec-fetch-site': 'same-origin' }, query = '') => fetch(url + query, {
     method: 'POST', redirect: 'manual', body: new URLSearchParams(form).toString(),
     headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-access-jwt-assertion': jwt(email), ...headers },
   })
-  return { get, post, state, userdAsked, catalogdAsked }
+  const origin = `http://127.0.0.1:${gate.address().port}`
+  const raw = (path, email = 'alice-test@example.com') => fetch(origin + path, {
+    redirect: 'manual', headers: { accept: 'text/html', 'cf-access-jwt-assertion': jwt(email) },
+  })
+  return { get, post, raw, state, userdAsked, catalogdAsked, dshAsked }
 }
 
 test('gate shows the person\'s catalog with the person\'s id from userd and the bearer from the gate', async () => {
@@ -185,7 +214,7 @@ test('gate switches a skill for the signed-in person only, then redirects back',
   const { get, post, state, catalogdAsked } = await rig()
   const on = await post('alice-test@example.com', { skill: 'tax-helper', on: '1' })
   assert.equal(on.status, 303)
-  assert.equal(on.headers.get('location'), '/__gate/catalog')
+  assert.equal(on.headers.get('location'), '/m/catalog')
   assert.deepEqual(state.enabled, ['tax-helper'])
   const sent = catalogdAsked.at(-1)
   assert.equal(sent.url, '/people/uaaaaaaaaaaaa/enable')
@@ -194,6 +223,8 @@ test('gate switches a skill for the signed-in person only, then redirects back',
   assert.deepEqual(state.disabled, ['spec-writer'])
   const json = await (await get('alice-test@example.com', 'application/json')).json()
   assert.deepEqual(json.enabled.skills, ['tax-helper'])
+  const inside = await post('alice-test@example.com', { skill: 'tax-helper', on: '0' }, { 'sec-fetch-site': 'same-origin' }, '?embed=1')
+  assert.equal(inside.headers.get('location'), '/m/catalog?embed=1', 'stays inside Agent Cloud')
 })
 
 test('gate refuses cross-site posts, bad input and people without access', async () => {
@@ -227,9 +258,46 @@ test('without catalogd the gate answers the page itself instead of passing it to
   })
   await new Promise((r) => gate.once('listening', r))
   closers.push(() => { gate.close(); certs.close(); fakeUserd.close() })
-  const res = await fetch(`http://127.0.0.1:${gate.address().port}/__gate/catalog`, {
+  const res = await fetch(`http://127.0.0.1:${gate.address().port}/m/catalog`, {
     headers: { accept: 'text/html', 'tailscale-user-login': 'alice-test@example.com' },
   })
   assert.equal(res.status, 503)
   assert.match(await res.text(), /catalog is unavailable/)
+})
+
+test('our pages live under /m/, never reach DSH, and the old /__gate addresses redirect', async () => {
+  const { raw, dshAsked } = await rig()
+  const index = await raw('/m/')
+  assert.equal(index.status, 200)
+  const html = await index.text()
+  assert.match(html, /href="\/m\/conversations"/)
+  assert.match(html, /href="\/m\/catalog"/)
+  assert.equal((await raw('/m')).status, 200)
+  assert.equal((await raw('/m/catalog')).status, 200)
+  assert.equal((await raw('/m/nothing-here')).status, 404, 'unknown /m page: the gate answers, not DSH')
+  const moved = await raw('/__gate/catalog?embed=1')
+  assert.equal(moved.status, 308)
+  assert.equal(moved.headers.get('location'), '/m/catalog?embed=1')
+  assert.equal((await raw('/__gate/conversations')).headers.get('location'), '/m/conversations')
+  assert.deepEqual(dshAsked, [], 'no /m request reached DSH')
+  const manifest = await raw('/manifest.webmanifest')
+  assert.equal(await manifest.text(), 'dsh', 'DSH paths that merely start with m still go to DSH')
+  assert.deepEqual(dshAsked, ['/manifest.webmanifest'])
+})
+
+test('without userd the gate keeps /m to itself (404), not DSH', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gate-'))
+  writeFileSync(join(dir, 'cred.yaml'), `plugins:\n  client-connection/browser-session:\n    secret: ${Buffer.alloc(32, 1).toString('base64url')}\n`)
+  const dshAsked = []
+  const dsh = http.createServer((req, res) => { dshAsked.push(req.url); res.end('dsh') })
+  const dshPort = await listen(dsh)
+  const gate = startGate({
+    authMode: 'tailscale', allowedLogins: ['alice-test@example.com'], listenPort: 0, upstreamHost: '127.0.0.1', upstreamPort: dshPort,
+    credentialsFile: join(dir, 'cred.yaml'), userdUrl: '', userdToken: '', catalogdUrl: '', catalogdToken: '',
+  })
+  await new Promise((r) => gate.once('listening', r))
+  closers.push(() => { gate.close(); dsh.close() })
+  const res = await fetch(`http://127.0.0.1:${gate.address().port}/m/catalog`, { headers: { 'tailscale-user-login': 'alice-test@example.com' } })
+  assert.equal(res.status, 404)
+  assert.deepEqual(dshAsked, [])
 })

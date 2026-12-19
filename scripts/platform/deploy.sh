@@ -283,7 +283,7 @@ if has_profile multiuser; then
   # (docs/dsh_specs/dsh-workspaces-specialists.md, W0). A failed fetch keeps
   # the catalog already on the server and does not stop the deploy.
   set_env PLATFORM_CATALOG_DIR "$data/catalog"
-  # catalogd and the Catalog page (/__gate/catalog): one internal bearer,
+  # catalogd and the Catalog page (/m/catalog): one internal bearer,
   # created once like USERD_TOKEN.
   set_env CATALOGD_TOKEN "$(openssl rand -hex 32)"
   set_env PLATFORM_CATALOGD_URL "http://catalogd:8075"

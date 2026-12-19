@@ -10,7 +10,7 @@ Date: 2026-12-16.
 ## Purpose
 
 Give each signed-in person one page that lists all their conversations, at
-`https://agent-w.jolearning.com/__gate/conversations`, without starting their
+`https://agent-w.jolearning.com/m/conversations`, without starting their
 DSH. This is the first part of slice M2 ("one list of everyone's
 conversations"). It reads DSH's own chat logs, which stay the source of truth.
 
@@ -31,7 +31,7 @@ conversations"). It reads DSH's own chat logs, which stay the source of truth.
 | Platform spec (M2) | This part | Why |
 |---|---|---|
 | `session-indexer` service writing to Postgres | userd reads the logs on request, cached in memory by file size and mtime | One person's own list needs no database. userd already mounts every person's folder. Postgres comes when the list crosses people (teams, M3) or needs search. |
-| `/api/conversations?scope=mine\|team` in a FastAPI gateway | `GET /__gate/conversations` in the existing access gate, `scope=mine` only | Login is Cloudflare Access through the gate (decided in M1). |
+| `/api/conversations?scope=mine\|team` in a FastAPI gateway | `GET /m/conversations` in the existing access gate, `scope=mine` only | Login is Cloudflare Access through the gate (decided in M1). |
 
 ## Interfaces
 
@@ -69,8 +69,10 @@ never touches Docker, so listing does not start or wake anyone's DSH.
 
 ### Gate
 
-`GET /__gate/conversations`, per-person mode only, after the Cloudflare Access
-check. The gate asks userd for the signed-in email's list. A browser
+`GET /m/conversations`, per-person mode only, after the Cloudflare Access
+check. (Moved from `/__gate/conversations`, which now answers 308 to it, on
+2026-12-19: our pages live under `/m/`, see
+[dsh-workspaces-specialists.md](dsh-workspaces-specialists.md#management-ui).) The gate asks userd for the signed-in email's list. A browser
 (`Accept: text/html`) gets a page; anything else gets
 `{"conversations": [...]}`. The page escapes every value and is served with
 `Content-Security-Policy: default-src 'none'` plus inline style and the one
@@ -117,7 +119,7 @@ node --test docker/platform/conversations.test.mjs   # AC-1 to AC-5
 make check
 # AC-6, after deploy:
 scripts/platform/deploy.sh --host zxd@192.168.12.223 --ref <branch>
-# then open https://agent-w.jolearning.com/__gate/conversations
+# then open https://agent-w.jolearning.com/m/conversations
 ```
 
 ## Rollout and rollback

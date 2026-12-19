@@ -6,8 +6,10 @@ a Mac and recorded in the PR.
 
 import json
 import re
+import shutil
 import struct
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -142,13 +144,38 @@ class DshAgentCloudBrandTest(unittest.TestCase):
         self.assertIn("-  if (process.env.DSH_CLIENT_BUILD_PROFILE !== 'official') return", patch)
 
     def test_patch_applies_to_the_pinned_dsh(self):
-        if not (ROOT / "vendor" / "dsh" / "packages").is_dir():
+        # Like the Dockerfile: every patch, in name order, on top of the ones
+        # before it (0002 builds on 0001's files).
+        dsh = ROOT / "vendor" / "dsh"
+        if not (dsh / "packages").is_dir():
             self.skipTest("vendor/dsh submodule not checked out")
-        for patch in sorted(PATCHES.glob("*.patch")):
-            subprocess.run(
-                ["git", "apply", "--check", str(patch)],
-                cwd=ROOT / "vendor" / "dsh", check=True, capture_output=True,
-            )
+        patches = sorted(PATCHES.glob("*.patch"))
+        touched = sorted({
+            line.split(" b/", 1)[1]
+            for patch in patches
+            for line in patch.read_text(encoding="utf-8").splitlines()
+            if line.startswith("diff --git a/")
+        })
+        existing = [path for path in touched if (dsh / path).is_file()]
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in existing:
+                (Path(tmp) / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(dsh / path, Path(tmp) / path)
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            for patch in patches:
+                result = subprocess.run(
+                    ["git", "apply", str(patch)], cwd=tmp, capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 0, f"{patch.name}: {result.stderr}")
+
+    def test_catalog_patch_adds_the_sidebar_entry_and_renames_plugins(self):
+        # docs/dsh_specs/dsh-workspaces-specialists.md (Catalog in the sidebar).
+        patch = (PATCHES / "0002-agent-cloud-catalog.patch").read_text(encoding="utf-8")
+        self.assertIn("+export const CATALOG_URL = '/m/catalog?embed=1'", patch)
+        self.assertIn("+export const CATALOG_LABEL = 'Skills, MCP & plugins'", patch)
+        self.assertIn("name: 'sidebar.panellist'", patch)
+        self.assertIn("+  panel: 'Harness plugins',", patch)
+        self.assertIn("-  panel: 'Plugins',", patch)
 
     def test_dockerfile_patches_before_build_and_sets_the_title(self):
         text = DOCKERFILE.read_text(encoding="utf-8")
