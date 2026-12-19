@@ -114,6 +114,21 @@ export function teamsFor(email, teams) {
   return { teams: member.sort(), maintainer_teams: maintainer.sort() }
 }
 
+/** Server-admin emails from admins.json. A missing or bad file means no admins. */
+export function readAdmins(usersDir) {
+  try {
+    const raw = JSON.parse(readFileSync(join(usersDir, 'admins.json'), 'utf8'))
+    if (!Array.isArray(raw)) return []
+    return [...new Set(raw.map((item) => String(item ?? '').trim().toLowerCase()).filter((item) => item.includes('@')))]
+  } catch {
+    return []
+  }
+}
+
+export function isAdmin(email, admins) {
+  return (admins ?? []).includes(String(email ?? '').trim().toLowerCase())
+}
+
 // ---- registry: email -> user id ---------------------------------------------
 
 export class Registry {
@@ -375,7 +390,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     email = String(email ?? '').trim().toLowerCase()
     if (!email.includes('@')) return { error: 'bad_request' }
     if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
-    return { id: registry.idFor(email) ?? null, ...teamsFor(email, readTeams(cfg.usersDir)) }
+    const teams = readTeams(cfg.usersDir)
+    const admin = isAdmin(email, readAdmins(cfg.usersDir))
+    return {
+      id: registry.idFor(email) ?? null,
+      ...teamsFor(email, teams),
+      admin,
+      admin_teams: admin ? Object.keys(teams).sort() : [],
+    }
   }
 
   async function stop(id, why) {
