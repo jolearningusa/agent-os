@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { zstdCompressSync } from 'node:zlib'
 
 const root = '/fixtures'
-const mode = process.argv[2]
+const [action, mode] = process.argv.slice(2)
 const shared = 'session-shared'
 const line = event => `${JSON.stringify(event)}\n`
 const text = value => ({ type: 'text', text: value })
@@ -132,9 +132,9 @@ const checks = {
   },
 }
 
-if (Object.hasOwn(writes, mode)) {
+if (action === 'write' && Object.hasOwn(writes, mode)) {
   writes[mode]()
-} else {
+} else if (action === 'check' && Object.hasOwn(checks, mode)) {
   const deadline = Date.now() + 45000
   for (;;) {
     try {
@@ -145,4 +145,6 @@ if (Object.hasOwn(writes, mode)) {
       await delay(500)
     }
   }
+} else {
+  throw new Error('invalid fixture action or phase')
 }

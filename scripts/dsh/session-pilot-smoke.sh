@@ -31,10 +31,10 @@ chmod 644 "$SESSION_PILOT_OWNERS"
 fixture() {
   docker run --rm -i --network none --user "$(id -u):$(id -g)" \
     -v "$SESSION_PILOT_INPUT:/fixtures" node:24.9.0-bookworm-slim \
-    node --input-type=module - "$1" < scripts/dsh/session-pilot-fixture.mjs
+    node --input-type=module - write "$1" < scripts/dsh/session-pilot-fixture.mjs
 }
 verify() {
-  pilot exec -T session-indexer node --input-type=module - "$1" < scripts/dsh/session-pilot-fixture.mjs
+  pilot exec -T session-indexer node --input-type=module - check "$1" < scripts/dsh/session-pilot-fixture.mjs
 }
 
 fixture seed
