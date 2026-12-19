@@ -98,7 +98,7 @@ has_profile() {
 # Services whose health decides that a deploy worked.
 watched_services() {
   if has_profile multiuser; then
-    echo userd model-proxy
+    echo userd model-proxy catalogd
     ollama_on && echo ollama
     has_profile tunnel && echo access-gate
   fi
@@ -218,8 +218,10 @@ if [ -z "${AGENT_OS_DEPLOY_REEXEC:-}" ]; then
   AGENT_OS_DEPLOY_REEXEC=1 exec bash "$dir/scripts/platform/deploy.sh" \
     ${forward[@]+"${forward[@]}"} --ref "$(git rev-parse HEAD)"
 fi
-git submodule sync --quiet vendor/dsh
+git submodule sync --quiet vendor/dsh llm-agents
 git submodule update --init --quiet vendor/dsh
+# catalogd (compose service, multiuser profile) builds from this submodule.
+git submodule update --init --quiet llm-agents
 
 if [ ! -f .env ]; then
   say "creating .env (once; later deploys keep it)"
@@ -281,6 +283,10 @@ if has_profile multiuser; then
   # (docs/dsh_specs/dsh-workspaces-specialists.md, W0). A failed fetch keeps
   # the catalog already on the server and does not stop the deploy.
   set_env PLATFORM_CATALOG_DIR "$data/catalog"
+  # catalogd and the Catalog page (/__gate/catalog): one internal bearer,
+  # created once like USERD_TOKEN.
+  set_env CATALOGD_TOKEN "$(openssl rand -hex 32)"
+  set_env PLATFORM_CATALOGD_URL "http://catalogd:8075"
   say "catalog"
   bash "$dir/scripts/platform/fetch-catalog.sh" "$(env_value PLATFORM_CATALOG_DIR)" \
     "$(env_value CATALOG_REPO)" "$(env_value CATALOG_REF)" \

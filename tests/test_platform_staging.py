@@ -67,6 +67,8 @@ class ComposeNamesTest(unittest.TestCase):
             'image': svc['dsh']['image'],
             'gate': svc['access-gate']['container_name'],
             'proxy': svc['model-proxy']['container_name'],
+            'catalogd': svc['catalogd']['container_name'],
+            'catalogd_image': svc['catalogd']['image'],
             'userd_image': svc['userd']['environment']['USERD_IMAGE'],
             'userd_stack': svc['userd']['environment']['USERD_STACK'],
             'attach': svc['userd']['environment']['USERD_ATTACH'],
@@ -82,9 +84,12 @@ class ComposeNamesTest(unittest.TestCase):
                 'image': 'agent-os-dsh:local',
                 'gate': 'agent-os-access-gate',
                 'proxy': 'agent-os-model-proxy',
+                'catalogd': 'agent-os-catalogd',
+                'catalogd_image': 'agent-os-catalogd:local',
                 'userd_image': 'agent-os-dsh:local',
                 'userd_stack': 'agent-os',
-                'attach': 'agent-os-access-gate:gateway agent-os-model-proxy:model-proxy',
+                'attach': 'agent-os-access-gate:gateway agent-os-model-proxy:model-proxy'
+                ' agent-os-catalogd:catalogd',
             },
         )
         self.assertEqual(cfg['services']['ollama']['deploy']['replicas'], 1)
@@ -116,7 +121,7 @@ class ComposeNamesTest(unittest.TestCase):
         self.assertEqual(
             cfg['networks']['live'], {'name': 'agent-os', 'ipam': {}, 'external': True}
         )
-        for name in ('userd', 'dsh'):
+        for name in ('userd', 'dsh', 'catalogd'):
             self.assertEqual(
                 list(svc[name]['networks']), ['agent-os'], f'{name} stays off the live network'
             )

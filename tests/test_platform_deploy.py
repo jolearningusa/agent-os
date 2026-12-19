@@ -41,6 +41,29 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertNotIn('echo "$2"', set_env)
         self.assertIn("openssl rand -hex 32", self.text)
 
+    def test_catalogd_is_built_from_the_submodule_with_its_own_secret(self):
+        # docs/dsh_specs/dsh-workspaces-specialists.md, "catalogd": running it.
+        self.assertIn("git submodule update --init --quiet llm-agents", self.text)
+        self.assertIn('set_env CATALOGD_TOKEN "$(openssl rand -hex 32)"', self.text)
+        self.assertIn('set_env PLATFORM_CATALOGD_URL "http://catalogd:8075"', self.text)
+        watched = self.text[self.text.index("watched_services() {"):self.text.index("set_env() {")]
+        self.assertIn("catalogd", watched)
+
+    def test_catalogd_service_is_locked_down(self):
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        start = compose.index("\n  catalogd:")
+        cat = compose[start:compose.index("\n  ollama:", start)]
+        self.assertIn("context: ./llm-agents/catalogd", cat)
+        self.assertIn('profiles: ["multiuser"]', cat)
+        self.assertIn('user: "1000:1000"', cat)
+        self.assertIn("read_only: true", cat)
+        self.assertIn("      - ALL", cat)
+        self.assertNotIn("ports:", cat, "reached only over the internal networks")
+        self.assertIn("./scripts/platform:/opt/agent-os/scripts:ro", cat)
+        self.assertNotIn("docker.sock", cat)
+        self.assertIn("CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}", compose)
+        self.assertIn("${STACK:-agent-os}-catalogd:catalogd", compose)
+
     def test_unknown_option_fails(self):
         result = subprocess.run(
             ["bash", str(SCRIPT), "--nope"], capture_output=True, text=True

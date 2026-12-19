@@ -333,6 +333,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return { id, conversations: conversations.list(homeOf(id)) }
   }
 
+  /** The person's id, or null when they never opened Agent Cloud. Read-only. */
+  function whois(email) {
+    email = String(email ?? '').trim().toLowerCase()
+    if (!email.includes('@')) return { error: 'bad_request' }
+    if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
+    return { id: registry.idFor(email) ?? null }
+  }
+
   async function stop(id, why) {
     const name = containerName(id)
     try { await docker.stopContainer(name, 30) } catch (err) { if (err.status !== 404 && err.status !== 304) throw err }
@@ -411,6 +419,13 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         const out = conversationsOf(body.email)
         return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
       }
+      if (req.method === 'POST' && url.pathname === '/whois') {
+        // The person's id for the gate's catalog page. Never starts a
+        // container and never registers anyone.
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = whois(body.email)
+        return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
+      }
       if (req.method === 'GET' && url.pathname === '/usage') {
         return sendJson(res, 200, { usage: usage(Number(url.searchParams.get('days') ?? 30)) })
       }
@@ -438,7 +453,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   })
 
-  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, runningUsers }
+  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, whois, runningUsers }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

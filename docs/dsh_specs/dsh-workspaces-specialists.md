@@ -412,9 +412,11 @@ When the mounted catalog checkout contains that bundle,
    the deleted token file is still gone and catalog calls fail closed until
    `userd` creates the container again.
 
-`compose.yaml` does not add a `catalogd` service. There is no existing
-compose or smoke path that boots a DSH profile against `catalogd`; the
-check is the in-process forwarder test in
+`compose.yaml` runs `catalogd` (see [`catalogd`](#catalogd)), so the
+plugin's default `http://catalogd:8075` and the forwarder have a real
+target on every multi-user server. There is still no compose or smoke path
+that boots a DSH profile against `catalogd` in CI; the check is the
+in-process forwarder test in
 `docker/platform/dsh-catalog.test.mjs`. CI checks this repo out without
 submodules, so that test builds a stand-in plugin package. When
 `llm-agents` is checked out, the same file also drives this plugin's
@@ -437,11 +439,24 @@ how the platform uses it.
   pin is the `catalogd` version agent-os runs; bumping it is a normal agent-os
   PR. That pin is separate from `CATALOG_REF`, the branch of catalog content
   `fetch-catalog.sh` checks out on each deploy.
-- **Running it:** later, and only if needed, `compose.yaml` gets a `catalogd`
-  service with `build: ./llm-agents/catalogd` (built on the server like the
-  DSH image), `<data>/catalog` mounted at `/data/catalog`, and the people
-  networks; `deploy.sh` then also runs `git submodule update --init
-  llm-agents`. Until then, deploy works from `fetch-catalog.sh` alone (W0).
+- **Running it (llm-agents slice C4, 2026-12-19):** `compose.yaml` has a
+  `catalogd` service in the `multiuser` profile, so live and staging both run
+  it. It builds from `./llm-agents/catalogd` (image
+  `${STACK}-catalogd:local`, built on the server like the DSH image), with a
+  fixed container name `${STACK}-catalogd`. It runs as uid 1000, the owner of
+  `<data>/catalog` and of people's homes, with a read-only root and `/tmp` in
+  memory. Mounts: `<data>/catalog` at `/data/catalog` (read-write: it writes
+  `people/<id>/enabled.json` and `requests.json`), the people folder at the
+  same path as on the host, like `userd` (`CATALOGD_USERS_DIR`, for
+  `.catalog-skills` links), and
+  `scripts/platform/` read-only at `/opt/agent-os/scripts`. It is on the
+  stack network for the gate, and `userd` joins it to each person's network
+  under the alias `catalogd` (`USERD_ATTACH`). The health check opens
+  `/healthz` with bash, since the image has no curl. `deploy.sh` runs
+  `git submodule update --init llm-agents`, creates `CATALOGD_TOKEN` and
+  `PLATFORM_CATALOGD_URL=http://catalogd:8075` in `.env` once, and waits for
+  `catalogd` to be healthy. `fetch-catalog.sh` still fills the catalog on
+  each deploy and never deletes `people/` or `requests.json`.
 - **Plugin validation:** `catalogd` runs this repo's
   `scripts/platform/unpack_plugins.py`, mounted read-only at
   `/opt/agent-os/scripts`, so deploy and `catalogd` share one validator.
@@ -450,6 +465,36 @@ how the platform uses it.
   switches catalog items on or off for themselves, team maintainers publish
   and maintain their team's plugins, and admins manage sources, unpack
   plugins and see update notices.
+- **First version of the page (2026-12-19):** only in per-person mode
+  (`USERD_URL` set) and only when `CATALOGD_URL` is set; otherwise the gate
+  answers it with a "catalog unavailable" page instead of passing it to DSH.
+  - `GET /__gate/catalog` asks `userd` `POST /whois {email}` for the
+    person's id. That call never starts a container and never registers
+    anyone; a person who has not opened Agent Cloud yet sees "Open Agent
+    Cloud once first". The gate then calls `catalogd` `GET /entries` and
+    `GET /people/{id}/enabled` with the bearer token,
+    `X-Agent-OS-User: <id>` and `X-Agent-OS-Role: user`. The person id is
+    `userd`'s id (`u` + 12 characters), never the email, so the gate and the
+    DSH forwarder name the same person and `.catalog-skills` lands in that
+    person's home.
+  - The page lists installed entries (name, title, description, kind,
+    trust tier). A skill with `default_for` `everyone` or `opt-in` gets an
+    On/Off button; other entries say "Set by the admin". JSON clients get
+    `{entries, enabled}`.
+  - `POST /__gate/catalog` with a form body `skill=<slug>&on=1|0` calls
+    `catalogd` enable or disable for the caller only and redirects back
+    (303). The gate refuses it (403) unless `Sec-Fetch-Site` is
+    `same-origin`, or, without that header, `Origin` names the request's own
+    host. The slug must be kebab-case, at most 64 bytes; the body at most
+    4 KB.
+  - Answers carry `Cache-Control: no-store` and a content-security policy
+    that allows only inline styles and forms posting to the same origin. All
+    catalog text is HTML-escaped.
+  - Admin roles, sources, install requests and team publishing are not on
+    this first page; admins use `catalogd`'s API until they are added.
+  - Until W2 switches `DSH_BUNDLED_SKILL_DIR` to `.catalog-skills`, people's
+    DSH still loads every catalog skill: the page stores the choice and
+    keeps the links, and says so.
 
 ## Harness plugins: register, search, install (W5)
 

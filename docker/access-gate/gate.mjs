@@ -55,6 +55,9 @@ export const config = () => {
     credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
     userdUrl: process.env.USERD_URL || '',
     userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
+    // catalogd for /__gate/catalog (docs/dsh_specs/dsh-workspaces-specialists.md).
+    catalogdUrl: process.env.CATALOGD_URL || '',
+    catalogdToken: process.env.CATALOGD_URL ? env('CATALOGD_TOKEN') : '',
     // Only tests override this; production always uses the team's own keys.
     certsUrl: access ? process.env.ACCESS_CERTS_URL || `https://${env('ACCESS_TEAM_DOMAIN')}/cdn-cgi/access/certs` : '',
   }
@@ -193,12 +196,14 @@ const PAGES = {
   failed: ['Your workspace could not start', 'Please try again in a minute. If it keeps happening, tell the admin.', false],
   not_invited: ['No access yet', 'Ask an admin to add your address.', false],
   upstream_unavailable: ['Lost connection to your workspace', 'Reconnecting…', true],
+  catalog_unavailable: ['The catalog is unavailable', 'The catalog service is not answering. Try again in a minute. If it keeps happening, tell the admin.', false],
+  no_workspace: ['Open Agent Cloud once first', 'Your catalog choices are kept with your workspace. Open Agent Cloud once, then come back to this page.', false],
 }
 
 /** The page (HTML for a browser navigation, JSON otherwise) shown while a person's DSH is not ready. */
 export function statusPage(req, res, state) {
   const [title, text, retry] = PAGES[state] ?? PAGES.failed
-  const status = state === 'not_invited' ? 403 : 503
+  const status = state === 'not_invited' ? 403 : state === 'no_workspace' ? 409 : 503
   const headers = { 'cache-control': 'no-store' }
   if (retry) headers['retry-after'] = '2'
   if (req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) {
@@ -254,6 +259,12 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       return { state: 'ready', conversations: got.json.conversations ?? [] }
     },
     activity(id) { return call('POST', `/users/${id}/activity`).catch(() => {}) },
+    /** The person's id, or null if they never opened Agent Cloud (never starts anything). */
+    async whois(email) {
+      const got = await call('POST', '/whois', { email })
+      if (got.json.error) return { state: got.json.error }
+      return { state: 'ready', id: got.json.id ?? null }
+    },
   }
 }
 
@@ -282,17 +293,166 @@ ${rows.map((r) => `<tr><td class="t">${escapeHtml(r.title)}<span class="src">${e
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
 <style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:60rem;margin:2.5rem auto;padding:0 1.25rem}
 header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.25rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
-a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}
+a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff;margin-right:.3rem}
 table{width:100%;border-collapse:collapse;background:#fff;border-radius:.75rem;overflow:hidden;box-shadow:0 1px 3px #0001}
 th,td{text-align:left;padding:.65rem .9rem;border-bottom:1px solid #eef0f2;vertical-align:top}th{font-size:.8rem;color:#59636e;font-weight:600;background:#fafbfc}
 td.t{font-weight:500}td.f{color:#59636e;font-family:ui-monospace,monospace;font-size:.85rem;word-break:break-all}.n{text-align:right}
 .src{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem;font-weight:400}
 .empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
 <body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, newest first. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>
-<a class="btn" href="/">Open Agent Cloud</a></header>
+<span><a class="lnk" href="/__gate/catalog">Catalog</a> <a class="btn" href="/">Open Agent Cloud</a></span></header>
 ${body}</main>
 <script>for(const t of document.querySelectorAll('time'))t.textContent=new Date(t.dateTime).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})</script>
 </body></html>\n`)
+}
+
+// ---- catalog page (docs/dsh_specs/dsh-workspaces-specialists.md, catalogd) --
+
+const CATALOG_PATH = '/__gate/catalog'
+const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
+
+export class CatalogError extends Error {
+  constructor(status) { super(`catalogd ${status}`); this.status = status }
+}
+
+/** catalogd calls on behalf of one person; identity comes from the gate, never the browser. */
+export function catalogClient(cfg, fetchImpl = fetch) {
+  const call = async (method, path, id, body) => {
+    const res = await fetchImpl(`${cfg.catalogdUrl}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${cfg.catalogdToken}`,
+        'x-agent-os-user': id,
+        'x-agent-os-role': 'user',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    })
+    const text = await res.text()
+    if (!res.ok) throw new CatalogError(res.status)
+    return text ? JSON.parse(text) : {}
+  }
+  const person = (id) => `/people/${encodeURIComponent(id)}`
+  return {
+    async view(id) {
+      const [list, enabled] = await Promise.all([call('GET', '/entries?limit=200', id), call('GET', `${person(id)}/enabled`, id)])
+      return { entries: Array.isArray(list.entries) ? list.entries : [], enabled }
+    },
+    set(id, skill, on) { return call('POST', `${person(id)}/${on ? 'enable' : 'disable'}`, id, { name: skill }) },
+  }
+}
+
+/** A skill the person can switch, and whether it is on for them now. */
+export function skillSwitch(entry, enabled) {
+  if (entry?.kind !== 'skill' || !['everyone', 'opt-in'].includes(entry.default_for)) return undefined
+  const slug = entry.slug ?? entry.name
+  if (typeof slug !== 'string' || !SKILL_SLUG.test(slug)) return undefined
+  return { slug, on: Array.isArray(enabled?.skills) && enabled.skills.includes(slug) }
+}
+
+/** A form post from this site's own page, not from another site (CSRF). */
+export function sameOrigin(req) {
+  const site = req.headers['sec-fetch-site']
+  if (site) return site === 'same-origin'
+  const origin = req.headers.origin
+  if (!origin) return false
+  try { return new URL(origin).host === req.headers.host } catch { return false }
+}
+
+const KIND_LABEL = { skill: 'Skill', plugin: 'Plugin', harness_plugin: 'Harness plugin', mcp_server: 'MCP server' }
+
+/** The person's catalog: an HTML page for a browser, JSON otherwise. */
+export function catalogPage(req, res, { entries, enabled }) {
+  if (!(req.headers.accept ?? '').includes('text/html')) {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ entries, enabled }) + '\n')
+    return
+  }
+  const rows = entries.map((e) => {
+    const sw = skillSwitch(e, enabled)
+    const action = sw
+      ? `<form method="post" action="${CATALOG_PATH}"><input type="hidden" name="skill" value="${escapeHtml(sw.slug)}"><input type="hidden" name="on" value="${sw.on ? 0 : 1}"><span class="state ${sw.on ? 'on' : 'off'}">${sw.on ? 'On' : 'Off'}</span><button type="submit">${sw.on ? 'Turn off' : 'Turn on'}</button></form>`
+      : '<span class="fixed">Set by the admin</span>'
+    return `<tr><td class="t">${escapeHtml(e.title || e.name)}<span class="slug">${escapeHtml(e.slug ?? e.name ?? '')}</span><p class="d">${escapeHtml(e.description ?? '')}</p></td>`
+      + `<td>${escapeHtml(KIND_LABEL[e.kind] ?? e.kind ?? '')}</td><td class="tier">${escapeHtml(String(e.trust_tier ?? '').replace(/_/g, ' '))}</td><td class="a">${action}</td></tr>`
+  })
+  const body = rows.length === 0
+    ? '<p class="empty">The catalog has nothing installed yet.</p>'
+    : `<table><thead><tr><th>Item</th><th>Kind</th><th>Source</th><th class="a">For you</th></tr></thead><tbody>\n${rows.join('\n')}\n</tbody></table>`
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Catalog · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:60rem;margin:2.5rem auto;padding:0 1.25rem}
+header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.25rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
+nav{display:flex;gap:.5rem}nav a{color:#1f2328;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;border:1px solid #d0d7de;white-space:nowrap;background:#fff}nav a.btn{background:#1f2328;color:#fff;border-color:#1f2328}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:.75rem;overflow:hidden;box-shadow:0 1px 3px #0001}
+th,td{text-align:left;padding:.65rem .9rem;border-bottom:1px solid #eef0f2;vertical-align:top}th{font-size:.8rem;color:#59636e;font-weight:600;background:#fafbfc}
+td.t{font-weight:500}.slug{margin-left:.5rem;font-size:.75rem;color:#59636e;font-family:ui-monospace,monospace;font-weight:400}.d{margin:.3rem 0 0;font-weight:400;color:#424a53;font-size:.9rem}
+.tier{color:#59636e;font-size:.85rem}.a{text-align:right;white-space:nowrap}form{display:inline-flex;align-items:center;gap:.6rem;margin:0}
+.state{font-size:.8rem;font-weight:600;border-radius:1rem;padding:.1rem .55rem}.on{background:#dafbe1;color:#116329}.off{background:#eef0f2;color:#59636e}
+button{font:inherit;font-size:.85rem;padding:.35rem .7rem;border-radius:.45rem;border:1px solid #d0d7de;background:#fff;cursor:pointer}button:hover{background:#f3f4f6}
+.fixed{color:#59636e;font-size:.85rem}.note{color:#59636e;font-size:.85rem;margin-top:1rem}.empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
+<body><main><header><div><h1>Catalog</h1><p class="sub">Skills and plugins your agents can use. Switch a skill off to keep it out of your agents' skill list.</p></div>
+<nav><a href="/__gate/conversations">Conversations</a><a class="btn" href="/">Open Agent Cloud</a></nav></header>
+${body}
+<p class="note">Your choices are saved now. Agent Cloud starts following them when per-person skills are switched on; until then every catalog skill stays available.</p></main>
+</body></html>\n`)
+}
+
+async function readSmallBody(req, limit = 4096) {
+  let size = 0
+  const chunks = []
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > limit) throw new CatalogError(413)
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** GET shows the person's catalog; POST switches one skill for them. */
+async function handleCatalog(req, res, email, router, catalog) {
+  const send = (status, text) => {
+    res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`${text}\n`)
+  }
+  if (req.method !== 'GET' && req.method !== 'POST') return send(405, 'Method not allowed')
+  if (!catalog) return statusPage(req, res, 'catalog_unavailable')
+  let who
+  try {
+    who = await router.whois(email)
+  } catch (err) {
+    console.error(`access-gate: userd: ${err.message}`)
+    return statusPage(req, res, 'failed')
+  }
+  if (who.state !== 'ready') return statusPage(req, res, who.state)
+  if (!who.id) return statusPage(req, res, 'no_workspace')
+  try {
+    if (req.method === 'POST') {
+      if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the catalog page.')
+      const form = new URLSearchParams(await readSmallBody(req))
+      const skill = form.get('skill') ?? ''
+      const on = form.get('on')
+      if (skill.length > 64 || !SKILL_SLUG.test(skill) || (on !== '1' && on !== '0')) return send(400, 'Bad request')
+      await catalog.set(who.id, skill, on === '1')
+      console.log(`access-gate: catalog ${who.id} ${on === '1' ? 'enable' : 'disable'} ${skill}`)
+      res.writeHead(303, { location: CATALOG_PATH, 'cache-control': 'no-store' })
+      return res.end()
+    }
+    return catalogPage(req, res, await catalog.view(who.id))
+  } catch (err) {
+    if (err.status === 413) return send(413, 'Request too large')
+    if (err.status === 404) return send(404, 'That catalog item cannot be switched.')
+    console.error(`access-gate: catalog: ${err.message}`)
+    return statusPage(req, res, 'catalog_unavailable')
+  }
 }
 
 // ---- proxy -----------------------------------------------------------------
@@ -300,6 +460,7 @@ ${body}</main>
 export function start(cfg = config()) {
   const multi = Boolean(cfg.userdUrl)
   const router = multi ? userdRouter(cfg) : undefined
+  const catalog = multi && cfg.catalogdUrl ? catalogClient(cfg) : undefined
   const singleSecret = () => readDshSecret(readFileSync(cfg.credentialsFile, 'utf8'))
   if (!multi) singleSecret() // fail fast at start
 
@@ -336,6 +497,7 @@ export function start(cfg = config()) {
       if (list.state !== 'ready') return statusPage(req, res, list.state)
       return conversationsPage(req, res, list.conversations)
     }
+    if (multi && req.url.split('?')[0] === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog)
     let to
     try {
       to = await target(email)
