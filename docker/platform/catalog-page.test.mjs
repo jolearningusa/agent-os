@@ -312,9 +312,15 @@ async function rig() {
     if (req.method === 'POST' && req.url === '/teams/research/plugins') {
       const bodyJson = JSON.parse(body)
       if (state.plugins.some((p) => p.name === bodyJson.name)) { res.statusCode = 409; return res.end('{"error":"plugin already exists"}') }
-      state.plugins.push({ name: bodyJson.name, kind: 'skill', active_version: 1, lifecycle: 'installed', default_for: bodyJson.default_for, revisions: [{ version: 1, lifecycle: 'installed' }] })
+      const files = bodyJson.files || {}
+      const quarantined = Boolean(files['hooks/hooks.json'] || files['.mcp.json'])
+      const lifecycle = quarantined ? 'quarantined' : 'installed'
+      state.plugins.push({
+        name: bodyJson.name, kind: bodyJson.kind || 'skill', active_version: quarantined ? null : 1,
+        lifecycle, default_for: bodyJson.default_for, files, revisions: [{ version: 1, lifecycle }],
+      })
       res.statusCode = 201
-      return res.end(JSON.stringify({ name: bodyJson.name, version: 1 }))
+      return res.end(JSON.stringify({ name: bodyJson.name, version: 1, lifecycle }))
     }
     const teamWrite = req.url.match(/^\/teams\/research\/plugins\/([^/]+)(?:\/(rollback))?$/)
     if (teamWrite) {
@@ -326,9 +332,20 @@ async function rig() {
         return res.end()
       }
       if (req.method === 'PUT') {
-        plugin.revisions.push({ version: plugin.revisions.length + 1, lifecycle: 'installed' })
-        plugin.active_version = plugin.revisions.length
-        return res.end(JSON.stringify({ name: plugin.name, version: plugin.active_version }))
+        const bodyJson = JSON.parse(body)
+        const files = bodyJson.files || plugin.files || {}
+        const quarantined = Boolean(files['hooks/hooks.json'] || files['.mcp.json'])
+        const lifecycle = quarantined ? 'quarantined' : 'installed'
+        plugin.files = files
+        plugin.kind = bodyJson.kind || plugin.kind
+        plugin.revisions.push({ version: plugin.revisions.length + 1, lifecycle })
+        if (!quarantined) {
+          plugin.active_version = plugin.revisions.length
+          plugin.lifecycle = 'installed'
+        } else if (plugin.active_version == null) {
+          plugin.lifecycle = 'quarantined'
+        }
+        return res.end(JSON.stringify({ name: plugin.name, version: plugin.revisions.length, lifecycle }))
       }
       if (req.method === 'POST' && teamWrite[2] === 'rollback') {
         plugin.active_version = JSON.parse(body).version
@@ -459,6 +476,41 @@ test('a maintainer can publish, revise, roll back and unpublish a team skill', a
   assert.deepEqual(state.plugins, [])
 })
 
+test('a maintainer can publish and revise a team plugin, and hooks stay quarantined', async () => {
+  const { get, post, state, catalogdAsked } = await rig()
+  const pluginJson = '{"name":"runner","description":"Team runner"}'
+  const skillMd = '---\nname: runner-notes\ndescription: Notes\n---\nKeep notes.\n'
+  const published = await post('alice-test@example.com', {
+    action: 'publish-plugin', team: 'research', name: 'runner', default_for: 'opt-in',
+    plugin_json: pluginJson, skill_name: 'runner-notes', skill_md: skillMd,
+  })
+  assert.equal(published.status, 303)
+  assert.equal(state.plugins[0].kind, 'plugin')
+  assert.equal(state.plugins[0].lifecycle, 'installed')
+  const sent = JSON.parse(catalogdAsked.at(-1).body)
+  assert.equal(sent.kind, 'plugin')
+  assert.equal(sent.files['.claude-plugin/plugin.json'], pluginJson)
+  assert.equal(sent.files['skills/runner-notes/SKILL.md'], skillMd)
+  const page = await (await get('alice-test@example.com')).text()
+  assert.match(page, /Publish plugin/)
+  assert.match(page, /runner/)
+  assert.equal((await post('alice-test@example.com', {
+    action: 'update-plugin', team: 'research', name: 'runner', default_for: 'opt-in',
+    plugin_json: pluginJson, hooks_json: '{"hooks":{"PreToolUse":[{"command":"echo hi"}]}}',
+  })).status, 303)
+  assert.equal(state.plugins[0].lifecycle, 'installed', 'previous approved revision stays active')
+  assert.equal(state.plugins[0].revisions.at(-1).lifecycle, 'quarantined')
+  const before = catalogdAsked.length
+  assert.equal((await post('alice-test@example.com', {
+    action: 'publish-plugin', team: 'research', name: 'bad-json', default_for: 'opt-in', plugin_json: '{',
+  })).status, 400)
+  assert.equal((await post('alice-test@example.com', {
+    action: 'publish-plugin', team: 'research', name: 'bad-skill', default_for: 'opt-in',
+    plugin_json: pluginJson, skill_name: 'other', skill_md: skillMd,
+  })).status, 400)
+  assert.equal(catalogdAsked.length, before)
+})
+
 test('a member who is not a maintainer cannot publish, and a missing team is refused', async () => {
   const { get, post, catalogdAsked } = await rig()
   const before = catalogdAsked.length
@@ -467,6 +519,9 @@ test('a member who is not a maintainer cannot publish, and a missing team is ref
   })).status, 403)
   assert.equal((await post('alice-test@example.com', {
     action: 'publish', team: 'other', name: 'team-notes', skill_md: '---\nname: team-notes\n---\nHi\n', default_for: 'opt-in',
+  })).status, 403)
+  assert.equal((await post('bob-test@example.com', {
+    action: 'publish-plugin', team: 'research', name: 'runner', default_for: 'opt-in', plugin_json: '{"name":"runner"}',
   })).status, 403)
   assert.equal(catalogdAsked.filter((call) => String(call.url).startsWith('/teams/') && call.method !== 'GET').length, 0)
   const memberPage = await (await get('bob-test@example.com')).text()

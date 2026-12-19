@@ -560,6 +560,10 @@ how the platform uses it.
 
   ![Catalog page after publishing team-notes](img/catalog-publish-listed.png)
 
+  ![Catalog page after publishing a team plugin with hooks](img/catalog-plugin-publish.png)
+
+  ![Admin Approve screen for the quarantined team plugin](img/catalog-plugin-approve.png)
+
 - **Admin identity (2026-12-19):** `userd` reads
   `<PLATFORM_USERS_DIR>/admins.json` on each lookup. The file is a JSON
   array of emails. A missing or unreadable file means nobody is an admin.
