@@ -230,14 +230,37 @@ retrieve their own permitted message text and cannot retrieve the other's,
 and that test secrets in excluded or redacted payloads never reach API
 responses, database rows, or operational logs.
 
-**Slice T1b (platform integration).** Run the indexer in
-staging with the trusted owner mapping and approved retention policy. Compare
-its summaries against `userd`'s existing list before considering a read-path
-switch. Add artifacts and shares in later delivery slices. Attachments and
-`present` deliverables go to the MinIO bucket `agentos-artifacts` by digest.
-Postgres stores their metadata and object keys. Stop the new indexer to roll
-back the pilot. The DSH log and chat paths continue to operate, and the
-database copy can be rebuilt from the source logs.
+**Slice T1b (staging integration).** Define the indexer and its database
+provisioning job in the platform Compose. The staging overlay enables both
+with the multiuser profile. The production deployment keeps them disabled.
+Use the existing staging Postgres instance with a separate
+`agentos_sessions` database and `session_indexer` role. The provisioning job
+creates the database and role on an existing or empty Postgres volume. The
+indexer runs with the application role. It never receives the Postgres
+administrator or `authd` credentials. Both its port and Postgres remain
+unpublished.
+
+An operator enrolls the stable platform IDs of two synthetic test accounts
+in the staging session-index owner file and assigns each a separate API
+credential. An empty owner file imports nothing. Read only registered
+test-owner homes, and import only sessions whose first human message begins
+with `[synthetic]`. The pilot text policy still applies. The browser
+continues to use the existing personal list, which reads from disk.
+
+For staging acceptance, create a marked session on each account and keep an
+unmarked session as a negative case. Compare each account's session ID and
+human-message count with its own `/m/conversations` results. Stop staging
+Postgres, append a complete synthetic test event to a registered source log
+while the database is down, and start Postgres. Verify the indexer catches
+up exactly once, and check that neither test owner can query the other's
+session. Use the staging Postgres instance only. Its login service also
+depends on that database, so accept a brief staging login outage during this
+test and verify login and personal-list access after recovery.
+
+To pause ingestion, stop the staging indexer with the same Compose overlay.
+Its derived rows and the original logs remain available for recovery. A
+subsequent deployment can start the indexer again. Artifacts, sharing,
+general-purpose redaction and real-user ingestion remain later slices.
 
 **Slice T2 (patch P2).** A `session-persistence-postgres` backend that
 implements the seam directly, using an advisory lock for the single-writer
@@ -369,7 +392,7 @@ nor its database port.
 | `privacy-gateway` | `agentos/privacy-gateway` | `control`, `public` | vault | Holds model API key. |
 | `postgres` | `postgres:17` | `control` | `pg-data` | Sessions index, shares, token vault. |
 | `minio` | `minio/minio` | `control` | `artifacts` | Artifacts, snapshots. |
-| `session-indexer` | `agentos/session-indexer` | `control` | Per-owner DSH homes (read-only) | Imports logs into Postgres and serves an internal session API. |
+| `session-indexer` | `agentos/session-indexer` | `control` | Per-owner DSH homes (read-only) | Enabled by the staging overlay. Imports marked test sessions into its own database and serves an internal session API. |
 | `share-relay` | `agentos/share-relay` | `control`, `public` | — | Only service reachable by other people. |
 
 ## Where DSH needs patches
@@ -441,6 +464,20 @@ The script creates synthetic raw and compressed DSH logs, generates
 temporary credentials, and starts `compose.session-pilot.yaml` under a
 unique project name. It prints each check and removes only its own services
 and test volumes on exit. Docker Compose and OpenSSL are required.
+
+For a persistent synthetic pilot, supply `SESSION_PILOT_INPUT` as the
+absolute fixture root and `SESSION_PILOT_DB_ADMIN`, `SESSION_PILOT_DB_APP`,
+and `SESSION_PILOT_OWNERS` as absolute paths to private credential files
+with the formats used by the smoke script. With those values exported:
+
+```sh
+docker compose --env-file /dev/null -f compose.session-pilot.yaml up -d --build
+docker compose --env-file /dev/null -f compose.session-pilot.yaml down
+```
+
+The default project is `agent-os-session-pilot`. Stopping it preserves the
+pilot database volume. The smoke overrides the project with a unique name
+for each run.
 
 ## Rollout and rollback
 

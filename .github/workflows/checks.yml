@@ -43,3 +43,7 @@ jobs:
       - name: Run make check
         run: |
           make check PYTHON=python BASE=origin/main
+      - name: Verify session indexing with real Postgres
+        run: |
+          bash scripts/dsh/session-pilot-smoke.sh
+          bash scripts/dsh/session-pilot-smoke.sh --staging

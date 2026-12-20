@@ -8,13 +8,14 @@ const MAX_LOG_BYTES = 8 * 1024 * 1024
 const ID = /^[A-Za-z0-9_-]{1,120}$/
 const fragment = /^[a-z0-9][a-z0-9-]{0,31}$/
 
-export function readOwners(path) {
+export function readOwners(path, staging) {
   const records = JSON.parse(readFileSync(path, 'utf8'))
-  if (!Array.isArray(records) || records.length === 0) throw new Error('invalid owner configuration')
+  if (!Array.isArray(records) || (!staging && records.length === 0)) throw new Error('invalid owner configuration')
   const owners = new Set()
   const tokens = new Set()
   for (const { owner, token } of records) {
-    if (typeof owner !== 'string' || !fragment.test(owner) || owners.has(owner) ||
+    const ownerPattern = staging ? /^u[a-z2-7]{12}$/ : fragment
+    if (typeof owner !== 'string' || !ownerPattern.test(owner) || owners.has(owner) ||
         typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || tokens.has(token)) {
       throw new Error('invalid owner configuration')
     }
@@ -44,10 +45,14 @@ function messageText(content) {
     .map(block => typeof block.text === 'string' ? block.text : '').join(''))
 }
 
-function project(lines, id) {
+function project(lines, id, staging) {
   const [header, ...records] = lines.map(line => JSON.parse(line))
   if (!header || header.type !== 'session' || header.id !== id) throw new Error('invalid session header')
   if (header.origin === 'subagent' || (header.parentSession && header.delegationDepth > 0)) return null
+  if (staging) {
+    const firstHuman = records.find(record => record?.type === 'user/message' && record.data?.source?.kind === 'user')
+    if (messageText(firstHuman?.data?.content) === null) return null
+  }
   const summary = { title: 'New conversation', count: 0, created: date(header.createdAt), status: 'unknown', skippedText: 0 }
   const events = []
   for (const [index, record] of records.entries()) {
@@ -80,9 +85,15 @@ function dirs(path) {
   return readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
 }
 
-function localLogs(root, owner) {
-  const home = join(root, owner, 'sessions')
-  if (realpathSync(home) !== home) throw new Error('unexpected fixture path')
+function localLogs(home, staging) {
+  let resolved
+  try {
+    resolved = realpathSync(home)
+  } catch (error) {
+    if (staging && error.code === 'ENOENT') return new Map()
+    throw error
+  }
+  if (resolved !== home) throw new Error('unexpected session path')
   const logs = new Map()
   for (const folder of dirs(home)) {
     for (const id of dirs(join(home, folder))) {
@@ -153,21 +164,22 @@ async function save(pool, owner, id, snapshot) {
   }
 }
 
-export async function importFixtures(pool, fixtureRoot, owners) {
-  const root = realpathSync(fixtureRoot)
+export async function importSessions(pool, inputRoot, owners, staging) {
+  const root = realpathSync(inputRoot)
   const stats = { unreadable: 0, skippedText: 0 }
   for (const { owner } of owners) {
-    for (const [id, log] of localLogs(root, owner)) {
+    const home = staging ? join(root, owner, 'home', 'sessions') : join(root, owner, 'sessions')
+    for (const [id, log] of localLogs(home, staging)) {
       let snapshot
       try {
         const stamp = lstatSync(log.path)
         const real = realpathSync(log.path)
-        const pathInHome = relative(join(root, owner, 'sessions'), real)
+        const pathInHome = relative(home, real)
         if (!stamp.isFile() || real !== log.path || pathInHome.startsWith(`..${sep}`) ||
             stamp.size > MAX_LOG_BYTES) throw new Error('invalid fixture file')
         const lines = logLines(readFileSync(real), log.zstd, { maxBytes: MAX_LOG_BYTES })
         if (!lines.length) continue
-        const view = project(lines, id)
+        const view = project(lines, id, staging)
         if (!view) continue
         snapshot = { log, stamp, lines, ...view }
       } catch {

@@ -3,15 +3,20 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import pg from 'pg'
-import { importFixtures, readOwners } from './indexer.mjs'
+import { importSessions, readOwners } from './indexer.mjs'
 
-const root = '/fixtures'
-if (readFileSync(`${root}/.synthetic-session-pilot`, 'utf8').trim() !== 'synthetic session fixtures') {
+const mode = process.env.SESSION_INDEX_MODE
+if (mode !== 'staging' && mode !== 'pilot') throw new Error('session indexing is disabled')
+const staging = mode === 'staging'
+const root = staging ? '/homes' : '/fixtures'
+if (!staging && readFileSync(`${root}/.synthetic-session-pilot`, 'utf8').trim() !== 'synthetic session fixtures') {
   throw new Error('synthetic fixture mount required')
 }
-const owners = readOwners('/run/secrets/owners')
-const pool = new pg.Pool({ password: readFileSync('/run/secrets/db-app', 'utf8').trim(), max: 4, connectionTimeoutMillis: 2000, statement_timeout: 5000 })
-pool.on('error', () => console.error('session pilot: database connection lost'))
+const owners = readOwners('/run/secrets/owners', staging)
+const password = staging ? process.env.PGPASSWORD : readFileSync('/run/secrets/db-app', 'utf8').trim()
+if (!password) throw new Error('session database password is required')
+const pool = new pg.Pool({ password, max: 4, connectionTimeoutMillis: 2000, statement_timeout: 5000 })
+pool.on('error', () => console.error('session index: database connection lost'))
 
 async function migrate() {
   const client = await pool.connect()
@@ -44,18 +49,18 @@ async function poll() {
         await migrate()
         migrated = true
       }
-      const { unreadable, skippedText } = await importFixtures(pool, root, owners)
+      const { unreadable, skippedText } = await importSessions(pool, root, owners, staging)
       if (unreadable !== previousUnreadable && unreadable > 0) {
-        console.error('session pilot: unreadable fixtures', unreadable)
+        console.error('session index: unreadable fixtures', unreadable)
       }
       if (skippedText !== previousSkippedText && skippedText > 0) {
-        console.error('session pilot: skipped message text', skippedText)
+        console.error('session index: skipped message text', skippedText)
       }
       previousUnreadable = unreadable
       previousSkippedText = skippedText
       ready = true
     } catch {
-      if (ready) console.error('session pilot: import temporarily unavailable')
+      if (ready) console.error('session index: import temporarily unavailable')
       ready = false
       migrated = false
     }

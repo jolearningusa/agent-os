@@ -129,6 +129,28 @@ class ComposeNamesTest(unittest.TestCase):
                 list(svc[name]['networks']), ['agent-os'], f'{name} stays off the live network'
             )
 
+    def test_session_indexer_only_starts_in_staging(self):
+        live = self.config()
+        self.assertNotIn('session-indexer', live['services'])
+        self.assertNotIn('session-db-init', live['services'])
+        staging = self.config(
+            overlay='compose.staging.yaml', STACK='agent-os-staging', OLLAMA_REPLICAS='0'
+        )
+        services = staging['services']
+        indexer = services['session-indexer']
+        self.assertEqual(indexer['environment']['PGHOST'], services['authd']['environment']['PGHOST'])
+        self.assertEqual(indexer['environment']['PGDATABASE'], 'agentos_sessions')
+        self.assertEqual(indexer['environment']['PGUSER'], 'session_indexer')
+        self.assertEqual(indexer['environment']['SESSION_INDEX_MODE'], 'staging')
+        self.assertNotIn('ports', indexer)
+        self.assertNotIn('ports', services['postgres'])
+        self.assertNotIn('POSTGRES_PASSWORD', indexer['environment'])
+        self.assertNotIn('AUTHD_DB_PASSWORD', indexer['environment'])
+        self.assertTrue(all(mount['read_only'] for mount in indexer['volumes']))
+        self.assertEqual(
+            indexer['depends_on']['session-db-init']['condition'], 'service_completed_successfully'
+        )
+
     def test_tailscale_overlay_adds_a_second_live_gate(self):
         cfg = self.config(overlay='compose.tailscale.yaml', GATE_ALLOWED_LOGINS='me@example.com')
         svc = cfg['services']

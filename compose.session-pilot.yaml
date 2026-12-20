@@ -1,4 +1,5 @@
 # Standalone synthetic-only session import pilot. See the DSH session store spec.
+name: agent-os-session-pilot
 services:
   postgres:
     image: postgres:17
@@ -23,6 +24,7 @@ services:
       context: .
       dockerfile: docker/session-indexer/Dockerfile
     environment:
+      SESSION_INDEX_MODE: pilot
       PGHOST: postgres
       PGDATABASE: session_pilot
       PGUSER: session_indexer

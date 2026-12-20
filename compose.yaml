@@ -328,6 +328,60 @@ services:
       start_period: 10s
     logging: *default-logging
 
+  # The staging overlay enables these for its multiuser project.
+  session-db-init:
+    image: postgres:17
+    profiles: ["session-index"]
+    entrypoint: ["/bin/sh", "/opt/session-db/bootstrap.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-}
+      SESSION_INDEX_DB_PASSWORD: ${SESSION_INDEX_DB_PASSWORD:-}
+    volumes:
+      - ./docker/session-indexer/bootstrap.sh:/opt/session-db/bootstrap.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [agent-os]
+    logging: *default-logging
+
+  session-indexer:
+    image: ${STACK:-agent-os}-session-indexer:local
+    build:
+      context: .
+      dockerfile: docker/session-indexer/Dockerfile
+    profiles: ["session-index"]
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      PGHOST: postgres
+      PGDATABASE: agentos_sessions
+      PGUSER: session_indexer
+      PGPASSWORD: ${SESSION_INDEX_DB_PASSWORD:-}
+    volumes:
+      - ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}:/homes:ro
+      - ${SESSION_INDEX_OWNERS_FILE:-./docker/session-indexer/empty-owners.json}:/run/secrets/owners:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      session-db-init:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [agent-os]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+
   # Local model server. GPU access comes from compose.gpu.yaml (add it to
   # COMPOSE_FILE once the NVIDIA driver and container toolkit are installed);
   # without it Ollama runs on the CPU, slowly. Not reachable by people's DSH

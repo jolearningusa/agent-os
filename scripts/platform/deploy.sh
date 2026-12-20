@@ -102,6 +102,7 @@ has_profile() {
 watched_services() {
   if has_profile multiuser; then
     echo userd model-proxy catalogd postgres authd
+    staging_over_tailscale && echo session-indexer
     ollama_on && echo ollama
     has_profile tunnel && echo access-gate
     has_profile tunnel && live_over_tailscale && echo access-gate-tailscale
@@ -311,6 +312,15 @@ if has_profile multiuser; then
   set_env AUTHD_DB_PASSWORD "$(openssl rand -hex 32)"
   set_env AUTHD_TOKEN "$(openssl rand -hex 32)"
   set_env PLATFORM_AUTHD_URL "http://authd:8090"
+  if staging_over_tailscale; then
+    set_env SESSION_INDEX_DB_PASSWORD "$(openssl rand -hex 32)"
+    set_env SESSION_INDEX_OWNERS_FILE "$data/session-index-owners.json"
+    index_owners=$(env_value SESSION_INDEX_OWNERS_FILE)
+    if [ ! -e "$index_owners" ]; then
+      (umask 077; set -C; printf '[]\n' > "$index_owners")
+    fi
+    [ -f "$index_owners" ] || die "SESSION_INDEX_OWNERS_FILE must be a regular file"
+  fi
   # Google sign-in (G2): the state cookie is HMAC-signed with this secret.
   # GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / AUTH_PUBLIC_URL are set by the
   # owner in .env once the OAuth client exists (see dsh-login.md).

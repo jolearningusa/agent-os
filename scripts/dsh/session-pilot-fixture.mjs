@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { zstdCompressSync } from 'node:zlib'
 
-const root = '/fixtures'
+const staging = process.env.SESSION_INDEX_MODE === 'staging'
+const root = staging && process.argv[2] === 'check' ? '/homes' : '/fixtures'
+const ownerId = owner => staging ? { alice: 'uaaaaaaaaaaaa', bob: 'ubbbbbbbbbbbb' }[owner] : owner
 const [action, mode] = process.argv.slice(2)
 const shared = 'session-shared'
 const line = event => `${JSON.stringify(event)}\n`
@@ -20,7 +22,7 @@ const reply = value => ({
 const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
 
 function fixture(owner, id, version = 4) {
-  const dir = join(root, owner, 'sessions', '--workspace--', id)
+  const dir = join(root, ownerId(owner), ...(staging ? ['home'] : []), 'sessions', '--workspace--', id)
   mkdirSync(dir, { recursive: true })
   return join(dir, `session.v${version}.jsonl${owner === 'bob' ? '.zstd' : ''}`)
 }
@@ -47,6 +49,7 @@ const writes = {
     seed('alice', 'session-alice-only', [prompt('[synthetic] Alice private')])
     seed('bob', shared, [prompt('[synthetic] Bob initial'), reply('[synthetic] Bob reply'), end])
     seed('bob', 'session-bob-only', [prompt('[synthetic] Bob private')])
+    if (staging) seed('alice', 'session-unmarked', [prompt('unmarked-body')])
   },
   partial: () => appendFileSync(fixture('alice', shared), appended.slice(0, -4)),
   finish: () => appendFileSync(fixture('alice', shared), appended.slice(-4)),
@@ -57,7 +60,7 @@ const writes = {
 
 async function request(owner, route, body = {}) {
   const owners = JSON.parse(readFileSync('/run/secrets/owners', 'utf8'))
-  const token = owners.find(entry => entry.owner === owner)?.token
+  const token = owners.find(entry => entry.owner === ownerId(owner))?.token
   const response = await fetch(`http://127.0.0.1:8080/v1/sessions/${route}`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -124,6 +127,34 @@ const checks = {
   async databaseRestart() {
     assert.deepEqual(await messages('bob'), [...bob, 'Bob while database stopped'])
     console.log('PASS database restart: Bob 2 → 3 messages exactly once')
+  },
+  async privacy() {
+    const banned = /tok_|@example\.invalid|hidden-thought|tool-secret|unmarked-body/
+    for (const owner of ['alice', 'bob']) {
+      const list = await request(owner, 'list')
+      const events = await request(owner, 'events', { session_id: shared })
+      assert.equal(list.status, 200)
+      assert.equal(events.status, 200)
+      assert.doesNotMatch(JSON.stringify([list.body, events.body]), banned)
+    }
+    console.log('PASS API privacy: no seeded sensitive content in list or message responses')
+  },
+  async parity() {
+    const { conversationIndex } = await import('/app/sessions.mjs')
+    const disk = conversationIndex()
+    for (const owner of ['alice', 'bob']) {
+      const list = await request(owner, 'list')
+      assert.equal(list.status, 200)
+      const summary = list.body.rows.map(({ session_id, prompt_count }) => [session_id, prompt_count])
+      const local = disk.list(join(root, ownerId(owner), 'home'))
+      assert.deepEqual(summary, local.filter(row => row.id !== 'session-unmarked')
+        .map(row => [row.id, row.messages]).sort(([a], [b]) => a.localeCompare(b)))
+      if (owner === 'alice') {
+        assert.ok(local.some(row => row.id === 'session-unmarked'))
+        assert.equal((await request(owner, 'events', { session_id: 'session-unmarked' })).status, 404)
+      }
+    }
+    console.log('PASS staging layout: two owner lists match disk IDs and prompt counts; unmarked session stays on disk')
   },
   async generation() {
     assert.deepEqual(await messages('alice'), ['Alice replacement', 'Replacement reply'])
