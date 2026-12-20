@@ -1,0 +1,269 @@
+# Our own login: Google, Tailscale and a user database
+
+Status: Draft · Owner: Claude (thread "Design Google login for agent-os") ·
+Related: [Deploy DSH to a home server](dsh-server-deploy.md) (Cloudflare Access
+login today), [One DSH per person](dsh-per-user.md) (`userd`, registry),
+[Staging copy of the platform](dsh-staging.md) (Tailscale login today),
+[Multi-user agent platform on DSH](dsh-multi-user-platform.md) (layer 1,
+gateway), [DSH sandboxes, shared sessions and the security
+manager](dsh-sandboxes-sharing-security.md) (Postgres)
+
+Date: 2026-12-20.
+
+## Purpose
+
+Today two outside systems decide who may use the platform:
+
+- the live site (`agent-w.jolearning.com`) trusts **Cloudflare Access**
+  (Google, emails ending `@jolearning.com`), and
+- staging trusts **`tailscale serve`** (`Tailscale-User-Login`, an allow-list
+  in `GATE_ALLOWED_LOGINS`).
+
+Neither keeps a record of people, so there is no invite list, no logout, no
+way to let in a Gmail address outside `jolearning.com`, and live and staging
+log in differently. This spec moves login into the platform: Google sign-in
+done by our own service, Tailscale identity accepted on the tailnet entrance,
+and both mapped to one user record in Postgres.
+
+## Decisions (user, 2026-12-20)
+
+- **Google only** as the sign-in provider (no GitHub, email or password).
+- **Option B**: our own Google login in front of DSH, **with Postgres now**
+  (users, identities, sessions), not a file-only first version.
+- **Keep both entrances**: the Cloudflare Tunnel (public address) and the
+  Tailscale reverse proxy (`*.ts.net`, tailnet only).
+- **DSH's own login is not replaced.** DSH keeps its launch token and
+  browser-session cookie; the gate keeps minting that cookie for a person it
+  has verified (as it does now for Cloudflare Access).
+- **No code shared with zhao5.** zhao5's login (`backend/app/services/auth.py`,
+  Python/FastAPI/SQLAlchemy) is the reference design; its patterns are ported,
+  not imported. Linking a home-server login to zhao5's production would couple
+  the two systems.
+
+## What exists today (as read on 2026-12-20)
+
+| Piece | Where | Behavior |
+|---|---|---|
+| DSH login | `vendor/dsh` (`browser-auth.ts`) | Single owner: a launch-token link, then a v1 browser-session cookie signed with the secret in `<DSH home>/.credentials.yaml`. No OIDC. |
+| access-gate | `docker/access-gate/gate.mjs` | `GATE_AUTH=access`: verifies the Cloudflare Access JWT; `GATE_AUTH=tailscale`: trusts `Tailscale-User-Login`. Then replaces DSH cookies with one it signs, sets `X-Agent-OS-User`, and (per-person mode) asks `userd` for the person's container. |
+| Users | `userd` `users/registry.json` | Email to id (`u` + 12 base32). `PLATFORM_ALLOWED_EMAILS` can narrow who gets a workspace. |
+| Postgres | [PR 125](https://github.com/jolearningusa/agent-os/pull/125) (open) | Standalone pilot (`compose.session-pilot.yaml`) for the session index; not in `compose.yaml`. |
+| zhao5 Google login | `jolearningusa/zhao5` | Authorization code + PKCE + nonce, HMAC-signed short-lived state, `prompt=select_account`, `return_to` sanitized, `identity_accounts` keyed by provider + subject, `auth_sessions` storing only a token hash. |
+
+## Scope and non-goals
+
+In scope: a new `authd` service and a shared `postgres` service; a Google
+sign-in flow; a session cookie; the gate's two entrances; an invite list;
+logout; importing today's registry so ids do not change.
+
+Not in scope: other providers, team management, admin web pages (a CLI first;
+a `/m/admin/users` page is a later slice), the session index tables (PR 125's
+work moves into the same Postgres instance later, in its own database).
+
+## Architecture
+
+```text
+public:   browser ─► Cloudflare Tunnel ─► access-gate :8080 (entrance "public")
+                                              │  cookie agentos_session
+                                              │  /__auth/* ─► authd :8090 ─► Google
+tailnet:  browser ─► tailscale serve ─► 127.0.0.1:<port> ─► access-gate :8081 (entrance "tailnet")
+                                              │  Tailscale-User-Login ─► authd
+                                              ▼
+                         userd ─► dsh-<id>:3080 (DSH cookie minted by the gate)
+
+authd ─► postgres (database agentos_auth, role authd)
+```
+
+- **`authd`** (new, Node 24, one dependency `pg`, same pin as PR 125's
+  indexer) owns the user database and the Google client secret. Nothing else
+  connects to `agentos_auth`.
+- **`access-gate`** keeps no state of its own. It sends `/__auth/*` to `authd`
+  and, for every other request, asks `authd` who the session belongs to
+  (cached for 60 seconds per session hash).
+- **`postgres`** (`postgres:17`, `multiuser` profile, volume `pg-data`, no
+  published port). One instance for the platform; each service gets its own
+  database and role. The session indexer joins later with
+  `agentos_sessions`.
+- **`userd`** is unchanged in the first slices: the gate still sends it the
+  person's email. `authd` reuses the registry's ids so folders and containers
+  keep their names.
+
+## The two entrances
+
+The gate opens one listener per entrance. Each listener accepts exactly one
+kind of proof, so a header that is meaningful on one entrance is ignored on the
+other.
+
+| Entrance | Listener | Reached by | Proof accepted | Ignored |
+|---|---|---|---|---|
+| public | `:8080` on the `agent-os` network | cloudflared only | `agentos_session` cookie | any `Tailscale-*` header (stripped) |
+| tailnet | `:8081`, published on host `127.0.0.1` only | `tailscale serve` only | `Tailscale-User-Login` | — (cookie not needed) |
+
+**Tailscale identity** is the login name of the account the person used to
+join the tailnet. For accounts from the `jolearning.com` Google Workspace it is
+the same `@jolearning.com` email as their Google sign-in, so both entrances
+land on the same user. People invited to the tailnet with a personal Gmail or
+GitHub account show that login instead (`name@gmail.com`, `name@github`).
+Tagged devices have no user login and are refused. `authd` accepts a
+Tailscale login only when it matches an invited, active user's email or an
+existing `tailscale` identity.
+
+**Google on `*.ts.net`**: `ts.net` is a public suffix, so Google may refuse a
+`*.ts.net` redirect URI or ask to verify the tailnet's domain (open question
+1). The design does not need it: the tailnet entrance uses Tailscale identity
+and never redirects to Google.
+
+## User flow (public entrance)
+
+1. A browser without a valid `agentos_session` cookie gets `302` to
+   `/__auth/login?return_to=<path>` (API and WebSocket requests get `401`).
+2. `/__auth/login` shows one button, "Sign in with Google", and links to
+   `/__auth/google/start`.
+3. `authd` creates `state`, `nonce` and a PKCE verifier, stores them in a
+   10-minute HMAC-signed cookie `agentos_oauth` (path `/__auth/`), and
+   redirects to Google with `scope=openid email profile`,
+   `code_challenge_method=S256`, `prompt=select_account`.
+4. Google returns to `/__auth/google/callback`. `authd` checks `state` against
+   the signed cookie, exchanges the code (with the verifier and client secret),
+   and verifies the ID token: RS256 signature by a key from Google's JWKS
+   (cached, refetched once on an unknown `kid`), `iss` is
+   `https://accounts.google.com` or `accounts.google.com`, `aud` is our client
+   id, not expired, `nonce` matches, `email_verified` is true.
+5. It finds the identity by Google `sub`. A new `sub` is linked to the user
+   whose invited email equals the verified email; with no invite, the person
+   sees "Ask an admin to invite you" (`403`) and nothing is stored.
+6. It creates a session and sets `agentos_session` (`__Host-` prefix, `Secure`,
+   `HttpOnly`, `SameSite=Lax`, path `/`), then redirects to the sanitized
+   `return_to` (same-origin path only; default `/`).
+7. `/__auth/logout` (POST, same-origin) revokes the session and clears the
+   cookie.
+
+## Data (`agentos_auth`)
+
+```sql
+users      (id text primary key,            -- u + 12 base32, from registry.json
+            email text unique not null,     -- lower-case
+            display_name text,
+            role text not null default 'member',    -- admin | member
+            status text not null default 'invited', -- invited | active | disabled
+            created_at timestamptz, last_login_at timestamptz)
+identities (provider text,                  -- google | tailscale
+            subject text,                   -- Google sub | Tailscale login
+            user_id text references users,
+            email_at_link text, created_at timestamptz,
+            primary key (provider, subject))
+sessions   (token_hash bytea primary key,   -- SHA-256 of the cookie value
+            user_id text references users,
+            entrance text,                  -- public
+            created_at timestamptz, last_seen_at timestamptz,
+            expires_at timestamptz, revoked_at timestamptz)
+allowed_domains (domain text primary key)   -- optional: anyone verified @domain may join
+schema_migrations (version int primary key, applied_at timestamptz)
+```
+
+- The cookie value is 32 random bytes (base64url); only its hash is stored.
+- Sessions last 14 days and slide by `last_seen_at`, updated at most once an
+  hour. Disabling a user revokes all their sessions.
+- First start imports `users/registry.json`: each email becomes an `active`
+  user with its existing id. `PLATFORM_ALLOWED_EMAILS` and
+  `ACCESS_ALLOWED_EMAIL_DOMAIN` seed invites and `allowed_domains`.
+- An admin CLI (`docker compose exec authd node authd.mjs invite|disable|list`)
+  manages invites until the admin page exists.
+
+## Interfaces
+
+`authd` (internal, bearer `AUTHD_TOKEN` except the browser routes the gate
+forwards):
+
+| Route | Caller | Result |
+|---|---|---|
+| `GET /__auth/login`, `/__auth/google/start`, `/__auth/google/callback`, `POST /__auth/logout` | browser via gate (public entrance only) | flow above |
+| `POST /sessions/resolve {token_hash}` | gate | `200 {user_id, email, role}` or `404` |
+| `POST /identities/tailscale {login}` | gate (tailnet entrance) | `200 {user_id, email, role}` or `403` |
+| `GET /health` | compose | `200` when Postgres answers |
+
+Gate configuration: `GATE_AUTH=platform` enables the two entrances;
+`GATE_AUTH=access` and `tailscale` stay until rollout step 4. New `.env`
+entries: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (secret),
+`AUTH_PUBLIC_URL` (for the redirect URI), `AUTHD_TOKEN`, `AUTH_STATE_SECRET`,
+`POSTGRES_PASSWORD`, `AUTHD_DB_PASSWORD` (secrets, created by `deploy.sh` like
+`USERD_TOKEN`), `GATE_TAILNET_PORT`.
+
+## Boundaries: security, privacy, data
+
+- Only `authd` holds the Google client secret and the database password.
+- The gate strips `Cookie: agentos_session`, `Tailscale-*` and
+  `X-Agent-OS-User` before forwarding to DSH, then sets `X-Agent-OS-User`
+  itself, as today.
+- The tailnet listener binds the host's loopback only; a deploy check fails if
+  it is published on any other address.
+- `authd` logs user ids, routes, status and timings; never tokens, codes,
+  ID tokens or cookie values. Emails only in the admin CLI output.
+- Postgres has no published port; admins reach it with
+  `docker compose exec postgres psql`. Nightly `pg_dump` follows the backup
+  plan in the platform spec (M3).
+- Google tokens are used once to read the profile and are not stored.
+
+## Failure modes
+
+| Failure | Effect |
+|---|---|
+| Postgres or `authd` down | New logins and uncached sessions fail with a clear `503` page; requests within the 60-second cache keep working. |
+| Google unreachable | Sign-in fails with `502`; existing sessions keep working. |
+| DSH bump changes the cookie format | As today: the gate fails closed and the post-deploy check catches it. |
+| Clock skew | ID token `exp`/`iat` allow 60 seconds. |
+
+## Acceptance criteria
+
+- AC-1: Without a session, `GET /` on the public entrance redirects to
+  `/__auth/login`; an API request gets `401`.
+- AC-2: A Google callback with a wrong `state`, wrong `nonce`, wrong `aud`,
+  bad signature, expired token or `email_verified=false` creates no session.
+- AC-3: An invited email signs in, gets a session cookie with the attributes
+  above, reaches its own DSH, and keeps its existing user id from the registry.
+- AC-4: A verified Google email that is neither invited nor in
+  `allowed_domains` gets `403` and no rows are written.
+- AC-5: Logout revokes the session; the old cookie is refused within 60
+  seconds.
+- AC-6: On the tailnet entrance, an invited user's Tailscale login reaches the
+  same user and DSH as their Google sign-in; an unknown login and a tagged
+  device get `403`.
+- AC-7: A `Tailscale-User-Login` header sent through the public entrance is
+  ignored; a cookie sent to the tailnet entrance is not needed and not trusted.
+- AC-8: The database stores no raw session token, OAuth code or Google token;
+  `authd` logs contain none of them.
+- AC-9: `authd` restarts and Postgres restarts keep users and sessions.
+
+## Verification
+
+Unit and HTTP tests run against a fake Google (local JWKS and token endpoint)
+and a throwaway Postgres in CI (`services: postgres:17`). Staging checks AC-6
+and AC-9 on the real tailnet; the live site checks AC-1, AC-3 and AC-5 with a
+real Google account and screenshots of the login page.
+
+## Rollout and rollback
+
+1. **G1**: `postgres` + `authd` (schema, registry import, invites CLI,
+   `/identities/tailscale`); gate `GATE_AUTH=platform` tailnet entrance.
+   Staging switches from `GATE_AUTH=tailscale` to it.
+2. **G2**: Google flow in `authd`, public entrance in the gate. Owner creates
+   the Google OAuth client (Web application; redirect
+   `https://agent-w.jolearning.com/__auth/google/callback`). Live runs it
+   while Cloudflare Access still guards the hostname, so nothing opens up.
+3. **G3**: Live gets the tailnet entrance too (`tailscale serve` on the
+   server).
+4. **G4**: Turn off the Cloudflare Access application for the hostname; drop
+   `GATE_AUTH=access` and `tailscale` code paths.
+5. **G5** (later): `/m/admin/users` page; the session indexer moves into the
+   same Postgres instance.
+
+Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
+(staging); `authd` and `postgres` can stay running unused.
+
+## Open questions
+
+1. Does Google accept a `*.ts.net` redirect URI? Not needed by this design;
+   matters only if Google sign-in is wanted on the tailnet address.
+2. Keep `allowed_domains = jolearning.com` (anyone in the company may join) or
+   invite-only for everyone?
+3. Session length: 14 days sliding proposed.
