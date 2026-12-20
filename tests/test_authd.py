@@ -37,7 +37,7 @@ class AuthdTest(unittest.TestCase):
                 self.fail(reason)
             self.skipTest(reason)
         result = subprocess.run(
-            ['node', '--test', str(AUTHD / 'authd.test.mjs')],
+            ['node', '--test', '--test-reporter=tap', str(AUTHD / 'authd.test.mjs')],
             capture_output=True,
             text=True,
             timeout=180,
