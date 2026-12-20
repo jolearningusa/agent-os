@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jolearningusa/agent-os/schemas/workspace.schema.json",
+  "title": "Agent OS workspace manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "title"],
+  "properties": {
+    "version": { "const": 1 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "icon": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "inherit": { "enum": ["person", "none"] },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } },
+        "deny": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } }
+      }
+    },
+    "plugins": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } }
+      }
+    },
+    "harness_plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 }
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } }
+      }
+    },
+    "specialists": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "items": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 } }
+      }
+    }
+  }
+}

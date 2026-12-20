@@ -145,7 +145,7 @@ test('gate page escapes titles and folders, and answers JSON to API clients', ()
   assert.match(html.body, /\/workspace\/&#34;a&#34;/)
   assert.match(html.head.headers['content-security-policy'], /default-src 'none'/)
   assert.deepEqual(JSON.parse(out('application/json').body), { conversations: rows })
-  assert.match(out('text/html').body, /1 conversation,/)
+  assert.match(out('text/html').body, /1 conversation, grouped by workspace/)
 })
 
 test('gate serves the signed-in person\'s list from userd, never from their DSH', async () => {
@@ -165,6 +165,9 @@ test('gate serves the signed-in person\'s list from userd, never from their DSH'
     asked.push(`${req.method} ${req.url} ${body}`)
     const { email } = JSON.parse(body)
     if (email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
+    if (req.url === '/workspaces/list') {
+      return res.end(JSON.stringify({ id: 'uaaaaaaaaaaaa', workspaces: [{ id: '11111111-1111-4111-8111-111111111111', title: 'Home', icon: '🏠', icon_kind: 'emoji', threads: 1, path: '/workspace' }] }))
+    }
     res.end(JSON.stringify({ id: 'uaaaaaaaaaaaa', conversations: [{ id: 'a1', title: 'Alice only', cwd: '/workspace', messages: 2, source: 'dsh', updated_at: '2026-12-15T08:00:00.000Z' }] }))
   })
   const [certsPort, userdPort] = [await listen(certs), await listen(fakeUserd)]
@@ -181,7 +184,11 @@ test('gate serves the signed-in person\'s list from userd, never from their DSH'
   const page = await get('alice-test@example.com')
   assert.equal(page.status, 200)
   assert.match(await page.text(), /Alice only/)
-  assert.deepEqual(asked, ['POST /conversations {"email":"alice-test@example.com"}'], 'no /ensure: the list does not start a workspace')
+  assert.deepEqual(asked, [
+    'POST /conversations {"email":"alice-test@example.com"}',
+    'POST /workspaces/list {"email":"alice-test@example.com"}',
+  ], 'no /ensure: the list does not start a workspace')
+  assert.match(await (await get('alice-test@example.com')).text(), /Home/)
   assert.equal((await get(undefined)).status, 403, 'no Access login, no list')
   assert.equal((await get('eve-test@example.com')).status, 403)
 })

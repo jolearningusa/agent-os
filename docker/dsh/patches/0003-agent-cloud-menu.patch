@@ -1,0 +1,82 @@
+diff --git a/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx b/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx
+new file mode 100644
+index 0000000000..2496d2850a
+--- /dev/null
++++ b/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx
+@@ -0,0 +1,41 @@
++/**
++ * Agent Cloud's management entry in the left sidebar (agent-os). The pages
++ * themselves are the gate's /m/ index, shown inside DSH's main area, so DSH
++ * needs no management code of its own. Spec: agent-os
++ * docs/dsh_specs/dsh-workspaces-specialists.md ("Management UI", W1).
++ */
++import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
++import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
++import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
++
++/** The sidebar row's label. */
++export const MENU_LABEL = 'Agent Cloud'
++
++/** Gate index, embedded mode (no navigation buttons of its own). */
++export const MENU_URL = '/m/?embed=1'
++
++/**
++ * Render the layers glyph at the size the sidebar asks for.
++ * @param props - the sidebar's icon share: the requested edge.
++ * @returns the icon element.
++ */
++export function MenuPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
++  return <IconLayersOutlineRegular size={size} />
++}
++
++/**
++ * The management index in DSH's main area: the gate's page in a frame.
++ * @returns the framed page, filling the panel.
++ */
++export function MenuPage() {
++  return (
++    <iframe
++      src={MENU_URL}
++      title={MENU_LABEL}
++      // Same origin (the gate serves both); forms post back to the gate, and
++      // "Open" links may leave the frame only on a click.
++      sandbox="allow-forms allow-same-origin allow-top-navigation-by-user-activation"
++      style={{ border: 0, width: '100%', height: '100%', display: 'block', background: 'transparent' }}
++    />
++  )
++}
+diff --git a/packages/client/ui-brand-official/src/client/index.ts b/packages/client/ui-brand-official/src/client/index.ts
+index 45fef6aed0..a03dff1e37 100644
+--- a/packages/client/ui-brand-official/src/client/index.ts
++++ b/packages/client/ui-brand-official/src/client/index.ts
+@@ -7,10 +7,14 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
+ import { PixelWhale } from './home-whale/PixelWhale.tsx'
+ import { AgentCloudHeroMark, AgentCloudMark, AgentCloudName } from './AgentCloudBrand.tsx'
+ import { CATALOG_LABEL, CatalogPage, CatalogPanelIcon } from './AgentCloudCatalog.tsx'
++import { MENU_LABEL, MenuPage, MenuPanelIcon } from './AgentCloudMenu.tsx'
+ 
+ /** Sidebar entry and main panel id of the Agent Cloud catalog. */
+ const CATALOG_PANEL = 'agent-cloud-catalog' as MainPanelId
+ 
++/** Sidebar entry and main panel id of the Agent Cloud management pages. */
++const MENU_PANEL = 'agent-cloud-menu' as MainPanelId
++
+ /** Required services: the UI slot registry, and `theme`, whose owner publishes the `useTheme` prop the whale reads. */
+ export const inject = ['slots', 'theme']
+ 
+@@ -32,6 +36,15 @@ export function apply(ctx: ClientContext): void {
+     }))
+   ctx.slots.inject('conversation.hero.brand.mark', () =>
+     ctx.slots.register({ name: 'conversation.hero.brand.mark' }, AgentCloudHeroMark))
++  // The Agent Cloud management pages as one sidebar entry that opens the
++  // gate's /m/ index in the main area.
++  ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: MENU_PANEL }, MenuPage))
++  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
++    name: 'sidebar.panellist',
++    id: MENU_PANEL,
++    order: -20,
++    label: () => MENU_LABEL,
++  }, MenuPanelIcon))
+   // The Agent Cloud catalog (skills, MCP servers, plugins) as a sidebar entry
+   // that opens the gate's page in the main area, just above Harness plugins.
+   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: CATALOG_PANEL }, CatalogPage))

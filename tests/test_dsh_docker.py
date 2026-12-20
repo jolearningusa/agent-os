@@ -177,6 +177,13 @@ class DshAgentCloudBrandTest(unittest.TestCase):
         self.assertIn("+  panel: 'Harness plugins',", patch)
         self.assertIn("-  panel: 'Plugins',", patch)
 
+    def test_menu_patch_adds_the_agent_cloud_sidebar_entry(self):
+        # docs/dsh_specs/dsh-workspaces-specialists.md (Management UI, W1).
+        patch = (PATCHES / "0003-agent-cloud-menu.patch").read_text(encoding="utf-8")
+        self.assertIn("+export const MENU_URL = '/m/?embed=1'", patch)
+        self.assertIn("+export const MENU_LABEL = 'Agent Cloud'", patch)
+        self.assertIn("name: 'sidebar.panellist'", patch)
+
     def test_dockerfile_patches_before_build_and_sets_the_title(self):
         text = DOCKERFILE.read_text(encoding="utf-8")
         apply = text.index("git apply")
@@ -222,6 +229,7 @@ class DshDiscoverOverlayTest(unittest.TestCase):
             "COPY --chmod=0644 docker/platform/discover.patch.yml /usr/local/lib/platform/discover.patch.yml",
             text,
         )
+        self.assertIn("docker/platform/workspaces.mjs", text)
 
 
 if __name__ == "__main__":

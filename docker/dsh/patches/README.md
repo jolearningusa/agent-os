@@ -1,6 +1,6 @@
 # Patches to vendor/dsh
 
-Current base: DSH `dsh-v0.3.0-rc.4` (both patches regenerated for it on
+Current base: DSH `dsh-v0.3.0-rc.4` (patches regenerated for it on
 2026-12-19).
 
 `docker/dsh/Dockerfile` applies every `*.patch` here with `git apply`, in
@@ -12,6 +12,7 @@ at `git apply`; regenerate the patch against the new pin.
 | --- | --- |
 | `0001-agent-cloud-brand.patch` | `packages/client/ui-brand-official` fills DSH's brand slots with Agent Cloud in every build profile: the Josephine Learning Studio emblem in the sidebar (`sidebar.brand.mark`) and the empty-chat hero (`conversation.hero.brand.mark`), and "Agent Cloud" as the sidebar name (`sidebar.brand.name`). The emblem is an inline 112 px WebP, so no asset route is needed. |
 | `0002-agent-cloud-catalog.patch` | Applies after 0001. `ui-brand-official` adds the **Skills, MCP & plugins** sidebar entry (above DSH's plugin entry) whose main panel frames the gate's `/m/catalog?embed=1`; `ui-plugin-manager` renames DSH's **Plugins** entry and page to **Harness plugins** (English; Chinese "Harness 插件"). Spec: `docs/dsh_specs/dsh-workspaces-specialists.md` (Management UI, Catalog in the sidebar). |
+| `0003-agent-cloud-menu.patch` | Applies after 0002. `ui-brand-official` adds one **Agent Cloud** sidebar entry whose main panel frames the gate's `/m/?embed=1`. Spec: `docs/dsh_specs/dsh-workspaces-specialists.md` (Management UI, W1). |
 
 Regenerate 0001 after editing the package in `vendor/dsh` (for 0002, apply
 0001 first and diff only 0002's files against that):
