@@ -35,6 +35,10 @@ and both mapped to one user record in Postgres.
 - **DSH's own login is not replaced.** DSH keeps its launch token and
   browser-session cookie; the gate keeps minting that cookie for a person it
   has verified (as it does now for Cloudflare Access).
+- **`@jolearning.com` is let in automatically** (`allowed_domains`): anyone
+  with a verified Google email or Tailscale login in that domain gets an
+  active user on first sign-in. Other emails need an invite.
+- **Sessions last 14 days**, extended while the person keeps using the site.
 - **No code shared with zhao5.** zhao5's login (`backend/app/services/auth.py`,
   Python/FastAPI/SQLAlchemy) is the reference design; its patterns are ported,
   not imported. Linking a home-server login to zhao5's production would couple
@@ -105,8 +109,8 @@ the same `@jolearning.com` email as their Google sign-in, so both entrances
 land on the same user. People invited to the tailnet with a personal Gmail or
 GitHub account show that login instead (`name@gmail.com`, `name@github`).
 Tagged devices have no user login and are refused. `authd` accepts a
-Tailscale login only when it matches an invited, active user's email or an
-existing `tailscale` identity.
+Tailscale login only when it matches an invited or active user's email, an
+existing `tailscale` identity, or an email in `allowed_domains`.
 
 **Google on `*.ts.net`**: `ts.net` is a public suffix, so Google may refuse a
 `*.ts.net` redirect URI or ask to verify the tailnet's domain (open question
@@ -130,8 +134,10 @@ and never redirects to Google.
    `https://accounts.google.com` or `accounts.google.com`, `aud` is our client
    id, not expired, `nonce` matches, `email_verified` is true.
 5. It finds the identity by Google `sub`. A new `sub` is linked to the user
-   whose invited email equals the verified email; with no invite, the person
-   sees "Ask an admin to invite you" (`403`) and nothing is stored.
+   whose email equals the verified email; if there is none and the email's
+   domain is in `allowed_domains`, a new active user is created (reusing the
+   registry id if the email has one). Otherwise the person sees "Ask an admin
+   to invite you" (`403`) and nothing is stored.
 6. It creates a session and sets `agentos_session` (`__Host-` prefix, `Secure`,
    `HttpOnly`, `SameSite=Lax`, path `/`), then redirects to the sanitized
    `return_to` (same-origin path only; default `/`).
@@ -157,7 +163,7 @@ sessions   (token_hash bytea primary key,   -- SHA-256 of the cookie value
             entrance text,                  -- public
             created_at timestamptz, last_seen_at timestamptz,
             expires_at timestamptz, revoked_at timestamptz)
-allowed_domains (domain text primary key)   -- optional: anyone verified @domain may join
+allowed_domains (domain text primary key)   -- anyone verified @domain may join; seeded with jolearning.com
 schema_migrations (version int primary key, applied_at timestamptz)
 ```
 
@@ -222,7 +228,8 @@ entries: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (secret),
 - AC-3: An invited email signs in, gets a session cookie with the attributes
   above, reaches its own DSH, and keeps its existing user id from the registry.
 - AC-4: A verified Google email that is neither invited nor in
-  `allowed_domains` gets `403` and no rows are written.
+  `allowed_domains` gets `403` and no rows are written; a new verified
+  `@jolearning.com` email gets an active user on first sign-in.
 - AC-5: Logout revokes the session; the old cookie is refused within 60
   seconds.
 - AC-6: On the tailnet entrance, an invited user's Tailscale login reaches the
@@ -264,6 +271,5 @@ Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
 
 1. Does Google accept a `*.ts.net` redirect URI? Not needed by this design;
    matters only if Google sign-in is wanted on the tailnet address.
-2. Keep `allowed_domains = jolearning.com` (anyone in the company may join) or
-   invite-only for everyone?
-3. Session length: 14 days sliding proposed.
+Answered 2026-12-20: `@jolearning.com` is let in automatically; sessions
+last 14 days, sliding.
