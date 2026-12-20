@@ -87,6 +87,9 @@ stack_name() { local s; s="$(env_value STACK)"; echo "${s:-agent-os}"; }
 # Staging over Tailscale (compose.staging.yaml) instead of Cloudflare.
 staging_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.staging.yaml:*) return 0 ;; esac; return 1; }
 
+# Live site also on the tailnet (compose.tailscale.yaml): a second gate.
+live_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.tailscale.yaml:*) return 0 ;; esac; return 1; }
+
 # 0 on a second copy of the stack (staging): it runs no Ollama of its own.
 ollama_on() { [ "$(env_value OLLAMA_REPLICAS)" != 0 ]; }
 
@@ -101,6 +104,7 @@ watched_services() {
     echo userd model-proxy catalogd
     ollama_on && echo ollama
     has_profile tunnel && echo access-gate
+    has_profile tunnel && live_over_tailscale && echo access-gate-tailscale
   fi
   [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ] || echo dsh
 }
@@ -168,6 +172,14 @@ report() {
     echo "Open staging from a device on your tailnet: $(env_value DSH_PUBLIC_URL)"
     echo "Allowed Tailscale logins: GATE_ALLOWED_LOGINS in $dir/.env"
     return
+  fi
+  if live_over_tailscale; then
+    local tport
+    tport="$(env_value GATE_TAILSCALE_HOST_PORT)"; tport="${tport:-3182}"
+    code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$tport/__gate/health" || true)"
+    echo "GET http://127.0.0.1:$tport/__gate/health (tailnet gate) -> $code"
+    url="$(env_value TAILSCALE_URL)"
+    [ -n "$url" ] && echo "Tailnet address: $url"
   fi
   if [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ]; then
     url="$(env_value DSH_PUBLIC_URL)"
@@ -255,6 +267,9 @@ if staging_over_tailscale; then
   # Staging: no Cloudflare; the gate trusts tailscale serve's login header.
   [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "compose.staging.yaml needs GATE_ALLOWED_LOGINS (your Tailscale login) in .env"
 else
+if live_over_tailscale; then
+  [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "compose.tailscale.yaml needs GATE_ALLOWED_LOGINS (Tailscale logins allowed in) in .env"
+fi
 case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
   *" tunnel "*)
     # Check the token's shape without printing it. A common mistake is the

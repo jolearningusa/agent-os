@@ -126,6 +126,29 @@ class ComposeNamesTest(unittest.TestCase):
                 list(svc[name]['networks']), ['agent-os'], f'{name} stays off the live network'
             )
 
+    def test_tailscale_overlay_adds_a_second_live_gate(self):
+        cfg = self.config(overlay='compose.tailscale.yaml', GATE_ALLOWED_LOGINS='me@example.com')
+        svc = cfg['services']
+        gate, ts = svc['access-gate'], svc['access-gate-tailscale']
+        # The Cloudflare gate is unchanged: Access mode, no host port.
+        self.assertNotIn('GATE_AUTH', gate['environment'])
+        self.assertNotIn('ports', gate)
+        self.assertEqual(ts['container_name'], 'agent-os-access-gate-tailscale')
+        self.assertEqual(ts['environment']['GATE_AUTH'], 'tailscale')
+        self.assertEqual(ts['environment']['GATE_ALLOWED_LOGINS'], 'me@example.com')
+        self.assertEqual(
+            [(p['host_ip'], p['target'], p['published']) for p in ts['ports']],
+            [('127.0.0.1', 8080, '3182')],
+        )
+        self.assertEqual(ts['image'], gate['image'])
+        self.assertTrue(ts['read_only'])
+        self.assertEqual(ts['cap_drop'], ['ALL'])
+        self.assertEqual(list(ts['networks']), ['agent-os'])
+        self.assertIn(
+            'agent-os-access-gate-tailscale:gateway-tailscale',
+            svc['userd']['environment']['USERD_ATTACH'].split(),
+        )
+
 
 class SshWrapperTest(unittest.TestCase):  # AC-5
     def run_wrapper(self, command):
@@ -206,7 +229,9 @@ class DeployTest(unittest.TestCase):
         text = DEPLOY.read_text(encoding='utf-8')
         self.assertIn('*:compose.staging.yaml:*) return 0', text)
         self.assertIn('needs GATE_ALLOWED_LOGINS', text)
-        self.assertIn('Open staging from a device on your tailnet: $(env_value DSH_PUBLIC_URL)', text)
+        self.assertIn(
+            'Open staging from a device on your tailnet: $(env_value DSH_PUBLIC_URL)', text
+        )
         skip = text.index('if staging_over_tailscale; then')
         self.assertLess(skip, text.index('CLOUDFLARE_TUNNEL_TOKEN is empty'))
 
