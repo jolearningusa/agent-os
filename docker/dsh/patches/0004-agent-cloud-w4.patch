@@ -168,7 +168,7 @@ index df38f3cfa5..24e91a473f 100644
 +
 +async function loadIcons(): Promise<IconModule | undefined> {
 +  try {
-+    return await import('/usr/local/lib/platform/workspace-icons.mjs') as IconModule
++    return await import(/* @vite-ignore */ String('/usr/local/lib/platform/workspace-icons.mjs')) as IconModule
 +  } catch {
 +    return undefined
 +  }
