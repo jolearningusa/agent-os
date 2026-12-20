@@ -2,7 +2,7 @@
 //   node --test docker/platform/workspaces.test.mjs
 import assert from 'node:assert/strict'
 import { createSign, generateKeyPairSync } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,8 @@ import { conversationsPage, start as startGate } from '../access-gate/gate.mjs'
 import { createUserd } from './userd.mjs'
 import {
   createWorkspace, listWorkspaces, loadIcon, parseManifestYaml, readManifest,
-  sanitizeSvg, seedHomeWorkspace, updateWorkspace, validateManifest, writeManifest,
+  sanitizeSvg, saveWorkspaceSkill, seedHomeWorkspace, setWorkspacePlugin,
+  updateWorkspace, validateManifest, winningSkill, writeManifest,
 } from './workspaces.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
@@ -179,6 +180,12 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   const spaces = [{
     id: '11111111-1111-4111-8111-111111111111', title: '<Home>', icon: '🏠', icon_kind: 'emoji',
     threads: 1, default_specialist: null, path: '/workspace/home', error: { path: 'icon', message: 'bad' },
+  }, {
+    id: '22222222-2222-4222-8222-222222222222', title: 'Taxes', icon: '🧾', icon_kind: 'emoji',
+    threads: 0, default_specialist: null, path: '/workspace/taxes', error: null,
+    workspace_skills: [{ name: 'tax-notes', description: 'workspace notes' }],
+    inherited_skills: [{ name: 'spec-writer', description: 'catalog', layer: 'catalog' }],
+    catalog_plugins: [{ name: 'household-paperwork', skills: ['paper-notes'], on: false }],
   }]
   const fakeUserd = http.createServer(async (req, res) => {
     let body = ''
@@ -187,6 +194,7 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
     if (parsed.email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
     if (req.url === '/workspaces') return res.end(JSON.stringify({ id: 'x', path: '/workspace/garden', title: parsed.title }))
     if (req.url === '/workspaces/update') return res.end(JSON.stringify({ id: parsed.id, title: parsed.title }))
+    if (req.url === '/workspaces/skill' || req.url === '/workspaces/plugin') return res.end(JSON.stringify({ ok: true }))
     if (req.url === '/conversations') {
       return res.end(JSON.stringify({ conversations: [{ id: 'a1', title: 'Alice only', cwd: '/workspace/home', messages: 2, source: 'dsh', updated_at: '2026-12-15T08:00:00.000Z' }] }))
     }
@@ -206,6 +214,19 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   assert.match(html, /settings file has an error \(icon\)/)
   assert.match(html, /&#60;Home&#62;/)
   assert.ok(!html.includes('<Home>'))
+  assert.match(html, /Tools and the default specialist/)
+  assert.match(html, /tax-notes/)
+  assert.match(html, /Save skill/)
+  assert.match(html, /Override/)
+  assert.match(html, /household-paperwork/)
+  assert.match(html, /Turn on/)
+  const skillSave = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+    method: 'POST',
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    body: 'action=skill-save&id=22222222-2222-4222-8222-222222222222&name=tax-notes&description=n&body=b',
+    redirect: 'manual',
+  })
+  assert.equal(skillSave.status, 303)
   const json = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, { headers: headers('alice-test@example.com', { accept: 'application/json' }) })
   assert.equal((await json.json()).workspaces[0].path, '/workspace/home')
   const created = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
@@ -222,6 +243,95 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   const index = await fetch(`http://127.0.0.1:${gate.address().port}/m/`, { headers: headers('alice-test@example.com') })
   assert.match(await index.text(), /href="\/m\/workspaces"/)
   assert.equal((await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`)).status, 403)
+})
+
+function skillMd(name, description, body) {
+  return `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`
+}
+
+test('workspace skills override the same name here and not in another workspace (AC-3)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  const catalog = mkdtempSync(join(tmpdir(), 'catalog-'))
+  seedHomeWorkspace(home, root)
+  mkdirSync(join(catalog, 'skills', 'spec-writer'), { recursive: true })
+  writeFileSync(join(catalog, 'skills', 'spec-writer', 'SKILL.md'), skillMd('spec-writer', 'catalog copy', 'from catalog'))
+  mkdirSync(join(home, '.catalog-skills'), { recursive: true })
+  symlinkSync(join(catalog, 'skills', 'spec-writer'), join(home, '.catalog-skills', 'spec-writer'))
+  mkdirSync(join(home, 'skills', 'spec-writer'), { recursive: true })
+  writeFileSync(join(home, 'skills', 'spec-writer', 'SKILL.md'), skillMd('spec-writer', 'person copy', 'from person'))
+  const taxes = createWorkspace({ home, workspaceRoot: root, title: 'Taxes' })
+  const garden = createWorkspace({ home, workspaceRoot: root, title: 'Garden' })
+  assert.equal(existsSync(join(root, 'taxes', '.dsh', 'skills')), true)
+  const saved = saveWorkspaceSkill({
+    home, workspaceRoot: root, catalogDir: catalog, id: taxes.id,
+    name: 'spec-writer', description: 'workspace copy', body: 'from workspace', action: 'save',
+  })
+  assert.equal(saved.layer, 'workspace')
+  const here = winningSkill({ name: 'spec-writer', workspaceDir: join(root, 'taxes'), home, catalogDir: catalog })
+  const there = winningSkill({ name: 'spec-writer', workspaceDir: join(root, 'garden'), home, catalogDir: catalog })
+  assert.equal(here.layer, 'workspace')
+  assert.match(here.body, /from workspace/)
+  assert.equal(there.layer, 'person')
+  assert.match(there.body, /from person/)
+  assert.match(readFileSync(join(home, 'skills', 'spec-writer', 'SKILL.md'), 'utf8'), /from person/)
+  assert.match(readFileSync(join(catalog, 'skills', 'spec-writer', 'SKILL.md'), 'utf8'), /from catalog/)
+  const listed = listWorkspaces({ home, workspaceRoot: root, catalogDir: catalog, conversations: [] })
+  const taxRow = listed.find((w) => w.id === taxes.id)
+  assert.equal(taxRow.workspace_skills[0].name, 'spec-writer')
+  assert.equal(taxRow.inherited_skills.some((s) => s.name === 'spec-writer' && s.layer === 'person'), true)
+  const bad = saveWorkspaceSkill({
+    home, workspaceRoot: root, id: garden.id, name: '../escape', description: 'x', body: 'y', action: 'save',
+  })
+  assert.equal(bad.error, 'bad_request')
+})
+
+test('turning a catalog plugin on copies its skills into that workspace only', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  const catalog = mkdtempSync(join(tmpdir(), 'catalog-'))
+  seedHomeWorkspace(home, root)
+  const plugin = join(catalog, 'plugins', 'household-paperwork')
+  mkdirSync(join(plugin, '.claude-plugin'), { recursive: true })
+  mkdirSync(join(plugin, 'skills', 'paper-notes'), { recursive: true })
+  writeFileSync(join(plugin, '.claude-plugin', 'plugin.json'), '{"name":"household-paperwork"}\n')
+  writeFileSync(join(plugin, 'skills', 'paper-notes', 'SKILL.md'), skillMd('paper-notes', 'plugin skill', 'from plugin'))
+  const taxes = createWorkspace({ home, workspaceRoot: root, title: 'Taxes' })
+  createWorkspace({ home, workspaceRoot: root, title: 'Garden' })
+  const on = setWorkspacePlugin({ home, workspaceRoot: root, catalogDir: catalog, id: taxes.id, plugin: 'household-paperwork', on: true })
+  assert.equal(on.on, true)
+  assert.equal(readManifest(join(root, 'taxes')).manifest.plugins.allow.includes('household-paperwork'), true)
+  assert.equal(existsSync(join(root, 'taxes', '.dsh', 'skills', 'paper-notes', 'SKILL.md')), true)
+  assert.equal(existsSync(join(root, 'garden', '.dsh', 'skills', 'paper-notes', 'SKILL.md')), false)
+  const listed = listWorkspaces({ home, workspaceRoot: root, catalogDir: catalog, conversations: [] })
+  assert.equal(listed.find((w) => w.id === taxes.id).catalog_plugins[0].on, true)
+  const off = setWorkspacePlugin({ home, workspaceRoot: root, catalogDir: catalog, id: taxes.id, plugin: 'household-paperwork', on: false })
+  assert.equal(off.on, false)
+  assert.equal(existsSync(join(root, 'taxes', '.dsh', 'skills', 'paper-notes', 'SKILL.md')), false)
+})
+
+test('userd saves a workspace skill for the asking person only', async () => {
+  const { u, usersDir, started } = person()
+  u.registry.create('alice-test@example.com')
+  u.registry.create('bob-test@example.com')
+  const port = await listen(u.server)
+  closers.push(() => u.server.close())
+  const call = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer t' },
+  })
+  const listed = await (await call('/workspaces/list', { email: 'alice-test@example.com' })).json()
+  const id = listed.workspaces[0].id
+  const saved = await call('/workspaces/skill', {
+    email: 'alice-test@example.com', id, name: 'tax-notes', description: 'notes', body: 'keep totals', action: 'save',
+  })
+  assert.equal(saved.status, 200)
+  const again = await (await call('/workspaces/list', { email: 'alice-test@example.com' })).json()
+  assert.equal(again.workspaces[0].workspace_skills[0].name, 'tax-notes')
+  const bob = await (await call('/workspaces/list', { email: 'bob-test@example.com' })).json()
+  assert.equal((bob.workspaces[0].workspace_skills ?? []).length, 0)
+  assert.deepEqual(started, [])
+  const home = join(usersDir, listed.id, 'workspace', 'home', '.dsh', 'skills', 'tax-notes', 'SKILL.md')
+  assert.match(readFileSync(home, 'utf8'), /keep totals/)
 })
 
 test('conversation page groups by workspace title', () => {

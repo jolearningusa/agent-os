@@ -1,4 +1,4 @@
-// Workspace folders, manifests and DSH registry rows (slice W1).
+// Workspace folders, manifests and DSH registry rows (slices W1 and W2).
 // Spec: docs/dsh_specs/dsh-workspaces-specialists.md
 //
 // A workspace is a folder under the person's /workspace plus a row in
@@ -7,14 +7,17 @@
 // file parses the restricted subset the schema allows.
 import { randomUUID } from 'node:crypto'
 import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
-  renameSync, statSync, writeFileSync,
+  cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
+  renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, normalize, relative, sep } from 'node:path'
 
 export const ICON_MAX_BYTES = 256 * 1024
 export const TITLE_MAX = 80
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
+export const SKILL_NAME = SLUG_RE
+export const SKILL_MAX_BYTES = 64 * 1024
+const PLUGIN_MARK = '.from-plugin'
 const COLOR_RE = /^#[0-9A-Fa-f]{6}$/
 const CATALOG_ICON = /^catalog:([a-z0-9]+(-[a-z0-9]+)*)$/
 const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -260,10 +263,14 @@ export function validateManifest(value) {
   if (value.plugins !== undefined) {
     if (!isPlainObject(value.plugins)) return fail('plugins', 'must be a mapping')
     for (const key of Object.keys(value.plugins)) {
-      if (key !== 'allow') return fail(`plugins.${key}`, 'unknown field')
+      if (key !== 'allow' && key !== 'deny') return fail(`plugins.${key}`, 'unknown field')
     }
     if (value.plugins.allow !== undefined) {
       const err = stringList(value.plugins.allow, 'plugins.allow')
+      if (!err.ok) return err
+    }
+    if (value.plugins.deny !== undefined) {
+      const err = stringList(value.plugins.deny, 'plugins.deny')
       if (!err.ok) return err
     }
   }
@@ -348,9 +355,10 @@ export function dumpManifest(manifest) {
     if (manifest.skills.allow) lines.push(`  allow: ${yamlList(manifest.skills.allow)}`)
     if (manifest.skills.deny) lines.push(`  deny: ${yamlList(manifest.skills.deny)}`)
   }
-  if (manifest.plugins?.allow) {
+  if (manifest.plugins) {
     lines.push('plugins:')
-    lines.push(`  allow: ${yamlList(manifest.plugins.allow)}`)
+    if (manifest.plugins.allow) lines.push(`  allow: ${yamlList(manifest.plugins.allow)}`)
+    if (manifest.plugins.deny) lines.push(`  deny: ${yamlList(manifest.plugins.deny)}`)
   }
   if (manifest.harness_plugins) {
     lines.push('harness_plugins:')
@@ -443,7 +451,7 @@ export function writeRegistry(home, data) {
  * Existing files are left alone.
  */
 export function seedHomeWorkspace(home, workspaceRoot, now = new Date().toISOString()) {
-  mkdirSync(join(workspaceRoot, 'home'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(workspaceRoot, 'home', '.dsh', 'skills'), { recursive: true, mode: 0o700 })
   const id = randomUUID()
   mkdirSync(join(home, 'storages'), { recursive: true })
   const file = join(home, 'storages', 'workspace.json')
@@ -535,6 +543,279 @@ export function loadIcon({ workspaceDir, catalogDir, icon }) {
   return readIconFile(file, workspaceDir)
 }
 
+function skillFile(root, name, { follow = false } = {}) {
+  if (!SKILL_NAME.test(name) || name.length > 64) return undefined
+  const dir = join(root, name)
+  const file = join(dir, 'SKILL.md')
+  if (!existsSync(file)) return undefined
+  try {
+    if (!follow && (!inside(root, dir) || !inside(root, file))) return undefined
+    const st = follow ? statSync(file) : lstatSync(file)
+    if (!st.isFile() || st.size > SKILL_MAX_BYTES) return undefined
+  } catch {
+    return undefined
+  }
+  return file
+}
+
+function parseSkillMd(text, expectedName) {
+  const lines = String(text ?? '').split(/\r?\n/)
+  if (lines[0]?.trim() !== '---') return undefined
+  const fields = {}
+  let end = -1
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === '---') { end = i; break }
+    const colon = lines[i].indexOf(':')
+    if (colon > 0) fields[lines[i].slice(0, colon).trim()] = lines[i].slice(colon + 1).trim().replace(/^['"]|['"]$/g, '')
+  }
+  if (end < 0 || fields.name !== expectedName) return undefined
+  return { name: expectedName, description: fields.description ?? '', body: lines.slice(end + 1).join('\n').trim() }
+}
+
+function readSkill(root, name, opts) {
+  const file = skillFile(root, name, opts)
+  if (!file) return undefined
+  try {
+    return parseSkillMd(readFileSync(file, 'utf8'), name)
+  } catch {
+    return undefined
+  }
+}
+
+function listSkillRoot(root, opts) {
+  if (!root || !existsSync(root)) return []
+  const rows = []
+  let names
+  try { names = readdirSync(root) } catch { return [] }
+  for (const name of names.sort()) {
+    const skill = readSkill(root, name, opts)
+    if (skill) rows.push(skill)
+  }
+  return rows
+}
+
+function dumpSkillMd({ name, description, body }) {
+  const desc = String(description ?? '').replace(/\r?\n/g, ' ').trim()
+  return `---\nname: ${name}\ndescription: ${desc}\n---\n\n${String(body ?? '').trim()}\n`
+}
+
+function skillsDir(workspaceDir) {
+  return join(workspaceDir, '.dsh', 'skills')
+}
+
+function ensureSkillsDir(workspaceDir) {
+  mkdirSync(skillsDir(workspaceDir), { recursive: true, mode: 0o700 })
+}
+
+function pluginManifestOk(pluginDir) {
+  return existsSync(join(pluginDir, '.claude-plugin', 'plugin.json'))
+    || existsSync(join(pluginDir, '.codex-plugin', 'plugin.json'))
+}
+
+export function listCatalogPlugins(catalogDir) {
+  if (!catalogDir) return []
+  const root = join(catalogDir, 'plugins')
+  if (!existsSync(root)) return []
+  const rows = []
+  for (const name of readdirSync(root).sort()) {
+    if (!SKILL_NAME.test(name) || name.length > 64) continue
+    const dir = join(root, name)
+    try {
+      if (!statSync(dir).isDirectory() || !inside(root, dir) || !pluginManifestOk(dir)) continue
+    } catch { continue }
+    rows.push({ name, skills: listSkillRoot(join(dir, 'skills')).map((s) => s.name) })
+  }
+  return rows
+}
+
+export function listInheritedSkills({ home, catalogDir }) {
+  const seen = new Map()
+  for (const skill of listSkillRoot(join(home, '.catalog-skills'), { follow: true })) {
+    seen.set(skill.name, { ...skill, layer: 'catalog' })
+  }
+  for (const skill of listSkillRoot(join(home, 'skills'))) {
+    seen.set(skill.name, { ...skill, layer: 'person' })
+  }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** DSH rank: workspace .dsh/skills (100) beats person (400) beats catalog (600). */
+export function winningSkill({ name, workspaceDir, home, catalogDir }) {
+  const workspace = readSkill(skillsDir(workspaceDir), name)
+  if (workspace) return { ...workspace, layer: 'workspace' }
+  const person = readSkill(join(home, 'skills'), name)
+  if (person) return { ...person, layer: 'person' }
+  const linked = readSkill(join(home, '.catalog-skills'), name, { follow: true })
+  if (linked) return { ...linked, layer: 'catalog' }
+  if (catalogDir) {
+    const catalog = readSkill(join(catalogDir, 'skills'), name)
+    if (catalog) return { ...catalog, layer: 'catalog' }
+  }
+  return undefined
+}
+
+function pluginMarkPath(workspaceDir, skillName) {
+  return join(skillsDir(workspaceDir), skillName, PLUGIN_MARK)
+}
+
+function copySkillTree(srcRoot, destRoot, name) {
+  const src = join(srcRoot, name)
+  const dest = join(destRoot, name)
+  if (!readSkill(srcRoot, name)) return false
+  if (!inside(srcRoot, src)) return false
+  mkdirSync(destRoot, { recursive: true, mode: 0o700 })
+  rmSync(dest, { recursive: true, force: true })
+  cpSync(src, dest, { recursive: true })
+  return true
+}
+
+export function applyWorkspacePlugins({ workspaceDir, catalogDir, manifest }) {
+  ensureSkillsDir(workspaceDir)
+  const allow = new Set((manifest?.plugins?.allow ?? []).filter((name) => SKILL_NAME.test(name)))
+  const deny = new Set((manifest?.plugins?.deny ?? []).filter((name) => SKILL_NAME.test(name)))
+  const wanted = [...allow].filter((name) => !deny.has(name))
+  const dest = skillsDir(workspaceDir)
+  if (existsSync(dest)) {
+    for (const skillName of readdirSync(dest)) {
+      const mark = pluginMarkPath(workspaceDir, skillName)
+      if (!existsSync(mark)) continue
+      let owner = ''
+      try { owner = readFileSync(mark, 'utf8').trim() } catch { owner = '' }
+      if (!wanted.includes(owner)) rmSync(join(dest, skillName), { recursive: true, force: true })
+    }
+  }
+  if (!catalogDir) return
+  const pluginsRoot = join(catalogDir, 'plugins')
+  for (const plugin of wanted) {
+    const pluginDir = join(pluginsRoot, plugin)
+    if (!existsSync(pluginDir) || !inside(pluginsRoot, pluginDir) || !pluginManifestOk(pluginDir)) continue
+    const srcSkills = join(pluginDir, 'skills')
+    for (const skill of listSkillRoot(srcSkills)) {
+      const target = join(dest, skill.name)
+      if (existsSync(target) && !existsSync(pluginMarkPath(workspaceDir, skill.name))) continue
+      if (existsSync(target) && existsSync(pluginMarkPath(workspaceDir, skill.name))) {
+        const owner = readFileSync(pluginMarkPath(workspaceDir, skill.name), 'utf8').trim()
+        if (owner !== plugin) continue
+      }
+      if (!copySkillTree(srcSkills, dest, skill.name)) continue
+      writeFileSync(pluginMarkPath(workspaceDir, skill.name), `${plugin}\n`, { mode: 0o600 })
+    }
+  }
+}
+
+export function applyAllWorkspacePlugins({ home, workspaceRoot, catalogDir }) {
+  const registry = readRegistry(home)
+  const ids = registry.global?.workspaceIds ?? Object.keys(registry.tables?.workspaces ?? {})
+  for (const id of ids) {
+    const rec = registry.tables?.workspaces?.[id]
+    if (!rec || typeof rec.path !== 'string') continue
+    const host = hostDirFor(workspaceRoot, rec.path)
+    if (!host || !existsSync(host)) continue
+    const read = readManifest(host)
+    if (read.error) continue
+    applyWorkspacePlugins({ workspaceDir: host, catalogDir, manifest: read.manifest ?? { plugins: { allow: [] } } })
+  }
+}
+
+function workspaceHost(home, workspaceRoot, id) {
+  if (!WORKSPACE_ID.test(String(id ?? ''))) return { error: 'bad_request', message: 'unknown workspace' }
+  const rec = readRegistry(home).tables?.workspaces?.[id]
+  if (!rec) return { error: 'not_found' }
+  const host = hostDirFor(workspaceRoot, rec.path)
+  if (!host) return { error: 'bad_request', message: 'workspace path is invalid' }
+  mkdirSync(host, { recursive: true, mode: 0o700 })
+  ensureSkillsDir(host)
+  return { rec, host }
+}
+
+function currentManifest(host, rec) {
+  const current = readManifest(host)
+  if (current.error) return { error: 'bad_request', message: 'settings file has an error', path: current.error.path }
+  return { manifest: current.manifest ? { ...current.manifest } : { version: 1, title: rec.title || 'workspace', inherit: 'person' } }
+}
+
+export function saveWorkspaceSkill({ home, workspaceRoot, catalogDir, id, name, description, body, action }) {
+  const found = workspaceHost(home, workspaceRoot, id)
+  if (found.error) return found
+  const skillName = String(name ?? '').trim()
+  if (!SKILL_NAME.test(skillName) || skillName.length > 64) {
+    return { error: 'bad_request', message: 'skill name must be kebab-case', path: 'name' }
+  }
+  const dest = skillsDir(found.host)
+  if (action === 'remove') {
+    const dir = join(dest, skillName)
+    if (existsSync(dir) && inside(dest, dir)) rmSync(dir, { recursive: true, force: true })
+    return { id, name: skillName, removed: true }
+  }
+  if (action === 'override') {
+    const inherited = listInheritedSkills({ home, catalogDir }).find((row) => row.name === skillName)
+    if (!inherited) return { error: 'bad_request', message: 'no inherited skill with that name', path: 'name' }
+    const srcRoot = inherited.layer === 'person' ? join(home, 'skills') : join(home, '.catalog-skills')
+    const srcFile = skillFile(srcRoot, skillName, { follow: inherited.layer !== 'person' })
+    if (!srcFile) return { error: 'bad_request', message: 'could not copy the inherited skill', path: 'name' }
+    mkdirSync(dest, { recursive: true, mode: 0o700 })
+    const target = join(dest, skillName)
+    rmSync(target, { recursive: true, force: true })
+    mkdirSync(target, { recursive: true, mode: 0o700 })
+    writeFileSync(join(target, 'SKILL.md'), readFileSync(srcFile), { mode: 0o600 })
+    const mark = pluginMarkPath(found.host, skillName)
+    if (existsSync(mark)) rmSync(mark, { force: true })
+    return { id, name: skillName, layer: 'workspace' }
+  }
+  if (action !== 'save') return { error: 'bad_request', message: 'unknown skill action' }
+  const text = dumpSkillMd({ name: skillName, description, body })
+  if (Buffer.byteLength(text) > SKILL_MAX_BYTES) {
+    return { error: 'bad_request', message: 'skill is too large', path: 'body' }
+  }
+  const dir = join(dest, skillName)
+  if (existsSync(dir) && !insideOrMissing(dest, dir)) {
+    return { error: 'bad_request', message: 'skill path escapes the workspace', path: 'name' }
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, 'SKILL.md')
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, text, { mode: 0o600 })
+  renameSync(tmp, file)
+  const mark = pluginMarkPath(found.host, skillName)
+  if (existsSync(mark)) rmSync(mark, { force: true })
+  return { id, name: skillName, layer: 'workspace' }
+}
+
+export function setWorkspacePlugin({ home, workspaceRoot, catalogDir, id, plugin, on }) {
+  const found = workspaceHost(home, workspaceRoot, id)
+  if (found.error) return found
+  const pluginName = String(plugin ?? '').trim()
+  if (!SKILL_NAME.test(pluginName) || pluginName.length > 64) {
+    return { error: 'bad_request', message: 'plugin name must be kebab-case', path: 'plugin' }
+  }
+  const known = listCatalogPlugins(catalogDir).some((row) => row.name === pluginName)
+  if (on && !known) return { error: 'bad_request', message: 'unknown catalog plugin', path: 'plugin' }
+  const loaded = currentManifest(found.host, found.rec)
+  if (loaded.error) return loaded
+  const next = loaded.manifest
+  const allow = new Set(next.plugins?.allow ?? [])
+  const deny = new Set(next.plugins?.deny ?? [])
+  if (on) {
+    allow.add(pluginName)
+    deny.delete(pluginName)
+  } else {
+    allow.delete(pluginName)
+    deny.add(pluginName)
+  }
+  next.plugins = { allow: [...allow].sort(), deny: [...deny].sort() }
+  const valid = validateManifest(next)
+  if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
+  writeManifest(found.host, valid.value)
+  applyWorkspacePlugins({ workspaceDir: found.host, catalogDir, manifest: valid.value })
+  found.rec.updatedAt = new Date().toISOString()
+  const registry = readRegistry(home)
+  if (registry.tables?.workspaces?.[id]) {
+    registry.tables.workspaces[id].updatedAt = found.rec.updatedAt
+    writeRegistry(home, registry)
+  }
+  return { id, plugin: pluginName, on: Boolean(on) }
+}
+
 function threadCount(conversations, containerPath) {
   let n = 0
   for (const row of conversations) {
@@ -573,6 +854,8 @@ export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations 
     const title = manifest?.title || rec.title || basename(rec.path) || 'workspace'
     const icon = read.error ? null : (manifest?.icon ?? null)
     const kind = iconKind(icon)
+    const allow = new Set(manifest?.plugins?.allow ?? [])
+    const deny = new Set(manifest?.plugins?.deny ?? [])
     rows.push({
       id,
       title,
@@ -585,6 +868,12 @@ export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations 
       skills: manifest?.skills ?? null,
       plugins: manifest?.plugins ?? null,
       mcp: manifest?.mcp ?? null,
+      workspace_skills: host && existsSync(host) ? listSkillRoot(skillsDir(host)) : [],
+      inherited_skills: listInheritedSkills({ home, catalogDir }),
+      catalog_plugins: listCatalogPlugins(catalogDir).map((plugin) => ({
+        ...plugin,
+        on: allow.has(plugin.name) && !deny.has(plugin.name),
+      })),
       error: read.error ? { path: read.error.path, message: read.error.message } : null,
     })
   }
@@ -613,7 +902,7 @@ export function createWorkspace({ home, workspaceRoot, title, icon, now = new Da
   mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 })
   const slug = uniqueSlug(workspaceRoot, clean)
   const host = join(workspaceRoot, slug)
-  mkdirSync(host, { recursive: true, mode: 0o700 })
+  mkdirSync(join(host, '.dsh', 'skills'), { recursive: true, mode: 0o700 })
   const manifest = { version: 1, title: clean, inherit: 'person' }
   if (icon) manifest.icon = String(icon)
   writeManifest(host, manifest)

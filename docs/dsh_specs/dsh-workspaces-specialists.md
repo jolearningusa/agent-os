@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -15,7 +15,9 @@ plugin-file Path B publishing; `DSH_BUNDLED_SKILL_DIR` switches to
 `.catalog-skills`); amended 2026-12-19 (W5 Discover overlay: catalog index
 only, no fallback registries); amended 2026-12-19 (W1: workspace manifests,
 `/m/workspaces`, icons on gate pages, conversation list grouped by
-workspace, Agent Cloud sidebar entry).
+workspace, Agent Cloud sidebar entry); amended 2026-12-19 (W2 remainder:
+workspace skills and plugins on `/m/workspaces`, AC-3 `.dsh/skills`
+override).
 
 ## Terms
 
@@ -833,6 +835,62 @@ workspace skills or plugins (W2), or put workspace icons in DSH's sidebar
 
   ![Agent Cloud sidebar entry framing /m/?embed=1](img/w1-dsh-agent-cloud-menu.png)
 
+### W2 implementation: workspace skills and plugins (2026-12-19)
+
+Catalog W2 (`/m/catalog`, `catalogd`, unpacker, `.catalog-skills`) is
+already on `main`. This slice is the workspace half of W2, now that W1
+folders exist. It does not render specialists (W3), hide an inherited
+skill inside DSH (W3 `skills.allow` / deny on the preset), or load
+workspace plugin MCP servers, hooks and agents (those rows need the W3
+preset renderer). Tools (`mcp:`) stay read-only on the page until W3.
+
+- **Folders:** creating a workspace, and seeding Home, also creates
+  `<ws>/.dsh/skills/`. DSH already reads that folder as the project skill
+  root (rank 100).
+- **List:** `POST /workspaces/list` adds, for each workspace,
+  `workspace_skills` (name and description from `.dsh/skills`),
+  `inherited_skills` (person `<home>/skills` and enabled catalog links in
+  `<home>/.catalog-skills`), `catalog_plugins` (folders under
+  `<catalog>/plugins` with a Claude or Codex plugin manifest), and the
+  manifest `skills` / `plugins` maps. Listing still never starts a
+  container.
+- **Workspace skill:** `POST /workspaces/skill {email, id, name,
+  description, body, action}` with `action` `save` or `remove`. `save`
+  writes `<ws>/.dsh/skills/<name>/SKILL.md` (`name` kebab-case, equal to
+  the folder, at most 64 KiB). `remove` deletes that folder. Names that
+  are not kebab-case, paths that escape the workspace, and writes through
+  a symlink are refused.
+- **Override (AC-3):** `action: override` copies an inherited skill of
+  that name into `.dsh/skills`. The copy wins in threads of that
+  workspace and not in other workspaces, because DSH ranks project skills
+  above person (400) and catalog (600). The catalog and person copies stay
+  unchanged.
+- **Plugins:** `POST /workspaces/plugin {email, id, plugin, on}`. On adds
+  the kebab-case name to `plugins.allow` and copies that plugin's valid
+  skills into `.dsh/skills`, without overwriting a workspace skill that
+  is already there. Off removes the name from `plugins.allow` and deletes
+  skill folders this slice copied for that plugin, unless the person later
+  saved that skill as a workspace skill. `plugins.deny` is accepted in the
+  manifest. Plugin MCP, hooks and agents are recorded in the allow list
+  and applied when W3 renders presets.
+- **Page:** `/m/workspaces` shows, on each card, the workspace skills
+  with add/save/remove, inherited skills with Override, and catalog
+  plugins with Turn on / Turn off. Forms stay same-origin. Skill and
+  plugin text is HTML-escaped. The default specialist stays read-only.
+- **Apply on start:** before a person's container starts, `userd`
+  re-applies each workspace's `plugins.allow` so a catalog update reaches
+  `.dsh/skills`.
+- **Invalid skill or plugin name:** the write is refused; the previous
+  files stay.
+
+  ![Manage index linking to workspaces](img/w2-manage-index.png)
+
+  ![Workspaces page with skills, an override, and a plugin turned on](img/w2-workspaces.png)
+
+  ![Household taxes workspace card with tax-notes, spec-writer override, and household-paperwork on](img/w2-workspaces-taxes.png)
+
+  ![Conversation list grouped by workspace](img/w2-conversations.png)
+
 ## Specialists (one per thread)
 
 ### What a specialist is
@@ -1146,7 +1204,7 @@ host: ~/agent-os-data/
 # In agent-os:
 node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
 node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
-node --test docker/platform/workspaces.test.mjs     # AC-4, W1 grouping, icons
+node --test docker/platform/workspaces.test.mjs     # AC-3, AC-4, W1 grouping, icons, W2 skills and plugins
 node --test docker/platform/dsh-catalog.test.mjs   # AC-17 profile load and forwarder
 python3 -m unittest tests.test_dsh_docker.DshDiscoverOverlayTest  # W5 overlay
 make check                                              # runs the platform Node tests too
@@ -1172,7 +1230,7 @@ Path B publishing are on `main`. This change points
 |---|---|---|
 | W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only. W2 then points `DSH_BUNDLED_SKILL_DIR` at `.catalog-skills` (AC-1, AC-2) | No |
 | W1 | Workspaces as projects: manifest schema, Workspaces page (`/m/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
-| W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` (service source, tests, and CI in `jolearningusa/llm-agents`, consumed via the `llm-agents` submodule pin and wired as an inline Docker service in `agent-os` later only if needed) + separate Catalog page (`/m/catalog` in `access-gate`): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-3, AC-8, AC-12, AC-13, AC-14) | No |
+| W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` (service source, tests, and CI in `jolearningusa/llm-agents`, consumed via the `llm-agents` submodule pin and wired as an inline Docker service in `agent-os` later only if needed) + separate Catalog page (`/m/catalog` in `access-gate`): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-8, AC-12, AC-13, AC-14). After W1: workspace skills and plugins on `/m/workspaces`, `.dsh/skills` override (AC-3) | No |
 | W3 | Specialists: schema, Specialists page (`/m/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
 | W5 | Harness plugins: `catalog/harness-plugins/` and `harness-plugins.json` in llm-agents, `gen-harness-index` with CI validation, index served by `catalogd`, overlay that enables Discover with our index only and no fallback registries (AC-15, AC-16); local npm registry only if a non-git harness plugin is adopted | No |
