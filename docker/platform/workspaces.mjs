@@ -982,7 +982,7 @@ export function createWorkspace({ home, workspaceRoot, title, icon, now = new Da
   return { id, title: clean, path: `/workspace/${slug}`, icon: manifest.icon ?? null }
 }
 
-export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, default_specialist, mcp_allow }) {
+export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, default_specialist, mcp_allow, hasDefaultSpecialist }) {
   if (!WORKSPACE_ID.test(String(id ?? ''))) return { error: 'bad_request', message: 'unknown workspace' }
   const registry = readRegistry(home)
   const rec = registry.tables?.workspaces?.[id]
@@ -1017,6 +1017,9 @@ export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, d
     if (!name) delete next.specialists.default
     else if (!SLUG_RE.test(name) || name.length > 80) {
       return { error: 'bad_request', message: 'default specialist must be kebab-case', path: 'specialists.default' }
+    } else if (!hasDefaultSpecialist?.(name)) {
+      return { error: 'bad_request', message: 'default specialist must belong to this workspace',
+        path: 'specialists.default' }
     } else next.specialists.default = name
     if (!next.specialists.default && !(next.specialists.items ?? []).length) delete next.specialists
   }

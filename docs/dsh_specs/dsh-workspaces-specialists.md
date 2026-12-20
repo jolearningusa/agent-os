@@ -925,7 +925,9 @@ workspace, and workspace icons in DSH's sidebar.
   person or workspace specialist of the same fields.
 - **Workspace default and tools:** `POST /workspaces/update` also accepts
   `default_specialist` and `mcp_allow`. `/m/workspaces` edits both. An
-  empty default means the person default.
+  empty default means the person default. A non-empty default must resolve to
+  a valid specialist in that workspace, including a catalog specialist
+  referenced by its manifest. Invalid selections do not change the workspace.
 - **Render:** before a person's container starts, and after each
   specialist or workspace write, `userd` writes
   `<home>/agent-os-specialists.patch.yml`. The entrypoint passes that file
@@ -966,6 +968,8 @@ workspace, and workspace icons in DSH's sidebar.
 - **Invalid specialist file:** the file is skipped; the Specialists page
   shows "settings file has an error" and the field path; the previous
   rendered patch stays if the whole render fails.
+- If the configured default is missing, invalid, or absent from the rendered
+  presets, omit the registry override so DSH uses its existing default.
 - **Apply on start:** a specialist or default change applies the next
   time that person's container starts, the same way W2 skill switches do.
   A running thread keeps the composition it started with.

@@ -26,9 +26,9 @@ import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
 import {
   applyAllWorkspacePlugins, createWorkspace, listWorkspaces, saveWorkspaceSkill,
-  seedHomeWorkspace, setWorkspacePlugin, updateWorkspace, workspaceIcon, workspaceRootOf,
+  seedHomeWorkspace, setWorkspacePlugin, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
-import { listSpecialists, saveSpecialist, writeSpecialistsPatch } from './specialists.mjs'
+import { listSpecialists, saveSpecialist, updateWorkspaceSpecialistSettings, writeSpecialistsPatch } from './specialists.mjs'
 
 const env = (name, fallback) => {
   const value = process.env[name] ?? fallback
@@ -566,7 +566,8 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const who = personHome(email)
     if (who.error) return who
     if (!who.id) return { error: 'no_workspace' }
-    const out = updateWorkspace({
+    const out = updateWorkspaceSpecialistSettings({
+      catalogDir: cfg.catalogDir,
       home: homeOf(who.id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
       id: fields.id,
