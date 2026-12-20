@@ -76,6 +76,18 @@ if [ -n "${DSH_CATALOG_PATCH:-}" ] && [ -s "$DSH_CATALOG_PATCH" ]; then
   catalog_patch="$DSH_CATALOG_PATCH"
   echo "dsh-entrypoint: catalog plugins patch ${catalog_patch}" >&2
 fi
+# W5: turn Discover on with the catalog index only. Applied whenever the
+# catalog is mounted, even when plugins.patch.yml is empty.
+discover_patch=""
+if [ -n "${DSH_CATALOG_PATCH:-}" ] || [ -n "${DSH_BUNDLED_SKILL_DIR:-}" ]; then
+  discover_patch="${DSH_DISCOVER_PATCH:-/usr/local/lib/platform/discover.patch.yml}"
+  if [ -s "$discover_patch" ]; then
+    echo "dsh-entrypoint: discover overlay ${discover_patch}" >&2
+  else
+    echo "dsh-entrypoint: discover overlay missing; starting without Discover" >&2
+    discover_patch=""
+  fi
+fi
 # @jolearningusa/dsh-catalog, when the mounted catalog checkout has it.
 # The prepare step may read DSH_CATALOG_TOKEN_FILE and delete it. It does not
 # read CATALOGD_TOKEN. Unset that variable before DSH starts so the plugin
@@ -107,6 +119,7 @@ exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   ${launcher_patch:+--patch "$launcher_patch"} \
   ${catalog_patch:+--patch "$catalog_patch"} \
   ${catalog_plugin_patch:+--patch "$catalog_plugin_patch"} \
+  ${discover_patch:+--patch "$discover_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"

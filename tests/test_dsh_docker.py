@@ -186,5 +186,43 @@ class DshAgentCloudBrandTest(unittest.TestCase):
         self.assertIn('DSH_CLIENT_TITLE="${DSH_CLIENT_TITLE}"', text[:build])
 
 
+DISCOVER_PATCH = ROOT / "docker" / "platform" / "discover.patch.yml"
+CATALOG_INDEX = "http://catalogd:8075/index.json"
+
+
+class DshDiscoverOverlayTest(unittest.TestCase):
+    """W5 Discover overlay (docs/dsh_specs/dsh-workspaces-specialists.md)."""
+
+    def test_overlay_locks_the_catalog_index_and_clears_fallback_registries(self):
+        text = DISCOVER_PATCH.read_text(encoding="utf-8")
+        self.assertIn("id: plugin-market", text)
+        self.assertIn("name: '@deepseek-ai/dsh-plugin-market'", text)
+        self.assertIn("id: ui-plugin-market", text)
+        self.assertIn(f"- {CATALOG_INDEX}", text)
+        self.assertEqual(text.count(CATALOG_INDEX), 1)
+        self.assertIn("fallbackRegistries: []", text)
+        self.assertNotIn("npmmirror", text)
+        self.assertIn("- jsdelivr", text)
+        self.assertIn("- unpkg", text)
+        self.assertNotIn("https://", text)
+
+    def test_entrypoint_applies_the_overlay_when_the_catalog_is_mounted(self):
+        text = ENTRYPOINT.read_text(encoding="utf-8")
+        self.assertIn("discover.patch.yml", text)
+        self.assertIn("DSH_CATALOG_PATCH", text)
+        self.assertIn('${discover_patch:+--patch "$discover_patch"}', text)
+        self.assertLess(
+            text.index('${catalog_plugin_patch:+--patch "$catalog_plugin_patch"}'),
+            text.index('${discover_patch:+--patch "$discover_patch"}'),
+        )
+
+    def test_image_copies_the_discover_overlay(self):
+        text = DOCKERFILE.read_text(encoding="utf-8")
+        self.assertIn(
+            "COPY --chmod=0644 docker/platform/discover.patch.yml /usr/local/lib/platform/discover.patch.yml",
+            text,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
