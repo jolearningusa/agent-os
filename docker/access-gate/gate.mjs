@@ -270,6 +270,12 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     async updateWorkspace(email, fields) {
       return call('POST', '/workspaces/update', { email, ...fields })
     },
+    async saveWorkspaceSkill(email, fields) {
+      return call('POST', '/workspaces/skill', { email, ...fields })
+    },
+    async setWorkspacePlugin(email, fields) {
+      return call('POST', '/workspaces/plugin', { email, ...fields })
+    },
     async workspaceIcon(email, id) {
       const res = await fetchImpl(`${cfg.userdUrl}/workspaces/icon`, {
         method: 'POST',
@@ -397,6 +403,41 @@ function workspacesPage(req, res, workspaces, notice = '') {
   const embed = embedded(req)
   const self = embed ? '/m/workspaces?embed=1' : '/m/workspaces'
   const embedField = embed ? '<input type="hidden" name="embed" value="1">' : ''
+  const skillBlock = (ws) => {
+    const local = Array.isArray(ws.workspace_skills) ? ws.workspace_skills : []
+    const inherited = Array.isArray(ws.inherited_skills) ? ws.inherited_skills : []
+    const localNames = new Set(local.map((s) => s.name))
+    const localRows = local.length
+      ? local.map((skill) => `<li><div><span class="name">${escapeHtml(skill.name)}</span><p class="d">${escapeHtml(skill.description ?? '')}</p></div>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="skill-remove"><input type="hidden" name="id" value="${escapeHtml(ws.id)}"><input type="hidden" name="name" value="${escapeHtml(skill.name)}"><button type="submit">Remove</button></form></li>`).join('\n')
+      : '<p class="none">No workspace skills yet. A skill saved here wins over the same name from you or the catalog, in this workspace only.</p>'
+    const inheritedRows = inherited.length
+      ? inherited.map((skill) => {
+        const over = localNames.has(skill.name)
+        const action = over
+          ? '<span class="fixed">Overridden here</span>'
+          : `<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="skill-override"><input type="hidden" name="id" value="${escapeHtml(ws.id)}"><input type="hidden" name="name" value="${escapeHtml(skill.name)}"><button type="submit">Override</button></form>`
+        return `<li><div><span class="name">${escapeHtml(skill.name)}</span><span class="slug">${escapeHtml(skill.layer ?? '')}</span><p class="d">${escapeHtml(skill.description ?? '')}</p></div><div class="a">${action}</div></li>`
+      }).join('\n')
+      : '<p class="none">No inherited skills listed. Turn catalog skills on from Skills, MCP &amp; plugins.</p>'
+    return `<section class="skills"><h3>Workspace skills</h3><ul>${localRows}</ul>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="skill-save"><input type="hidden" name="id" value="${escapeHtml(ws.id)}">
+<label>Name <input name="name" maxlength="64" required placeholder="tax-notes"></label>
+<label>Description <input name="description" maxlength="200" placeholder="What this skill is for"></label>
+<label>Instructions <textarea name="body" rows="4" maxlength="60000" placeholder="How the agent should use this skill in this workspace"></textarea></label>
+<button type="submit">Save skill</button></form>
+<h3>Inherited skills</h3><ul>${inheritedRows}</ul></section>`
+  }
+  const pluginBlock = (ws) => {
+    const plugins = Array.isArray(ws.catalog_plugins) ? ws.catalog_plugins : []
+    if (plugins.length === 0) return '<section class="skills"><h3>Plugins</h3><p class="none">No catalog plugins installed yet.</p></section>'
+    const rows = plugins.map((plugin) => {
+      const on = plugin.on === true
+      return `<li><div><span class="name">${escapeHtml(plugin.name)}</span><p class="d">${escapeHtml((plugin.skills ?? []).join(', ') || 'No skills in this plugin')}</p></div>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="plugin"><input type="hidden" name="id" value="${escapeHtml(ws.id)}"><input type="hidden" name="plugin" value="${escapeHtml(plugin.name)}"><input type="hidden" name="on" value="${on ? 0 : 1}"><span class="state ${on ? 'on' : 'off'}">${on ? 'On' : 'Off'}</span><button type="submit">${on ? 'Turn off' : 'Turn on'}</button></form></li>`
+    }).join('\n')
+    return `<section class="skills"><h3>Plugins</h3><p class="blurb">Turning a plugin on copies its skills into this workspace. MCP servers and hooks from the plugin apply with specialists in a later slice.</p><ul>${rows}</ul></section>`
+  }
   const cards = workspaces.length === 0
     ? '<p class="empty">No workspaces yet. Create one below. Opening Agent Cloud also makes Home for a new person.</p>'
     : workspaces.map((ws) => {
@@ -404,6 +445,7 @@ function workspacesPage(req, res, workspaces, notice = '') {
         ? `<p class="err">settings file has an error${ws.error.path ? ` (${escapeHtml(ws.error.path)})` : ''}</p>`
         : ''
       const specialist = ws.default_specialist ? escapeHtml(ws.default_specialist) : 'person default'
+      const extras = ws.error ? '' : `${skillBlock(ws)}${pluginBlock(ws)}`
       return `<article class="card"${ws.color ? ` style="border-color:${escapeHtml(ws.color)}"` : ''}>
 <div class="top">${iconHtml(ws, embed)}<div><h2>${escapeHtml(ws.title)}</h2><p class="sub">${Number(ws.threads) || 0} ${(Number(ws.threads) || 0) === 1 ? 'thread' : 'threads'} · default specialist: ${specialist}</p></div></div>
 ${err}
@@ -412,7 +454,8 @@ ${err}
 <label>Icon <input name="icon" value="${escapeHtml(ws.icon ?? '')}" maxlength="200" placeholder="emoji, icons/file.png, or catalog:name"></label>
 <label>Color <input name="color" value="${escapeHtml(ws.color ?? '')}" maxlength="7" placeholder="#2f6f4f"></label>
 <button type="submit">Save</button></form>
-<p class="later">Skills, plugins and tools for this workspace are edited in a later slice.</p>
+${extras}
+<p class="later">Tools and the default specialist for this workspace are edited in a later slice.</p>
 </article>`
     }).join('\n')
   res.writeHead(200, {
@@ -431,8 +474,12 @@ a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-s
 .top{display:flex;gap:.7rem;align-items:center}.top h2{margin:0;font-size:1.1rem}.ico{width:1.6rem;height:1.6rem;object-fit:contain;font-size:1.4rem}
 label{display:block;margin:.45rem 0;color:#59636e;font-size:.85rem}input{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}
 button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;background:#1f2328;color:#fff;font:inherit}
-.err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty{color:#59636e}.notice{background:#ecfdf3;padding:.6rem .8rem;border-radius:.4rem}</style></head>
-<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon and color are saved in each workspace's settings file.</p></div>
+.err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty,.none,.blurb{color:#59636e}.notice{background:#ecfdf3;padding:.6rem .8rem;border-radius:.4rem}
+.skills{margin-top:1rem;border-top:1px solid #eef0f2;padding-top:.8rem}.skills h3{font-size:.95rem;margin:.6rem 0 .4rem}
+.skills ul{list-style:none;margin:0;padding:0}.skills li{display:flex;justify-content:space-between;gap:.8rem;align-items:flex-start;padding:.45rem 0;border-bottom:1px solid #f3f4f6}
+.name{font-weight:600}.slug{margin-left:.4rem;font-size:.75rem;color:#59636e}.d{margin:.15rem 0 0;color:#59636e;font-size:.85rem}
+.state{margin-right:.4rem;font-size:.8rem}.state.on{color:#116329}.state.off{color:#59636e}textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}</style></head>
+<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, skills and plugins are saved in each workspace.</p></div>
 ${manageNav(embed, '/m/workspaces')}</header>
 ${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
 ${cards}
@@ -472,7 +519,7 @@ async function handleWorkspaces(req, res, email, router) {
   if (req.method !== 'GET' && req.method !== 'POST') return send(405, 'Method not allowed')
   if (req.method === 'POST') {
     if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the workspaces page.')
-    const raw = await readSmallBody(req, 65536)
+    const raw = await readSmallBody(req, 80 * 1024)
     const form = new URLSearchParams(raw)
     const action = form.get('action') || ''
     const embed = form.get('embed') === '1' || embedded(req)
@@ -494,6 +541,27 @@ async function handleWorkspaces(req, res, email, router) {
           color: (form.get('color') ?? '').trim(),
         })
         if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the workspace.')
+      } else if (action === 'skill-save' || action === 'skill-remove' || action === 'skill-override') {
+        const id = form.get('id') ?? ''
+        if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
+        const skillAction = action === 'skill-save' ? 'save' : action === 'skill-remove' ? 'remove' : 'override'
+        const got = await router.saveWorkspaceSkill(email, {
+          id,
+          name: (form.get('name') ?? '').trim(),
+          description: (form.get('description') ?? '').trim(),
+          body: form.get('body') ?? '',
+          action: skillAction,
+        })
+        if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the skill.')
+      } else if (action === 'plugin') {
+        const id = form.get('id') ?? ''
+        if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
+        const got = await router.setWorkspacePlugin(email, {
+          id,
+          plugin: (form.get('plugin') ?? '').trim(),
+          on: form.get('on') === '1',
+        })
+        if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the plugin.')
       } else {
         return send(400, 'Bad request')
       }
@@ -1141,7 +1209,7 @@ async function handleCatalog(req, res, email, router, catalog) {
 /** Our own pages; DSH has no route under /m, and the gate never passes one to it. */
 export const MANAGE_PAGES = [
   ['/m/conversations', 'Conversations', 'Every conversation you had in Agent Cloud, grouped by workspace.'],
-  ['/m/workspaces', 'Workspaces', 'Create and edit projects: title, icon, color, and thread counts.'],
+  ['/m/workspaces', 'Workspaces', 'Create and edit projects: title, icon, color, skills, plugins, and thread counts.'],
   ['/m/catalog', 'Skills, MCP & plugins', 'What the platform catalog offers your agents, and which skills are on for you.'],
 ]
 

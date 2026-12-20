@@ -24,8 +24,8 @@ import { dockerClient } from './docker-api.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
 import {
-  createWorkspace, listWorkspaces, seedHomeWorkspace, updateWorkspace,
-  workspaceIcon, workspaceRootOf,
+  applyAllWorkspacePlugins, createWorkspace, listWorkspaces, saveWorkspaceSkill,
+  seedHomeWorkspace, setWorkspacePlugin, updateWorkspace, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
 
 const env = (name, fallback) => {
@@ -430,6 +430,11 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const name = containerName(id)
     if (await docker.inspectContainer(name)) await docker.removeContainer(name)
     if (catalogOn()) await refreshCatalogSkills(id)
+    applyAllWorkspacePlugins({
+      home: homeOf(id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, id),
+      catalogDir: cfg.catalogDir,
+    })
     await docker.createContainer(name, containerConfig(id))
     await docker.startContainer(name)
     await attachShared(id)
@@ -546,6 +551,36 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       title: fields.title,
       icon: fields.icon,
       color: fields.color,
+    })
+  }
+
+  function skillOf(email, fields) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'no_workspace' }
+    return saveWorkspaceSkill({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      catalogDir: cfg.catalogDir,
+      id: fields.id,
+      name: fields.name,
+      description: fields.description,
+      body: fields.body,
+      action: fields.action,
+    })
+  }
+
+  function pluginOf(email, fields) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'no_workspace' }
+    return setWorkspacePlugin({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      catalogDir: cfg.catalogDir,
+      id: fields.id,
+      plugin: fields.plugin,
+      on: fields.on === true || fields.on === 1 || fields.on === '1',
     })
   }
 
@@ -669,6 +704,18 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       if (req.method === 'POST' && url.pathname === '/workspaces/update') {
         const body = JSON.parse((await readBody(req)) || '{}')
         const out = updateWorkspaceOf(body.email, body)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/workspaces/skill') {
+        const body = JSON.parse((await readBody(req, 80 * 1024)) || '{}')
+        const out = skillOf(body.email, body)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/workspaces/plugin') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = pluginOf(body.email, body)
         const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
         return sendJson(res, status, out)
       }
