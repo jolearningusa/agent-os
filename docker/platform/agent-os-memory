@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stdio MCP entry for layered memory. Spec: docs/dsh_specs/dsh-workspaces-specialists.md (W6).
+exec node /usr/local/lib/platform/agent-os-memory.mjs "$@"

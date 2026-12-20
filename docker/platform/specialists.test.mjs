@@ -215,6 +215,8 @@ test('workspace plugin MCP, hooks and catalog tools render on the preset', () =>
   })
   const patch = readFileSync(join(home, 'agent-os-specialists.patch.yml'), 'utf8')
   assert.match(patch, /agent-os-memory/)
+  assert.match(patch, /--workspace/)
+  assert.match(patch, /\/workspace\/household-taxes-2026/)
   assert.match(patch, /paper-mcp/)
   assert.match(patch, /dsh-hooks-claude-code/)
   assert.match(patch, /plugin-household-paperwork--filer/)

@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills + W3 specialists + W4 delegation) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills + W3 specialists + W4 delegation + W6 layered memory) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -18,7 +18,7 @@ only, no fallback registries); amended 2026-12-19 (W1: workspace manifests,
 workspace, Agent Cloud sidebar entry); amended 2026-12-19 (W2 remainder:
 workspace skills and plugins on `/m/workspaces`, AC-3 `.dsh/skills`
 override); amended 2026-12-19 (W3: specialist schema, `/m/specialists`,
-preset rendering, workspace default specialist, AC-5, AC-9); amended 2026-12-19 (W4: delegation limits, nested sub-agent rows, specialist names on the conversation list, preset picker filtered by workspace, workspace icons in DSH's sidebar, AC-6, AC-7).
+preset rendering, workspace default specialist, AC-5, AC-9); amended 2026-12-19 (W4: delegation limits, nested sub-agent rows, specialist names on the conversation list, preset picker filtered by workspace, workspace icons in DSH's sidebar, AC-6, AC-7); amended 2026-12-19 (W6: `agent-os-memory` MCP server, layered person/workspace/thread memory, AC-10).
 
 ## Terms
 
@@ -1029,6 +1029,59 @@ gaps left after W3. W6 still owns layered memory (AC-10).
 
   ![Conversation list with specialist names and a nested sub-agent](img/w4-conversations.png)
 
+### W6 implementation: agent-os-memory and layered memory (2026-12-19)
+
+W6 is one releasable slice. It adds the `agent-os-memory` MCP server and
+the person / workspace / thread memory layers (AC-10). It does not add a
+new management page. People still turn the tool on by listing `memory`
+in a workspace or specialist Tools field.
+
+- **Server:** `docker/platform/agent-os-memory.mjs` is a stdio MCP server
+  with no extra packages. The DSH image installs it as
+  `/usr/local/bin/agent-os-memory`. Tools: `memory_read`, `memory_write`,
+  `memory_search`. Notes are Markdown files named `<kebab-case>.md`, at
+  most 64 KiB. Names that are not kebab-case, paths that escape the
+  layer folder, and writes through a symlink are refused.
+- **Layers:**
+  - `person` reads and writes `<home>/memory/`. `--home` defaults to
+    `DSH_HOME` (`/data/dsh-home` in the container).
+  - `workspace` reads and writes `<ws>/.agent-os/memory/` for the
+    workspace path the specialist step bound. The model cannot pass a
+    different workspace path.
+  - `thread` is not a folder. `memory_write` returns the note so it stays
+    in that thread's session log. `memory_read` and `memory_search` with
+    scope `thread` tell the model those notes are already in this
+    conversation.
+- **Bind the workspace (AC-10):** when the renderer loads the `memory`
+  tool it appends `--home /data/dsh-home` and, for a workspace
+  specialist, `--workspace` set to that workspace's container path
+  (`/workspace/<slug>`). A person specialist (`me--…`) gets
+  `--workspace-from-cwd` instead, because the same preset can run in
+  more than one workspace. The server then takes the workspace from the
+  process working directory only when that directory is `/workspace` or
+  a folder under `/workspace`. A workspace write with no bound workspace
+  is refused. A write never lands in another workspace's
+  `.agent-os/memory/`.
+- **Catalog definition:** `catalog/mcp/memory.json` in llm-agents is the
+  long-term catalog entry (`command: agent-os-memory`). Until that file
+  is in the fetched catalog, the renderer uses the built-in definition
+  in `docker/platform/memory.mcp.json`. `/m/workspaces` lists `memory`
+  among catalog tools even when the catalog folder has no MCP files.
+- **Folders:** creating a person makes `<home>/memory/`. Creating a
+  workspace, and seeding Home, makes `<ws>/.agent-os/memory/`.
+- **Read and search:** omitting `scope` on read or search looks at
+  person and workspace notes. Writes require `scope` `person`,
+  `workspace`, or `thread`.
+- **Pages:** `/m/workspaces` and `/m/specialists` say that `memory` is
+  the layered memory tool. Catalog, conversations, and the manage index
+  stay as they were.
+
+  ![Manage index](img/w6-manage-index.png)
+
+  ![Workspaces page naming the memory tool](img/w6-workspaces.png)
+
+  ![Specialists page naming the memory tool](img/w6-specialists.png)
+
 ## Specialists (one per thread)
 
 ### What a specialist is
@@ -1122,7 +1175,8 @@ small MCP server, `agent-os-memory`, shipped in the DSH image, which exposes
 | `thread` | Not a folder: the session log itself | That thread |
 
 The specialist step passes the current workspace path as an argument, so a
-thread can never write into another workspace's memory. Other tools that need
+thread can never write into another workspace's memory. W6 implements that
+server, the bound workspace path, and AC-10. Other tools that need
 the same layering (for example a notes or tasks tool) follow this pattern: an
 MCP server in the image, a definition in the catalog, scoped folders per
 person and per workspace.
@@ -1347,6 +1401,7 @@ node --test docker/platform/conversations.test.mjs  # AC-7 grouping, specialist 
 node --test docker/platform/delegation.test.mjs     # AC-6 limits and AC-7 nesting reader
 node --test docker/platform/workspaces.test.mjs     # AC-3, AC-4, W1 grouping, icons, W2 skills and plugins
 node --test docker/platform/dsh-catalog.test.mjs   # AC-17 profile load and forwarder
+node --test docker/platform/memory.test.mjs        # AC-10 layered memory
 python3 -m unittest tests.test_dsh_docker.DshDiscoverOverlayTest  # W5 overlay
 make check                                              # runs the platform Node tests too
 

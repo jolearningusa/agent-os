@@ -3,7 +3,8 @@
 import {
   existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   SKILL_NAME, hostDirFor, inside, listCatalogPlugins, listInheritedSkills,
   parseManifestYaml, readManifest, readRegistry, updateWorkspace, writeManifest,
@@ -465,13 +466,32 @@ function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined }
 }
 
+function builtinMemoryFile() {
+  return join(dirname(fileURLToPath(import.meta.url)), 'memory.mcp.json')
+}
+
 function catalogMcpFile(catalogDir, name) {
-  if (!catalogDir || !SKILL_NAME.test(name)) return undefined
-  const candidates = [
-    join(catalogDir, 'mcp', `${name}.json`),
-    join(catalogDir, 'repo', 'catalog', 'mcp', `${name}.json`),
-  ]
-  return candidates.find((file) => existsSync(file))
+  if (!SKILL_NAME.test(name)) return undefined
+  if (catalogDir) {
+    const candidates = [
+      join(catalogDir, 'mcp', `${name}.json`),
+      join(catalogDir, 'repo', 'catalog', 'mcp', `${name}.json`),
+    ]
+    const found = candidates.find((file) => existsSync(file))
+    if (found) return found
+  }
+  if (name === 'memory' && existsSync(builtinMemoryFile())) return builtinMemoryFile()
+  return undefined
+}
+
+function bindMemoryConfig(cfg, workspace) {
+  if (!cfg || typeof cfg.command !== 'string') return cfg
+  const command = cfg.command.trim()
+  if (command !== 'agent-os-memory' && !command.endsWith('/agent-os-memory')) return cfg
+  const args = ['--home', '/data/dsh-home']
+  if (workspace?.path) args.push('--workspace', workspace.path)
+  else args.push('--workspace-from-cwd')
+  return { ...cfg, command: 'agent-os-memory', args }
 }
 
 function mcpClientConfig(name, spec) {
@@ -504,12 +524,12 @@ function mcpClientConfig(name, spec) {
   return undefined
 }
 
-function catalogMcpRows(catalogDir, names, prefix) {
+function catalogMcpRows(catalogDir, names, prefix, workspace) {
   const rows = []
   for (const name of names) {
     const file = catalogMcpFile(catalogDir, name)
     if (!file) continue
-    const cfg = mcpClientConfig(name, readJson(file))
+    const cfg = bindMemoryConfig(mcpClientConfig(name, readJson(file)), workspace)
     if (!cfg) continue
     rows.push({
       id: `${prefix}-mcp-${name}`,
@@ -745,7 +765,7 @@ function presetFor({ spec, workspace, home, catalogDir, listed }) {
   const plugins = pluginAllow.filter((name) => !pluginDeny.has(name))
   const prefix = id
   const mcpRows = [
-    ...catalogMcpRows(catalogDir, mcpNames, prefix),
+    ...catalogMcpRows(catalogDir, mcpNames, prefix, workspace),
     ...plugins.flatMap((plugin) => pluginMcpRows(catalogDir, plugin, prefix)),
   ]
   const hookRows = plugins.flatMap((plugin) => pluginHookRows(catalogDir, plugin, prefix))
@@ -868,12 +888,13 @@ export function writeSpecialistsPatch({ home, workspaceRoot, catalogDir }) {
 }
 
 export function listCatalogMcp(catalogDir) {
-  const names = new Set()
-  if (!catalogDir) return []
-  for (const dir of [join(catalogDir, 'mcp'), join(catalogDir, 'repo', 'catalog', 'mcp')]) {
-    if (!existsSync(dir)) continue
-    for (const file of readdirSync(dir)) {
-      if (file.endsWith('.json') && SKILL_NAME.test(file.slice(0, -5))) names.add(file.slice(0, -5))
+  const names = new Set(['memory'])
+  if (catalogDir) {
+    for (const dir of [join(catalogDir, 'mcp'), join(catalogDir, 'repo', 'catalog', 'mcp')]) {
+      if (!existsSync(dir)) continue
+      for (const file of readdirSync(dir)) {
+        if (file.endsWith('.json') && SKILL_NAME.test(file.slice(0, -5))) names.add(file.slice(0, -5))
+      }
     }
   }
   return [...names].sort()

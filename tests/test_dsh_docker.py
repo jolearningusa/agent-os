@@ -241,6 +241,9 @@ class DshDiscoverOverlayTest(unittest.TestCase):
         self.assertIn("docker/platform/specialists.mjs", text)
         self.assertIn("docker/platform/delegation.mjs", text)
         self.assertIn("docker/platform/workspace-icons.mjs", text)
+        self.assertIn("docker/platform/agent-os-memory.mjs", text)
+        self.assertIn("docker/platform/memory.mcp.json", text)
+        self.assertIn("/usr/local/bin/agent-os-memory", text)
 
 
 if __name__ == "__main__":
