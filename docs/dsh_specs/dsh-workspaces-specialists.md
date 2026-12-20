@@ -887,7 +887,9 @@ preset renderer). Tools (`mcp:`) stay read-only on the page until W3.
 
   ![Workspaces page with skills, an override, and a plugin turned on](img/w2-workspaces.png)
 
-  ![Conversation list still grouped, with no threads yet](img/w2-conversations.png)
+  ![Household taxes workspace card with tax-notes, spec-writer override, and household-paperwork on](img/w2-workspaces-taxes.png)
+
+  ![Conversation list grouped by workspace](img/w2-conversations.png)
 
 ## Specialists (one per thread)
 
