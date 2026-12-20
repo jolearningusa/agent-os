@@ -319,7 +319,15 @@ The `dsh-dev` image installs the real `gh` in `/usr/bin`, links the wrapper to
 nothing is written to the person's home. CW2's clone step uses the same
 broker.
 
-**Owner setup (once):** create a GitHub App in the jolearningusa org (webhook
+**One GitHub App per platform (decided 2026-12-20).** Each agent platform
+that pushes code gets its own GitHub App with its own private key: live
+Agent OS, staging (installed only on test repositories), and any other host
+(OpenClaw, Hermes, a laptop DSH). That keeps permissions, installed
+repositories, revocation and the bot name in PRs separate per platform. A
+leaked key is revoked on its App alone. Several keys on one App would share
+all of those, so we don't do that, except briefly while rotating a key.
+
+**Owner setup (once per platform):** create a GitHub App in the jolearningusa org (webhook
 off; Contents and Pull requests read/write; Metadata, Checks, Actions, Commit
 statuses read; only this account), generate a private key, install it on the
 repositories agents may use, copy the key to
@@ -444,5 +452,6 @@ login) are deferred to a later slice, after CW5.
    skills)? Proposal: AGENTS.md and `.claude/skills` only at first.
 2. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
    or OpenCode when the person has those accounts?
-3. GitHub identity: PRs as `<app>[bot]` (broker with installation tokens,
-   proposed first) or as the person (connector `user` mode, later)?
+3. ~~GitHub identity~~ Decided 2026-12-20: PRs are opened as `<app>[bot]`
+   (broker with installation tokens). The connector's `user` mode is not
+   planned for Agent OS.
