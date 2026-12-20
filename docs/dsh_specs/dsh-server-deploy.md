@@ -140,6 +140,34 @@ accepts the public name; `DSH_PUBLIC_URL` becomes `--public-url`, so the
 login link DSH prints uses the public address. The next deploy (or
 `docker compose up -d`) starts `cloudflared`.
 
+### Tailscale entry (second way in, owner's tailnet)
+
+The owner asked (2026-12-20) for the live site to be reachable from the
+tailnet too, like staging, with the Cloudflare entry kept as it is.
+`compose.tailscale.yaml` adds a second gate, `access-gate-tailscale`, built
+from the same service definition as `access-gate` but with
+`GATE_AUTH=tailscale`: it trusts only the `Tailscale-User-Login` header that
+`tailscale serve` sets and admits only logins in `GATE_ALLOWED_LOGINS`. It is
+published on the host's loopback only (`127.0.0.1:3182`,
+`GATE_TAILSCALE_HOST_PORT`), so `tailscale serve` is the one way to it. Both
+gates route a login to the same person through userd, so the owner's
+`@jolearning.com` Tailscale login opens the same DSH and conversations as the
+Cloudflare (Google) login. userd joins the second gate to each person's
+network as `gateway-tailscale` (`USERD_ATTACH`).
+
+Address: a Tailscale Service, so the name has no machine name and no port:
+`tailscale serve --bg --service=svc:agent-w --https=443 http://127.0.0.1:3182`
+gives `https://agent-w.<tailnet>.ts.net/`. The service is defined (and the
+host approved) once in the Tailscale admin console; the host is already a
+tagged node, which Services need.
+
+Server `.env` additions: `COMPOSE_FILE` gains `compose.tailscale.yaml`,
+`GATE_ALLOWED_LOGINS`, `TAILSCALE_URL`, and the service name joins
+`DSH_TRUSTED_HOSTS` (space-separated) so DSH's `/api` fence accepts it.
+`DSH_PUBLIC_URL` stays the Cloudflare address. `deploy.sh` refuses to deploy
+with the overlay but no `GATE_ALLOWED_LOGINS`, waits for the second gate's
+health, and prints its health and `TAILSCALE_URL`.
+
 ## Interfaces
 
 | Item | Value |
@@ -243,8 +271,7 @@ Rollback: `deploy.sh --ref <previous sha>`, or on the server
 
 ## Open questions
 
-1. Whether to also serve the UI on the tailnet (`tailscale serve`); it would
-   need the tailnet name in `DSH_TRUSTED_HOSTS`.
+1. (Answered 2026-12-20: yes, see "Tailscale entry".)
 
 ## Decisions
 
