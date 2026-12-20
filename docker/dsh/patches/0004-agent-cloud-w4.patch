@@ -126,10 +126,10 @@ index e7dbb5495e..c6bfd2508b 100644
  
    useEffect(() => {
 diff --git a/packages/client/ui-brand-official/src/index.ts b/packages/client/ui-brand-official/src/index.ts
-index df38f3cfa5..24e91a473f 100644
+index df38f3cfa5..80463674bf 100644
 --- a/packages/client/ui-brand-official/src/index.ts
 +++ b/packages/client/ui-brand-official/src/index.ts
-@@ -1,7 +1,91 @@
+@@ -1,7 +1,99 @@
  /**
   * Official browser-brand plugin, node half. The empty apply gives Loader a
   * host-side row while the browser half ships through `exports["./client"]`.
@@ -162,7 +162,7 @@ index df38f3cfa5..24e91a473f 100644
 +
 +type HostContext = {
 +  webServer?: HostWebServer
-+  get?: (name: string) => unknown
++  inject?: (deps: string[], fn: (ctx: HostContext) => void) => void
 +  effect?: (fn: () => void | (() => void), label?: string) => void
 +}
 +
@@ -181,9 +181,17 @@ index df38f3cfa5..24e91a473f 100644
 +  res.end(JSON.stringify(body))
 +}
 +
-+/** Host plugin body — brand presentation plus W4 workspace icon routes. */
++/**
++ * Host plugin body — brand presentation plus W4 workspace icon routes. The
++ * routes wait for webServer through inject: Cordis refuses a bare
++ * `ctx.webServer` read from a plugin that did not declare it.
++ */
 +export function apply(ctx: HostContext = {}): void {
-+  const web = ctx.webServer ?? (ctx.get?.('webServer') as HostWebServer | undefined)
++  ctx.inject?.(['webServer'], (webCtx) => registerIconRoutes(webCtx))
++}
++
++function registerIconRoutes(ctx: HostContext): void {
++  const web = ctx.webServer
 +  if (web?.register === undefined) return
 +  const register = (path: string, handler: (req: HostRequest, res: HostResponse) => void | Promise<void>): void => {
 +    const stop = web.register({ kind: 'exact', path, auth: 'required', handler })
