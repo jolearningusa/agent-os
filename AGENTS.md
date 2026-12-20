@@ -24,6 +24,17 @@ changes, update the design first and then implement it.
   `shared/skills/` holds repo-agnostic agent skills (for example
   `spec-writer` for design specs). Initialize it with
   `git submodule update --init llm-agents`; checks and CI do not need it.
+- Shared skills load like this repo's own: each one has a committed link
+  `.claude/skills/<name>` into the submodule, and the SessionStart hook in
+  `.claude/settings.json` initializes the submodule when it is missing.
+  If `llm-agents/shared/skills/` is still empty (another agent, or the hook
+  could not fetch), run the init command above before a task a shared skill
+  may cover, then read the skill from there. If it cannot be fetched, say so
+  and continue without the skill.
+- When a shared skill is added or removed in llm-agents, run
+  `python3 scripts/link_shared_skills.py` after bumping the submodule pin and
+  commit the link change in the same PR; `make check` fails on a missing or
+  stale link when the submodule is present.
 - Before a task a shared skill covers, read that skill's `SKILL.md` and follow
   its steps: knowledge gathering, the procedure, a session log, and the
   self-learning pass when due. Logs and learnings are committed to llm-agents,

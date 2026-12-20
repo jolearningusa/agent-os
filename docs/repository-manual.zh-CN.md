@@ -10,7 +10,8 @@
 依赖与使用方式见 README。Hermes 实际会话和医疗应用待对应切片交付；CI 配置见
 `.github/workflows/checks.yml`。vendor/dsh 为固定源码引用，统一检查入口不初始化或
 运行该子模块。llm-agents 子模块存放跨仓库共享的 agent skill（见 AGENTS.md
-“Shared skills”），同样不参与检查。
+“Shared skills”）；`.claude/skills/` 中的链接指向它，SessionStart hook 会在缺失时
+初始化它。检查不需要它，只在它已初始化时核对链接。
 
 研究与后续设计在 PR 中评审。未合并 PR 的内容不能当成主干已经具有的能力。
 本手册独立于医疗设计 PR，可先后任意合并，不依赖其新增文件。
