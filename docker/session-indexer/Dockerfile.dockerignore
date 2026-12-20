@@ -1,0 +1,10 @@
+**
+!docker/
+!docker/platform/
+!docker/platform/sessions.mjs
+!docker/session-indexer/
+!docker/session-indexer/package.json
+!docker/session-indexer/package-lock.json
+!docker/session-indexer/indexer.mjs
+!docker/session-indexer/server.mjs
+!docker/session-indexer/001.sql

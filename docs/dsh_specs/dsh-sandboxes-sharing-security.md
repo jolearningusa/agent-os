@@ -170,24 +170,100 @@ DSH container.
 Goal: one list of all conversations, durable storage outside one container,
 and a base for sharing and the aggregation UI.
 
-**Slice T1 (no patch).** `session-persistence-jsonl` writes to a named
-volume `dsh-sessions` with `compression: none`, so logs are plain lines.
-A `session-indexer` service tails new lines (read-only mount) and upserts
-into Postgres:
+**Slice T1a (session database pilot, no DSH patch).** Run two Docker Compose
+services in a separate project with synthetic fixtures. Keep the existing
+chat and personal conversation page on their current paths. The pilot
+uses a fixture-only redaction policy and requires an explicit synthetic
+fixture marker before it scans any files.
 
-| Table | Columns (main) |
+| Service | Responsibility |
 |---|---|
-| `sessions` | `id`, `source` (`dsh`, later `hermes`, `claude-code`), `owner`, `title`, `cwd`, `created_at`, `updated_at`, `status`, `log_uri` |
-| `events` | `session_id`, `seq`, `type`, `at`, `role`, `text_redacted`, `tool_name`, `payload_ref` |
-| `artifacts` | `id`, `session_id`, `sha256`, `name`, `mime`, `bytes`, `object_key`, `created_at` |
-| `shares` | `id`, `kind` (`live`, `snapshot`, `artifact`), `target_id`, `created_by`, `audience`, `mode`, `expires_at`, `revoked_at` |
+| `session-indexer` | Read DSH log files from a read-only mount, import them into Postgres, and serve a small internal session API. Use [the existing DSH reader](dsh-conversation-list.md#log-reader-dockerplatformsessionsmjs) for raw JSONL, multiple zstd frames, and incomplete tails. |
+| `postgres` | Store sessions, redacted message events, and import checkpoints in a project-specific persistent volume. Apply versioned schema migrations. Publish no database port. |
 
-The JSONL log stays the source of truth: DSH resumes from it and the index can
-be rebuilt from it. Artifacts (attachments and `present` deliverables) are
-copied by digest into MinIO bucket `agentos-artifacts`; the database stores
-only metadata and redacted text. The `source` column lets the same tables hold
-conversations from other agents, which is the aggregation goal of this
-project.
+The existing DSH JSONL files remain the source of truth for chat and resume.
+The database stores a queryable copy of allowed message content, including
+human prompts and final assistant replies after redaction, plus lifecycle
+metadata. Filter out raw model requests, hidden reasoning, tool inputs and
+outputs, environment data, and attachments. When message redaction is
+unavailable, skip the text and record a content-free import count. Enable
+real staging log ingestion only after verifying redaction, retention and
+deletion, database access, and backup recovery on synthetic data.
+
+For each trusted test owner, mount the existing home layout under a distinct
+owner directory. When integrated, obtain the owner mapping from the staging
+`userd` registry. Resolve ownership from that mapping and filesystem layout,
+ignore owner claims in the log itself, and reject paths outside the mounted
+home. The service uses separate credentials from the catalog, has no Docker
+socket, and exposes its API only on the internal service network. The
+plugin/skill catalog in `llm-agents` has its own data and release cycle.
+
+| Table | First-slice fields and constraints |
+|---|---|
+| `sessions` | Keyed by `(owner_id, source, session_id)`. Stores redacted title, prompt count, timestamps, status, and the currently published log generation. |
+| `session_events` | Keyed by session identity, import generation, and sequence. Stores event kind, role, timestamp, and optional redacted message text. |
+| `ingest_checkpoints` | Stores the source file identity and last committed position for each session and generation. |
+
+Backfill existing files before following new records. Write events, summaries,
+and the checkpoint in one transaction so retry and restart cannot duplicate
+events or advance past uncommitted data. Leave a partial frame or line for
+the next scan. When DSH compacts or rewrites a log, import the new generation
+and publish it atomically after successful parsing. A failed scan leaves the
+previous view readable. A database outage delays the copy while DSH continues
+writing JSONL. Rebuilding from the same complete records yields the same
+visible sessions and events.
+
+Expose `GET /health`, `POST /v1/sessions/list`, and
+`POST /v1/sessions/events`. The pilot data endpoints use a distinct bearer credential per synthetic
+owner and return bounded pages with a continuation cursor. Event cursors contain the
+generation and sequence of the preceding page. If that generation was
+replaced, the API returns HTTP 409 with `stale_cursor`. Begin again without
+a cursor to read the replacement generation. In the
+later platform integration, `userd` derives the owner from the gate-verified
+identity and passes only the internal owner ID in the request body. The
+service scopes every lookup by owner and returns the same missing result for
+an absent session and another owner's session. Existing access-gate routes
+keep their current behavior during the pilot.
+
+T1a is ready for staging data review after a Docker test imports two owners'
+synthetic raw and compressed logs, including the same session ID under both
+owners. Verify append, partial tails, generation replacement, retry after a
+database outage, service restart, and rebuild. Verify that each owner can
+retrieve their own permitted message text and cannot retrieve the other's,
+and that test secrets in excluded or redacted payloads never reach API
+responses, database rows, or operational logs.
+
+**Slice T1b (staging integration).** Define the indexer and its database
+provisioning job in the platform Compose. The staging overlay enables both
+with the multiuser profile. The production deployment keeps them disabled.
+Use the existing staging Postgres instance with a separate
+`agentos_sessions` database and `session_indexer` role. The provisioning job
+creates the database and role on an existing or empty Postgres volume. The
+indexer runs with the application role. It never receives the Postgres
+administrator or `authd` credentials. Both its port and Postgres remain
+unpublished.
+
+An operator enrolls the stable platform IDs of two synthetic test accounts
+in the staging session-index owner file and assigns each a separate API
+credential. An empty owner file imports nothing. Read only registered
+test-owner homes, and import only sessions whose first human message begins
+with `[synthetic]`. The pilot text policy still applies. The browser
+continues to use the existing personal list, which reads from disk.
+
+For staging acceptance, create a marked session on each account and keep an
+unmarked session as a negative case. Compare each account's session ID and
+human-message count with its own `/m/conversations` results. Stop staging
+Postgres, append a complete synthetic test event to a registered source log
+while the database is down, and start Postgres. Verify the indexer catches
+up exactly once, and check that neither test owner can query the other's
+session. Use the staging Postgres instance only. Its login service also
+depends on that database, so accept a brief staging login outage during this
+test and verify login and personal-list access after recovery.
+
+To pause ingestion, stop the staging indexer with the same Compose overlay.
+Its derived rows and the original logs remain available for recovery. A
+subsequent deployment can start the indexer again. Artifacts, sharing,
+general-purpose redaction and real-user ingestion remain later slices.
 
 **Slice T2 (patch P2).** A `session-persistence-postgres` backend that
 implements the seam directly, using an advisory lock for the single-writer
@@ -306,8 +382,9 @@ appears raw in the local session log, which stays inside the control plane.
 
 ## Compose services
 
-Added to the compose file from the DSH compose work. All ports bind
-`127.0.0.1` on the host, like the existing services.
+Added to the compose file from the DSH compose work. Any published host
+ports bind `127.0.0.1`. The session database pilot publishes neither its API
+nor its database port.
 
 | Service | Image | Networks | Volumes | Notes |
 |---|---|---|---|---|
@@ -318,7 +395,7 @@ Added to the compose file from the DSH compose work. All ports bind
 | `privacy-gateway` | `agentos/privacy-gateway` | `control`, `public` | vault | Holds model API key. |
 | `postgres` | `postgres:17` | `control` | `pg-data` | Sessions index, shares, token vault. |
 | `minio` | `minio/minio` | `control` | `artifacts` | Artifacts, snapshots. |
-| `session-indexer` | `agentos/session-indexer` | `control` | `dsh-sessions` (read-only) | Tails logs into Postgres. |
+| `session-indexer` | `agentos/session-indexer` | `control` | Per-owner DSH homes (read-only) | Enabled by the staging overlay. Imports marked test sessions into its own database and serves an internal session API. |
 | `share-relay` | `agentos/share-relay` | `control`, `public` | — | Only service reachable by other people. |
 
 ## Where DSH needs patches
@@ -380,6 +457,31 @@ example `make dsh-sandbox-smoke` (AC-1 to AC-4), `make dsh-guard-smoke`
 (AC-8, AC-9). Each prints the commands it runs and their results for the PR
 evidence section.
 
+Run the standalone pilot with:
+
+```sh
+bash scripts/dsh/session-pilot-smoke.sh
+```
+
+The script creates synthetic raw and compressed DSH logs, generates
+temporary credentials, and starts `compose.session-pilot.yaml` under a
+unique project name. It prints each check and removes only its own services
+and test volumes on exit. Docker Compose and OpenSSL are required.
+
+For a persistent synthetic pilot, supply `SESSION_PILOT_INPUT` as the
+absolute fixture root and `SESSION_PILOT_DB_ADMIN`, `SESSION_PILOT_DB_APP`,
+and `SESSION_PILOT_OWNERS` as absolute paths to private credential files
+with the formats used by the smoke script. With those values exported:
+
+```sh
+docker compose --env-file /dev/null -f compose.session-pilot.yaml up -d --build
+docker compose --env-file /dev/null -f compose.session-pilot.yaml down
+```
+
+The default project is `agent-os-session-pilot`. Stopping it preserves the
+pilot database volume. The smoke overrides the project with a unique name
+for each run.
+
 ## Rollout and rollback
 
 | Order | Slice | Depends on |
@@ -388,7 +490,7 @@ evidence section.
 | 2 | S1 (`sandboxd`, sandbox image, SSH profile) | 1 |
 | 3 | A (`agentos-guard` plugin) and B (privacy gateway, G1) | 2 |
 | 4 | S2 (sandbox per subagent) | 2 |
-| 5 | T1 (indexer, Postgres, MinIO) | DSH compose |
+| 5 | T1a (synthetic indexer and Postgres pilot), then T1b (staging integration) | DSH compose for T1b |
 | 6 | Sharing (relay, snapshots, artifact links) | 5, 3 |
 | 7 | P1/S3, P2/T2, G2 as needed | earlier slices |
 

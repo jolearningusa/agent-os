@@ -73,14 +73,22 @@ export function zstdFrameLength(buf, at) {
  * The text lines of a log. A torn final line or zstd frame (DSH was writing,
  * or crashed) is dropped, the same way DSH recovers it.
  */
-export function logLines(buffer, zstd) {
+export function logLines(buffer, zstd, { maxBytes = Infinity } = {}) {
+  if (buffer.length > maxBytes) throw new Error('session log exceeds byte limit')
   let text
   if (zstd) {
     const parts = []
+    let decodedBytes = 0
     for (let at = 0; at < buffer.length;) {
       const len = zstdFrameLength(buffer, at)
       if (len === undefined) break
-      if (buffer.readUInt32LE(at) === ZSTD_MAGIC) parts.push(zlib.zstdDecompressSync(buffer.subarray(at, at + len)))
+      if (buffer.readUInt32LE(at) === ZSTD_MAGIC) {
+        if (decodedBytes >= maxBytes) throw new Error('decoded session log exceeds byte limit')
+        const options = Number.isFinite(maxBytes) ? { maxOutputLength: maxBytes - decodedBytes } : undefined
+        const part = zlib.zstdDecompressSync(buffer.subarray(at, at + len), options)
+        decodedBytes += part.length
+        parts.push(part)
+      }
       at += len
     }
     text = Buffer.concat(parts).toString('utf8')

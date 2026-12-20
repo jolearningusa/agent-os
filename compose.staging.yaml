@@ -19,6 +19,14 @@ services:
     environment:
       AUTH_ALLOWED_DOMAINS: ${AUTH_ALLOWED_DOMAINS:-jolearning.com}
       AUTH_ADMIN_EMAILS: ${GATE_ALLOWED_LOGINS:-}
+  session-db-init:
+    profiles: !override ["multiuser"]
+    environment:
+      SESSION_INDEX_MODE: staging
+  session-indexer:
+    profiles: !override ["multiuser"]
+    environment:
+      SESSION_INDEX_MODE: staging
   # No Cloudflare Tunnel for staging.
   cloudflared:
     deploy:

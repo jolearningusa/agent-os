@@ -41,7 +41,15 @@ class DshDockerTest(unittest.TestCase):
         return match.group(1)
 
     def test_only_project_folders_are_mounted_by_default(self):
-        mounts = re.findall(r"^\s*-\s*\$\{[A-Z_]+:-([^}]+)\}:(/\S+)\s*$", self.compose, re.M)
+        staging_indexer = self.service_block("session-indexer")
+        self.assertIn('profiles: ["session-index"]', staging_indexer)
+        pattern = r"^\s*-\s*\$\{[A-Z_]+:-([^}]+)\}:(/\S+)\s*$"
+        self.assertEqual(
+            sorted(target for _, target in re.findall(pattern, staging_indexer, re.M)),
+            ["/homes:ro", "/run/secrets/owners:ro"],
+        )
+        compose = self.compose.replace(staging_indexer, "", 1)
+        mounts = re.findall(pattern, compose, re.M)
         # dsh mounts its home and workspace; the access gate (tunnel profile)
         # mounts the same home read-only to read DSH's cookie secret; the
         # multiuser profile's model-proxy writes and userd reads token usage;
