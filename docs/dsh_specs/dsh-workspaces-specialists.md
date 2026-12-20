@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills + W3 specialists) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills + W3 specialists + W4 delegation) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -18,7 +18,7 @@ only, no fallback registries); amended 2026-12-19 (W1: workspace manifests,
 workspace, Agent Cloud sidebar entry); amended 2026-12-19 (W2 remainder:
 workspace skills and plugins on `/m/workspaces`, AC-3 `.dsh/skills`
 override); amended 2026-12-19 (W3: specialist schema, `/m/specialists`,
-preset rendering, workspace default specialist, AC-5, AC-9).
+preset rendering, workspace default specialist, AC-5, AC-9); amended 2026-12-19 (W4: delegation limits, nested sub-agent rows, specialist names on the conversation list, preset picker filtered by workspace, workspace icons in DSH's sidebar, AC-6, AC-7).
 
 ## Terms
 
@@ -780,8 +780,9 @@ DSH's workspace record has a title but no icon. The icon is the manifest's
 1. On the gate pages (`/m/workspaces`, the conversation list) from the
    first slice, by the gate reading the manifest through `userd`.
 2. Inside DSH's sidebar after a small UI patch in `docker/dsh/patches/` that
-   reads it through a tiny host route, the same way PR 90 brands the app.
-   Until then the sidebar shows DSH's default folder look.
+   reads it through a tiny host route, the same way PR 90 brands the app
+   (W4). Until that patch is applied the sidebar shows DSH's default folder
+   look.
 
 Icons are served with `Content-Type` checked (PNG, JPEG, WebP, SVG sanitized
 to no scripts), at most 256 KB, from the person's own files only.
@@ -900,7 +901,7 @@ It also finishes the W2 leftovers that need the preset renderer: inherited
 skill hide (`skills.allow` / `deny` on the preset), workspace plugin MCP
 servers, hooks and agents, and workspace `mcp:` tools.
 
-W4 still owns delegation limits, nested sub-agent rows in the conversation
+W4 owns delegation limits, nested sub-agent rows in the conversation
 list, specialist names on that list, the preset picker filtered by
 workspace, and workspace icons in DSH's sidebar.
 
@@ -953,7 +954,7 @@ workspace, and workspace icons in DSH's sidebar.
   on the specialist preset so they apply in that workspace's threads.
 - **Delegation field:** `delegates_to` is stored and rendered as
   `tool-subagent.allowedAgentPresets` for those specialists' preset ids.
-  Depth, concurrency, and conversation nesting stay W4 (AC-6, AC-7).
+  Depth, concurrency, and conversation nesting are W4 (AC-6, AC-7).
 - **Default for a new thread (AC-5):** DSH's preset registry has one
   process-wide `default`. When Home (or the person's only workspace) sets
   `specialists.default: X`, the rendered patch sets
@@ -978,6 +979,51 @@ workspace, and workspace icons in DSH's sidebar.
   ![Workspaces page with default specialist and tools](img/w3-workspaces.png)
 
   ![Conversation list nav linking to specialists](img/w3-conversations.png)
+
+### W4 implementation: delegation, list nesting, picker and sidebar icons (2026-12-19)
+
+W4 is one releasable slice. It finishes AC-6 and AC-7 and the two DSH UI
+gaps left after W3. W6 still owns layered memory (AC-10).
+
+- **Delegation (AC-6):** a specialist with `delegates_to` still gets
+  `tool-subagent` with `allowedAgentPresets` set to those specialists'
+  preset ids. The rendered row also sets `maxDepth: 2`. The specialists
+  patch sets the host `subagent` row to `maxDepth: 2` and
+  `maxActiveSubagents: 3`. A child whose specialist lists no
+  `delegates_to` has no `subagent` tool, so it cannot delegate again. A
+  start past depth 2 or past 3 running children in that thread returns an
+  error to the parent. Children run in the same container with the
+  person's model-proxy token, so `model-proxy` already counts their
+  tokens with the person's usage.
+- **Conversation list (AC-7):** `POST /conversations` keeps parent
+  threads as today and adds `specialist` (the specialist title, or the
+  preset id when the title is unknown), `preset`, `origin`,
+  `parent_id`, and `children` (sub-agent rows nested under their parent).
+  The log reader in `sessions.mjs` still skips sub-agent logs for thread
+  counts. A second reader in `delegation.mjs` lists those logs and nests
+  them. `/m/conversations` shows the specialist name and nests each
+  sub-agent under its parent: the child is the next row, indented, with a
+  tree mark. The page count is parent conversations, so a nested child
+  does not add to that number. An orphan sub-agent whose parent log is
+  missing stays on the list as its own row, marked as a sub-agent.
+  Listing still never starts a container. The page escapes every name.
+- **Preset picker:** `docker/dsh/patches/0004-agent-cloud-w4.patch`
+  filters DSH's preset menu by the current workspace. Built-in presets
+  (`standard`, `cordis`, and the rest that are not `ws-` or `me--`) stay.
+  Person presets `me--<name>` stay in every workspace. A workspace
+  preset `ws-<slug>--…` appears only when the current session `cwd` is
+  that workspace. Titles still carry the workspace name.
+- **Sidebar icons:** the same patch adds host routes on the person's DSH:
+  `GET /agent-os/workspaces` (id, path, icon, icon kind) and
+  `GET /agent-os/workspace-icon?id=` (file bytes). The sidebar workspace
+  row shows that icon in place of DSH's folder glyph. Emoji icons are
+  text. File and catalog icons use the same type, size, path and SVG
+  rules as `/m/workspaces/icon`. The routes read only that person's
+  home and workspace folders.
+
+  ![Manage index](img/w4-manage-index.png)
+
+  ![Conversation list with specialist names and a nested sub-agent](img/w4-conversations.png)
 
 ## Specialists (one per thread)
 
@@ -1020,7 +1066,7 @@ the entrypoint uses today for the model route):
       - name: '@deepseek-ai/dsh-mcp-client'
         config: { serverName: memory, transport: stdio, command: agent-os-memory, ... }
       - name: '@deepseek-ai/dsh-tool-subagent'
-        config: { provider: spawn, allowedAgentPresets: [ws-taxes--researcher] }
+        config: { provider: spawn, allowedAgentPresets: [ws-taxes--researcher], maxDepth: 2 }
 ```
 
 - Preset id: `ws-<workspace slug>--<specialist>`, or `me--<specialist>` for
@@ -1037,7 +1083,7 @@ Two gaps in DSH's picker today, each closed by a later slice:
 
 | Gap | First answer | Later |
 |---|---|---|
-| The picker lists every preset of the person, not only the current workspace's | Titles carry the workspace name in brackets | A UI patch filters by the current workspace (slice W4) |
+| The picker lists every preset of the person, not only the current workspace's | Titles carry the workspace name in brackets | A UI patch filters by the current workspace (slice W4, implemented) |
 | No per-thread "attach one more skill" | Type `/skill-name` in the thread; the load is recorded in the session log and stays in context for that thread | A thread-level skill pin, if `/name` proves not enough |
 
 ### Delegation and reporting back
@@ -1175,7 +1221,9 @@ host: ~/agent-os-data/
 | `GET /m/workspaces` (HTML or JSON: id, title, icon, threads, default specialist) | gate + `userd` | W1 |
 | `POST /workspaces {email, title, icon?}` on `userd` (makes the folder, registry row and manifest) | `userd` | W1 |
 | `.agent-os/workspace.yaml`, `specialist.<name>.yaml` (JSON Schema in `schemas/`) | this spec | W1, W3 |
-| Rendered presets patch `/data/dsh-home/agent-os-specialists.patch.yml` | `userd` | W3 |
+| Rendered presets patch `/data/dsh-home/agent-os-specialists.patch.yml` | `userd` | W3, W4 |
+| `POST /conversations` rows with specialist, preset, nested `children` | `userd` + gate | W4 |
+| DSH host `GET /agent-os/workspaces` and `GET /agent-os/workspace-icon` | DSH UI patch | W4 |
 | `agent-os-memory` MCP server | DSH image | W6 |
 
 ## Boundaries: security, privacy, data
@@ -1291,7 +1339,8 @@ host: ~/agent-os-data/
 ```sh
 # In agent-os:
 node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
-node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
+node --test docker/platform/conversations.test.mjs  # AC-7 grouping, specialist names, nesting
+node --test docker/platform/delegation.test.mjs     # AC-6 limits and AC-7 nesting reader
 node --test docker/platform/workspaces.test.mjs     # AC-3, AC-4, W1 grouping, icons, W2 skills and plugins
 node --test docker/platform/dsh-catalog.test.mjs   # AC-17 profile load and forwarder
 python3 -m unittest tests.test_dsh_docker.DshDiscoverOverlayTest  # W5 overlay

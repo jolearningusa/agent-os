@@ -49,8 +49,12 @@ conversations"). It reads DSH's own chat logs, which stay the source of truth.
   `title` is the latest `session/title` event, else the first 8 words of the
   first human prompt, else "New conversation". `messages` counts
   `user/message` events whose source is the person (not runtime context or
-  tool results). `updated_at` is the log file's mtime. Subagent logs
-  (`origin: subagent`) are skipped.
+  tool results). `updated_at` is the log file's mtime. The M2 reader still
+  skips subagent logs (`origin: subagent`) so workspace thread counts stay
+  parent threads. From W4, `delegation.mjs` lists those sub-agent logs and
+  `POST /conversations` nests them under their parent, with each thread's
+  specialist name
+  ([workspaces spec](dsh-workspaces-specialists.md#w4-implementation-delegation-list-nesting-picker-and-sidebar-icons-2026-12-19)).
 - No message text other than the title DSH already shows leaves the reader.
 
 ### userd
@@ -77,6 +81,9 @@ check. (Moved from `/__gate/conversations`, which now answers 308 to it, on
 `{"conversations": [...]}`. From W1 the HTML page groups threads by
 workspace and shows each workspace icon
 ([workspaces spec](dsh-workspaces-specialists.md#w1-implementation-2026-12-19)).
+From W4 the page also shows each thread's specialist and nests sub-agent
+threads under their parent: each child is the next row, indented, with a
+tree mark. The page count is parent conversations.
 The page escapes every value and is served with
 `Content-Security-Policy: default-src 'none'` plus inline style, `img-src
 'self'` for workspace icons, and the one inline script that formats times
@@ -106,8 +113,9 @@ in the viewer's time zone.
 - AC-1: Raw and multi-frame zstd logs are read in full; a torn last frame or
   line is dropped.
 - AC-2: One row per conversation with the latest title, human prompt count,
-  newest first; subagent logs and older generations left out; no prompt text
-  in the rows.
+  newest first; older generations left out; no prompt text in the rows.
+  The M2 reader still leaves subagent logs out. W4 nests those logs under
+  their parent on `/m/conversations`.
 - AC-3: userd answers only the asking person's conversations, never calls
   Docker for it, and applies the allow-list and bearer token.
 - AC-4: The gate page needs an Access login, escapes titles and folders, and

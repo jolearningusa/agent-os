@@ -21,6 +21,7 @@ import http from 'node:http'
 import { join } from 'node:path'
 import { TOKEN_DIR, TOKEN_FILE } from './dsh-catalog.mjs'
 import { dockerClient } from './docker-api.mjs'
+import { nestConversations } from './delegation.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
 import {
@@ -506,7 +507,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
     const id = registry.idFor(email)
     if (!id) return { id: null, conversations: [] }
-    return { id, conversations: conversations.list(homeOf(id)) }
+    return {
+      id,
+      conversations: nestConversations({
+        home: homeOf(id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, id),
+        catalogDir: cfg.catalogDir,
+      }),
+    }
   }
 
   function personHome(email) {

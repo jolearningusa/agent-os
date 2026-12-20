@@ -657,7 +657,7 @@ function standardPlugins({
     plugins.push({
       id: 'tool-subagent',
       name: '@deepseek-ai/dsh-tool-subagent',
-      config: { provider: 'spawn', toolName: 'subagent', allowedAgentPresets: delegates },
+      config: { provider: 'spawn', toolName: 'subagent', allowedAgentPresets: delegates, maxDepth: 2 },
     })
   }
   plugins.push(...mcpRows, ...hookRows)
@@ -817,6 +817,15 @@ export function renderSpecialistsPatch({ home, workspaceRoot, catalogDir }) {
       id: 'agent-preset-registry',
       name: '@deepseek-ai/dsh-agent-preset-registry',
       config: { default: `ws-${homeWs.slug}--${fallback}` },
+    })
+  }
+  // W4: depth 2 so a child may delegate only when its specialist lists
+  // delegates_to; at most 3 running children in one thread's tree.
+  if (insert.some((row) => (row.config?.plugins ?? []).some((plugin) => plugin.id === 'tool-subagent'))) {
+    patch.push({
+      id: 'subagent',
+      name: '@deepseek-ai/dsh-subagent',
+      config: { maxDepth: 2, maxActiveSubagents: 3 },
     })
   }
   if (insert.length) patch.push({ insert })
