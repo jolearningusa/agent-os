@@ -32,16 +32,30 @@ const env = (name, fallback) => {
 
 const list = (text) => String(text ?? '').split(/[\s,]+/).map((v) => v.trim().toLowerCase()).filter(Boolean)
 
+// Session and OAuth cookies set by authd (docs/dsh_specs/dsh-login.md, G2).
+// Kept in sync with docker/authd/authd.mjs; gate.mjs is copied on its own.
+const SESSION_COOKIE = '__Host-agentos_session'
+const OAUTH_COOKIE = 'agentos_oauth'
+
+function cookieValue(header, name) {
+  for (const part of String(header ?? '').split(';')) {
+    const at = part.indexOf('=')
+    if (at < 0) continue
+    if (part.slice(0, at).trim() === name) return part.slice(at + 1).trim()
+  }
+  return null
+}
+
 export const config = () => {
   // access (default): Cloudflare Access JWT. tailscale: the login that
   // `tailscale serve` on the host puts in Tailscale-User-Login (staging,
   // docs/dsh_specs/dsh-staging.md); the gate is then published on the host's
   // loopback only, so nothing but tailscale serve can reach it.
   // platform: our own login (docs/dsh_specs/dsh-login.md). Two listeners:
-  // the public one (GATE_PORT, for cloudflared) and the tailnet one
-  // (GATE_TAILNET_PORT, published on the host's loopback for tailscale serve),
-  // where authd decides which Tailscale logins get in. Slice G1: the public
-  // entrance refuses everyone until Google sign-in lands (G2).
+  // the public one (GATE_PORT, for cloudflared) forwards /__auth/* to authd
+  // for Google sign-in and resolves the agentos_session cookie with authd;
+  // the tailnet one (GATE_TAILNET_PORT, published on the host's loopback for
+  // tailscale serve) asks authd which Tailscale logins get in.
   const authMode = process.env.GATE_AUTH || 'access'
   if (!['access', 'tailscale', 'platform'].includes(authMode)) {
     console.error(`access-gate: GATE_AUTH must be access, tailscale or platform, not ${authMode}`)
@@ -164,7 +178,62 @@ export function authdClient(cfg, fetchImpl = fetch, ttlMs = 60000) {
     return email
   }
   tailnetUser.nameOf = (email) => names.get(email) ?? null
+
+  /**
+   * Platform mode, public entrance: resolve the signed-in session cookie.
+   * The cookie value is hashed before it leaves the gate; authd stores only
+   * hashes. Answers are cached for 60 seconds so a revoked session is refused
+   * within a minute (AC-5). Returns the person's email or a deny reason.
+   */
+  async function publicUser(req) {
+    const token = cookieValue(req.headers.cookie, SESSION_COOKIE)
+    if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return 'deny:no-session'
+    const hash = createHash('sha256').update(token).digest('hex')
+    const hit = cache.get(`session:${hash}`)
+    if (hit && hit.until > Date.now()) return hit.email
+    const res = await fetchImpl(`${cfg.authdUrl}/sessions/resolve`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cfg.authdToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ token_hash: hash }),
+    })
+    if (res.status === 404) return 'deny:no-session'
+    if (!res.ok) throw new Error(`authd ${res.status}`)
+    const { email, display_name: name } = await res.json()
+    if (typeof email !== 'string' || !email.includes('@')) throw new Error('authd: bad answer')
+    if (cache.size > 1000) { cache.clear(); names.clear() }
+    cache.set(`session:${hash}`, { email, until: Date.now() + ttlMs })
+    names.set(email, typeof name === 'string' ? name : null)
+    return email
+  }
+  tailnetUser.publicUser = publicUser
   return tailnetUser
+}
+
+/** Proxy /__auth/* (browser sign-in, callback, logout) to authd, verbatim. */
+async function proxyAuth(req, res, cfg, fetchImpl = fetch) {
+  const headers = { host: new URL(cfg.authdUrl).host }
+  for (const name of ['cookie', 'content-type', 'accept', 'origin', 'referer']) {
+    if (req.headers[name] !== undefined) headers[name] = req.headers[name]
+  }
+  const hasBody = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH'
+  const init = { method: req.method, headers, redirect: 'manual', signal: AbortSignal.timeout(15000) }
+  if (hasBody) {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    init.body = Buffer.concat(chunks)
+  }
+  const up = await fetchImpl(`${cfg.authdUrl}${req.url}`, init)
+  const out = {}
+  for (const name of ['set-cookie', 'location', 'content-type', 'cache-control']) {
+    const value = up.headers.getSetCookie?.() ?? (up.headers.get(name) === null ? undefined : [up.headers.get(name)])
+    if (name === 'set-cookie') {
+      if (value?.length) out['set-cookie'] = value
+    } else if (up.headers.get(name) !== null) {
+      out[name] = up.headers.get(name)
+    }
+  }
+  res.writeHead(up.status, out)
+  res.end(Buffer.from(await up.arrayBuffer()))
 }
 
 /**
@@ -190,9 +259,8 @@ export function headerName(value) {
 
 async function authenticate(req, cfg, entrance) {
   if (cfg.authMode === 'platform') {
-    // G1: no Google sign-in yet, so the public entrance lets nobody in.
-    if (entrance !== 'tailnet') return 'deny:sign-in-not-available'
-    return cfg.tailnetUser(req)
+    if (entrance === 'tailnet') return cfg.tailnetUser(req)
+    return cfg.publicUser(req)
   }
   if (cfg.authMode === 'tailscale') return tailscaleLogin(req, cfg.allowedLogins)
   const token = req.headers['cf-access-jwt-assertion']
@@ -225,10 +293,13 @@ export function dshCookieValue(authority, secret, now = Date.now()) {
   return `v1.${body}.${b64url(createHmac('sha256', secret).update(body).digest())}`
 }
 
-/** Drop browser-sent DSH v1 cookies and add the gate's; keep other cookies. */
+/** Drop browser-sent DSH v1 cookies and add the gate's; keep other cookies.
+ *  Platform cookies are never forwarded to DSH (spec "Boundaries"). */
 export function rewriteCookies(cookieHeader, authority, secret) {
   const kept = (cookieHeader ?? '').split(';').map((s) => s.trim()).filter((s) => {
     if (!s) return false
+    const name = s.slice(0, s.indexOf('=')).trim()
+    if (name === SESSION_COOKIE || name === OAUTH_COOKIE) return false
     if (!s.startsWith('dsh-auth-')) return true
     // Keep DSH's own v2 (API peer) cookies, which DSH mints after login.
     return s.slice(s.indexOf('=') + 1).startsWith('v2.')
@@ -243,6 +314,20 @@ function deny(res, reason) {
   res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
   res.end('Forbidden: sign in with an allowed account.\n')
   console.log(`access-gate: denied ${reason}`)
+}
+
+/** No valid session on the public entrance: a page navigation is sent to
+ *  Google sign-in; API and WebSocket requests get 401 (spec AC-1). */
+function needsLogin(req, res) {
+  const acceptsHtml = (req.headers.accept ?? '').includes('text/html')
+  if (req.method === 'GET' && acceptsHtml) {
+    const back = req.url.startsWith('/') && !req.url.startsWith('//') ? req.url : '/'
+    res.writeHead(302, { location: `/__auth/login?return_to=${encodeURIComponent(back)}`, 'cache-control': 'no-store' })
+    res.end()
+  } else {
+    res.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ error: 'sign_in_required' }) + '\n')
+  }
 }
 
 function forwardHeaders(req, email, secret) {
@@ -1481,7 +1566,10 @@ export function start(cfg = config()) {
     return router.resolve(email)
   }
 
-  if (cfg.authMode === 'platform' && !cfg.tailnetUser) cfg = { ...cfg, tailnetUser: authdClient(cfg) }
+  if (cfg.authMode === 'platform' && !cfg.tailnetUser) {
+    const client = authdClient(cfg)
+    cfg = { ...cfg, tailnetUser: client, publicUser: client.publicUser }
+  }
   const server = http.createServer()
   // Which entrance a request came through: the listener it reached, never a header.
   const tailnetServer = cfg.authMode === 'platform' ? http.createServer() : undefined
@@ -1493,21 +1581,35 @@ export function start(cfg = config()) {
       res.end('ok\n')
       return
     }
+    const entrance = entranceOf(req)
+    // Browser sign-in routes are served by authd, on the public entrance only.
+    if (cfg.authMode === 'platform' && entrance === 'public' && req.url.split('?')[0].startsWith('/__auth/')) {
+      try {
+        return await proxyAuth(req, res, cfg)
+      } catch (err) {
+        console.error(`access-gate: authd: ${err.message}`)
+        res.writeHead(502, { 'content-type': 'text/plain' })
+        return res.end('access-gate: cannot reach the login service\n')
+      }
+    }
     let email
     try {
-      email = await authenticate(req, cfg, entranceOf(req))
+      email = await authenticate(req, cfg, entrance)
     } catch (err) {
       res.writeHead(503, { 'content-type': 'text/plain' })
       res.end(cfg.authMode === 'platform' ? 'access-gate: cannot reach the login service\n' : 'access-gate: cannot reach Cloudflare Access keys\n')
       console.error(`access-gate: ${err.message}`)
       return
     }
+    if (email === 'deny:no-session' && cfg.authMode === 'platform') return needsLogin(req, res)
     if (email.startsWith('deny:')) return deny(res, email)
     if (req.method === 'GET' && req.url.split('?')[0] === '/m/api/me') {
       // Who is signed in, for the account menu (docs/dsh_specs/dsh-login.md).
       const name = cfg.tailnetUser?.nameOf?.(email) ?? null
+      // Only the public entrance has a session to end; tailnet has none.
+      const signOut = entrance === 'public' ? '/__auth/logout' : null
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      return res.end(JSON.stringify({ email, name, entrance: entranceOf(req), sign_out: null }))
+      return res.end(JSON.stringify({ email, name, entrance, sign_out: signOut }))
     }
     const [path, query] = [req.url.split('?')[0], req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '']
     if (MOVED[path]) {
@@ -1578,6 +1680,10 @@ export function start(cfg = config()) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
+    if (email === 'deny:no-session' && cfg.authMode === 'platform') {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+      return
+    }
     if (email.startsWith('deny:')) {
       console.log(`access-gate: denied upgrade ${email}`)
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
@@ -1613,7 +1719,7 @@ export function start(cfg = config()) {
   }
   const where = multi ? `per-person DSH via userd ${cfg.userdUrl}` : `upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`
   server.listen(cfg.listenPort, () => {
-    const who = cfg.authMode === 'platform' ? 'public entrance (sign-in not available yet)'
+    const who = cfg.authMode === 'platform' ? 'public entrance (Google sign-in via authd)'
       : cfg.authMode === 'tailscale' ? `Tailscale logins (${cfg.allowedLogins.length} allowed)` : `team ${cfg.teamDomain}, emails @${cfg.emailDomain}`
     console.log(`access-gate: listening on :${cfg.listenPort}, ${who}, ${where}`)
   })

@@ -1,6 +1,6 @@
 # Our own login: Google, Tailscale and a user database
 
-Status: Draft (G1 implemented) · Owner: Claude (thread "Design Google login for agent-os") ·
+Status: Draft (G1 + G2 implemented) · Owner: Claude (thread "Design Google login for agent-os") ·
 Related: [Deploy DSH to a home server](dsh-server-deploy.md) (Cloudflare Access
 login today), [One DSH per person](dsh-per-user.md) (`userd`, registry),
 [Staging copy of the platform](dsh-staging.md) (Tailscale login today),
@@ -184,7 +184,7 @@ forwards):
 | Route | Caller | Result |
 |---|---|---|
 | `GET /__auth/login`, `/__auth/google/start`, `/__auth/google/callback`, `POST /__auth/logout` | browser via gate (public entrance only) | flow above |
-| `POST /sessions/resolve {token_hash}` | gate | `200 {user_id, email, role}` or `404` |
+| `POST /sessions/resolve {token_hash}` | gate | `200 {user_id, email, display_name, role}` or `404` |
 | `POST /identities/tailscale {login}` | gate (tailnet entrance) | `200 {user_id, email, role}` or `403` |
 | `GET /health` | compose | `200` when Postgres answers |
 
@@ -215,6 +215,21 @@ entries: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (secret),
 `AUTH_PUBLIC_URL` (for the redirect URI), `AUTHD_TOKEN`, `AUTH_STATE_SECRET`,
 `POSTGRES_PASSWORD`, `AUTHD_DB_PASSWORD` (secrets, created by `deploy.sh` like
 `USERD_TOKEN`), `GATE_TAILNET_PORT`.
+
+As built (G2): the gate proxies `/__auth/*` verbatim to `authd` on the public
+entrance only, and answers other public requests from `agentos_session` —
+`302 /__auth/login?return_to=…` for an HTML navigation, `401` for an API or
+WebSocket request. It hashes the cookie with SHA-256 before calling
+`/sessions/resolve` and caches the answer 60 seconds, so no raw cookie value
+leaves the gate. The session cookie is `__Host-agentos_session`; the PKCE
+state cookie is `agentos_oauth` (path `/__auth/`, 10 minutes). Both are
+`Secure`, `HttpOnly`, `SameSite=Lax`; both are stripped before a request is
+forwarded to DSH. The gate's `/m/api/me` adds `sign_out: '/__auth/logout'` on
+the public entrance (`null` on the tailnet entrance, where there is no
+session). Google endpoints can be overridden with `GOOGLE_AUTH_URL`,
+`GOOGLE_TOKEN_URL` and `GOOGLE_JWKS_URL` for the fake-Google tests. Browser
+routes return `503` until all four Google config values are set, so a
+tailnet-only deployment (G1 staging) can run without them.
 
 ## Boundaries: security, privacy, data
 
@@ -284,6 +299,12 @@ real Google account and screenshots of the login page.
    the Google OAuth client (Web application; redirect
    `https://agent-w.jolearning.com/__auth/google/callback`). Live runs it
    while Cloudflare Access still guards the hostname, so nothing opens up.
+   As built: `authd` serves `/__auth/login`, the Google start/callback with
+   PKCE + nonce + signed state and a cached JWKS, and `POST /__auth/logout`;
+   the gate proxies `/__auth/*`, resolves `agentos_session` via authd and adds
+   the public sign-out URL. Unit/HTTP tests use a fake Google (local JWKS and
+   token endpoint); a real Google account, the login-page screenshots and the
+   live 302/401 checks remain deployment verification for the owner.
 3. **G3**: Live gets the tailnet entrance too (`tailscale serve` on the
    server).
 4. **G4**: Turn off the Cloudflare Access application for the hostname; drop

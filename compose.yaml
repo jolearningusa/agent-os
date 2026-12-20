@@ -304,6 +304,12 @@ services:
       # userd's ids for people who already have a DSH folder.
       USERD_URL: ${PLATFORM_USERD_URL:-}
       USERD_TOKEN: ${USERD_TOKEN:-}
+      # Google sign-in (G2). Empty until the owner creates the OAuth client;
+      # browser routes then return 503 and the tailnet entrance still works.
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      AUTH_PUBLIC_URL: ${AUTH_PUBLIC_URL:-}
+      AUTH_STATE_SECRET: ${AUTH_STATE_SECRET:-}
     depends_on:
       postgres:
         condition: service_healthy
