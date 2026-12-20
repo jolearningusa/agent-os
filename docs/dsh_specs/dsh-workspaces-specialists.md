@@ -1002,7 +1002,9 @@ gaps left after W3. W6 still owns layered memory (AC-10).
   The log reader in `sessions.mjs` still skips sub-agent logs for thread
   counts. A second reader in `delegation.mjs` lists those logs and nests
   them. `/m/conversations` shows the specialist name and nests each
-  sub-agent under its parent. An orphan sub-agent whose parent log is
+  sub-agent under its parent: the child is the next row, indented, with a
+  tree mark. The page count is parent conversations, so a nested child
+  does not add to that number. An orphan sub-agent whose parent log is
   missing stays on the list as its own row, marked as a sub-agent.
   Listing still never starts a container. The page escapes every name.
 - **Preset picker:** `docker/dsh/patches/0004-agent-cloud-w4.patch`

@@ -373,7 +373,10 @@ export function conversationsPage(req, res, rows, workspaces = []) {
   const rowHtml = (r, nest) => {
     const mark = nest || r.origin === 'subagent' ? 'sub-agent' : (r.source ?? '')
     const cls = nest ? ' class="nest"' : ''
-    return `<tr${cls}><td class="t">${escapeHtml(r.title)}<span class="src">${escapeHtml(mark)}</span></td><td>${escapeHtml(r.specialist ?? '')}</td><td class="f">${escapeHtml(r.cwd ?? '')}</td><td class="n">${Number(r.messages) || 0}</td><td><time datetime="${escapeHtml(r.updated_at)}">${escapeHtml(r.updated_at)}</time></td></tr>`
+    const title = nest
+      ? `<span class="branch" aria-hidden="true">↳</span>${escapeHtml(r.title)}`
+      : escapeHtml(r.title)
+    return `<tr${cls}><td class="t">${title}<span class="src">${escapeHtml(mark)}</span></td><td>${escapeHtml(r.specialist ?? '')}</td><td class="f">${escapeHtml(r.cwd ?? '')}</td><td class="n">${Number(r.messages) || 0}</td><td><time datetime="${escapeHtml(r.updated_at)}">${escapeHtml(r.updated_at)}</time></td></tr>`
   }
   const table = (groupRows) => `<table><thead><tr><th>Conversation</th><th>Specialist</th><th>Folder</th><th class="n">Messages</th><th>Last active</th></tr></thead><tbody>
 ${groupRows.flatMap((r) => [rowHtml(r, false), ...(r.children ?? []).map((child) => rowHtml(child, true))]).join('\n')}
@@ -397,7 +400,8 @@ a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-s
 table{width:100%;border-collapse:collapse;background:#fff;border-radius:.75rem;overflow:hidden;box-shadow:0 1px 3px #0001}
 th,td{text-align:left;padding:.65rem .9rem;border-bottom:1px solid #eef0f2;vertical-align:top}th{font-size:.8rem;color:#59636e;font-weight:600;background:#fafbfc}
 td.t{font-weight:500}td.f{color:#59636e;font-family:ui-monospace,monospace;font-size:.85rem;word-break:break-all}.n{text-align:right}
-tr.nest td.t{padding-left:1.8rem;font-weight:400}
+tr.nest td{background:#f6f8fa}tr.nest td.t{padding-left:2.6rem;font-weight:400}
+.branch{display:inline-block;width:1.15rem;margin-right:.2rem;color:#59636e;font-weight:400}
 .src{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem;font-weight:400}
 .empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
 <body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, grouped by workspace. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>

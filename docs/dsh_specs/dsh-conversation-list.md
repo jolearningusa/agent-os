@@ -82,7 +82,8 @@ check. (Moved from `/__gate/conversations`, which now answers 308 to it, on
 workspace and shows each workspace icon
 ([workspaces spec](dsh-workspaces-specialists.md#w1-implementation-2026-12-19)).
 From W4 the page also shows each thread's specialist and nests sub-agent
-threads under their parent.
+threads under their parent: each child is the next row, indented, with a
+tree mark. The page count is parent conversations.
 The page escapes every value and is served with
 `Content-Security-Policy: default-src 'none'` plus inline style, `img-src
 'self'` for workspace icons, and the one inline script that formats times
