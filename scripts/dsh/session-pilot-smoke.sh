@@ -58,7 +58,7 @@ fixture() {
     node --input-type=module - write "$1" < scripts/dsh/session-pilot-fixture.mjs
 }
 verify() {
-  pilot exec -T session-indexer node --input-type=module - check "$1" < scripts/dsh/session-pilot-fixture.mjs
+  pilot exec -T session-indexer node --input-type=module - check "$@" < scripts/dsh/session-pilot-fixture.mjs
 }
 
 fixture seed
@@ -115,7 +115,9 @@ if [[ $mode == staging ]]; then
   echo "PASS database roles: authd and session_indexer cannot connect to each other's databases"
 fi
 
+old_cursor=$(verify cursorBefore)
 fixture generation
+verify staleCursor "$old_cursor"
 verify generation
 pilot down -v
 pilot up -d "${services[@]}"

@@ -7,7 +7,7 @@ import { zstdCompressSync } from 'node:zlib'
 const staging = process.env.SESSION_INDEX_MODE === 'staging'
 const root = staging && process.argv[2] === 'check' ? '/homes' : '/fixtures'
 const ownerId = owner => staging ? { alice: 'uaaaaaaaaaaaa', bob: 'ubbbbbbbbbbbb' }[owner] : owner
-const [action, mode] = process.argv.slice(2)
+const [action, mode, cursor] = process.argv.slice(2)
 const shared = 'session-shared'
 const line = event => `${JSON.stringify(event)}\n`
 const text = value => ({ type: 'text', text: value })
@@ -155,6 +155,19 @@ const checks = {
       }
     }
     console.log('PASS staging layout: two owner lists match disk IDs and prompt counts; unmarked session stays on disk')
+  },
+  async cursorBefore() {
+    const result = await request('alice', 'events', { session_id: shared, limit: 1 })
+    assert.equal(result.status, 200)
+    assert.ok(result.body.next?.generation > 0)
+    console.log(JSON.stringify(result.body.next))
+  },
+  async staleCursor() {
+    const after = JSON.parse(cursor)
+    assert.deepEqual(await request('alice', 'events', { session_id: shared, after }),
+      { status: 409, body: { error: 'stale_cursor' } })
+    assert.deepEqual(await messages('alice'), ['Alice replacement', 'Replacement reply'])
+    console.log('PASS cursor: stale generation rejected; restart shows complete replacement')
   },
   async generation() {
     assert.deepEqual(await messages('alice'), ['Alice replacement', 'Replacement reply'])

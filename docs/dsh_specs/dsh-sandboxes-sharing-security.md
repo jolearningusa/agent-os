@@ -215,7 +215,10 @@ visible sessions and events.
 
 Expose `GET /health`, `POST /v1/sessions/list`, and
 `POST /v1/sessions/events`. The pilot data endpoints use a distinct bearer credential per synthetic
-owner and return bounded pages with a continuation cursor. In the
+owner and return bounded pages with a continuation cursor. Event cursors contain the
+generation and sequence of the preceding page. If that generation was
+replaced, the API returns HTTP 409 with `stale_cursor`. Begin again without
+a cursor to read the replacement generation. In the
 later platform integration, `userd` derives the owner from the gate-verified
 identity and passes only the internal owner ID in the request body. The
 service scopes every lookup by owner and returns the same missing result for

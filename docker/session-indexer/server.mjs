@@ -126,22 +126,29 @@ async function handle(req, res) {
     return send(res, 200, page(rows, limit, 'session_id'))
   }
 
-  const { session_id: id, after = 0 } = data
-  if (typeof id !== 'string' || !startId.test(id) || !Number.isInteger(after) || after < 0 || after > 2147483647) {
+  const { session_id: id, after } = data
+  const cursorInteger = value => Number.isInteger(value) && value > 0 && value <= 2147483647
+  if (typeof id !== 'string' || !startId.test(id) ||
+      (after !== undefined && (!after || !cursorInteger(after.generation) || !cursorInteger(after.seq)))) {
     return send(res, 400, { error: 'bad_request' })
   }
   const { rows } = await pool.query(`
-    SELECT e.seq, e.kind, e.role, e.at, e.message FROM session_pilot.sessions s
+    SELECT s.generation, e.seq, e.kind, e.role, e.at, e.message FROM session_pilot.sessions s
     LEFT JOIN LATERAL (
       SELECT seq, kind, role, at, message FROM session_pilot.session_events
       WHERE (owner_id, source, session_id, generation) = (s.owner_id, s.source, s.session_id, s.generation)
-        AND seq>$3 AND message IS NOT NULL ORDER BY seq LIMIT $4
+        AND seq>$3 AND ($5::integer IS NULL OR s.generation=$5)
+        AND message IS NOT NULL ORDER BY seq LIMIT $4
     ) e ON true
     WHERE s.owner_id=$1 AND s.source='dsh' AND s.session_id=$2
     ORDER BY e.seq
-  `, [owner, id, after, limit + 1])
+  `, [owner, id, after?.seq ?? 0, limit + 1, after?.generation ?? null])
   if (!rows.length) return send(res, 404, { error: 'not_found' })
-  return send(res, 200, page(rows.filter(row => row.seq !== null), limit, 'seq'))
+  const [{ generation }] = rows
+  if (after && generation !== after.generation) return send(res, 409, { error: 'stale_cursor' })
+  const result = page(rows.filter(row => row.seq !== null).map(({ generation: _, ...row }) => row), limit, 'seq')
+  if (result.next !== null) result.next = { generation, seq: result.next }
+  return send(res, 200, result)
 }
 
 createServer((req, res) => {
