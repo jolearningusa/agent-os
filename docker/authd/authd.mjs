@@ -1,7 +1,7 @@
 // authd: users, identities and sessions for Agent OS login.
-// Spec: docs/dsh_specs/dsh-login.md. Slice G1: the user database, the
-// Tailscale identity lookup the gate's tailnet entrance uses, session lookup,
-// and an admin CLI. Google sign-in comes in G2.
+// Spec: docs/dsh_specs/dsh-login.md. Slice G2: Google sign-in, the browser
+// routes the gate proxies on the public entrance, and logout. G1's user
+// database, Tailscale identity lookup, session lookup and admin CLI remain.
 //
 // Only authd connects to the agentos_auth database. Logs carry user ids,
 // routes, status and timings, never emails, logins, tokens or hashes.
@@ -13,7 +13,7 @@
 //   node authd.mjs list            list users (admin output includes emails)
 //   node authd.mjs domains         list allowed domains
 //   node authd.mjs allow-domain <domain> / disallow-domain <domain>
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, createPublicKey, createVerify, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import { dirname, join } from 'node:path'
@@ -23,8 +23,21 @@ const here = dirname(fileURLToPath(import.meta.url))
 
 export const SESSION_DAYS = 14
 export const SLIDE_AFTER_MS = 60 * 60 * 1000
+export const OAUTH_MS = 10 * 60 * 1000
+export const SESSION_COOKIE = '__Host-agentos_session'
+export const OAUTH_COOKIE = 'agentos_oauth'
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'
 const MIGRATION_LOCK = 4_242_001
+
+// Google endpoints. Tests override them through the config to reach a fake
+// Google with a local JWKS and token endpoint.
+const GOOGLE = {
+  auth: 'https://accounts.google.com/o/oauth2/v2/auth',
+  token: 'https://oauth2.googleapis.com/token',
+  jwks: 'https://www.googleapis.com/oauth2/v3/certs',
+}
+const GOOGLE_ISSUERS = ['https://accounts.google.com', 'accounts.google.com']
+const SKEW_SECONDS = 60
 
 const list = (text) => String(text ?? '').split(/[\s,]+/).map((v) => v.trim().toLowerCase()).filter(Boolean)
 
@@ -60,6 +73,125 @@ export function safeEqual(a, b) {
 
 export const hashToken = (token) => createHash('sha256').update(String(token)).digest()
 
+const b64url = (buf) => Buffer.from(buf).toString('base64url')
+
+/** PKCE S256 pair: a random verifier and its base64url(SHA-256) challenge. */
+export function pkcePair(bytes = randomBytes(32)) {
+  const verifier = b64url(bytes)
+  return { verifier, challenge: b64url(createHash('sha256').update(verifier).digest()) }
+}
+
+/** HMAC-signed, base64url JSON payload for the short-lived OAuth state cookie. */
+export function signState(payload, secret) {
+  const body = b64url(Buffer.from(JSON.stringify(payload)))
+  const sig = b64url(createHmac('sha256', secret).update(body).digest())
+  return `${body}.${sig}`
+}
+
+/** Verify a signed state cookie; null on a bad signature, shape or expiry. */
+export function verifyState(signed, secret, now = Date.now()) {
+  if (typeof signed !== 'string') return null
+  const at = signed.lastIndexOf('.')
+  if (at < 1) return null
+  const body = signed.slice(0, at)
+  const sig = signed.slice(at + 1)
+  const expected = b64url(createHmac('sha256', secret).update(body).digest())
+  if (!safeEqual(sig, expected)) return null
+  let payload
+  try {
+    payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
+  } catch { return null }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  if (typeof payload.exp !== 'number' || payload.exp <= now) return null
+  for (const key of ['state', 'nonce', 'verifier']) {
+    if (typeof payload[key] !== 'string' || !payload[key]) return null
+  }
+  if (typeof payload.return_to !== 'string') return null
+  return payload
+}
+
+/** A same-origin path for the post-login redirect; null when unsafe, '/' when empty. */
+export function safeReturnTo(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text) return '/'
+  if (!text.startsWith('/') || text.startsWith('//') || /[\\\r\n\u0000-\u001f\u007f]/.test(text)) return null
+  return text
+}
+
+/** Verify a Google ID token against a key set; returns the profile or null.
+ *  A missing `kid` is reported as 'deny:unknown-kid' so the caller can refetch
+ *  Google's JWKS once and retry. */
+export function verifyIdToken(idToken, { clientId, keys, nonce, nowSeconds = Math.floor(Date.now() / 1000) }) {
+  if (typeof idToken !== 'string') return null
+  const parts = idToken.split('.')
+  if (parts.length !== 3) return null
+  let header, claims
+  try {
+    header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'))
+    claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
+  } catch { return null }
+  if (header.alg !== 'RS256') return null
+  const jwk = keys.find((k) => k && k.kid === header.kid)
+  if (!jwk) return 'deny:unknown-kid'
+  const verifier = createVerify('RSA-SHA256')
+  verifier.update(`${parts[0]}.${parts[1]}`)
+  try {
+    if (!verifier.verify(createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url'))) return null
+  } catch { return null }
+  if (!GOOGLE_ISSUERS.includes(claims.iss)) return null
+  const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
+  if (!auds.includes(clientId)) return null
+  if (typeof claims.exp !== 'number' || claims.exp <= nowSeconds - SKEW_SECONDS) return null
+  if (typeof claims.iat !== 'number' || claims.iat > nowSeconds + SKEW_SECONDS) return null
+  if (claims.nonce !== nonce) return null
+  if (claims.email_verified !== true) return null
+  const email = normEmail(claims.email)
+  const sub = typeof claims.sub === 'string' ? claims.sub : ''
+  if (!email || !sub) return null
+  return { sub, email, name: cleanName(claims.name) }
+}
+
+/** Google's JWKS, cached for 10 minutes; `force` refetches once on unknown kid. */
+export function jwksClient(fetchImpl = fetch, url = GOOGLE.jwks) {
+  let keys = []
+  let fetchedAt = 0
+  return {
+    async get(force = false) {
+      if (!force && keys.length && Date.now() - fetchedAt < 10 * 60 * 1000) return keys
+      if (force && Date.now() - fetchedAt < 30 * 1000) return keys
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(5000) })
+      if (!res.ok) throw new Error(`jwks ${res.status}`)
+      const body = await res.json()
+      if (!Array.isArray(body.keys) || !body.keys.length) throw new Error('jwks: no keys')
+      keys = body.keys
+      fetchedAt = Date.now()
+      return keys
+    },
+  }
+}
+
+/** Exchange an authorization code for an ID token at Google's token endpoint. */
+export async function exchangeCode(fetchImpl, cfg, code, verifier) {
+  const body = new URLSearchParams({
+    code,
+    client_id: cfg.clientId,
+    client_secret: cfg.clientSecret,
+    redirect_uri: `${cfg.publicUrl}/__auth/google/callback`,
+    grant_type: 'authorization_code',
+    code_verifier: verifier,
+  })
+  const res = await fetchImpl(cfg.tokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!res.ok) throw Object.assign(new Error(`token ${res.status}`), { status: 502 })
+  const json = await res.json()
+  if (typeof json.id_token !== 'string') throw Object.assign(new Error('no id_token'), { status: 502 })
+  return json.id_token
+}
+
 export function config(env = process.env) {
   const need = (name) => {
     const value = env[name]
@@ -85,6 +217,17 @@ export function config(env = process.env) {
     adminEmails: list(env.AUTH_ADMIN_EMAILS).map(normEmail).filter(Boolean),
     userdUrl: env.USERD_URL ?? '',
     userdToken: env.USERD_URL ? need('USERD_TOKEN') : '',
+    // Google sign-in (G2). Browser routes return 503 when these are missing;
+    // tailnet-only deployments (G1 staging) do not need them.
+    google: {
+      clientId: env.GOOGLE_CLIENT_ID ?? '',
+      clientSecret: env.GOOGLE_CLIENT_SECRET ?? '',
+      publicUrl: env.AUTH_PUBLIC_URL ?? '',
+      stateSecret: env.AUTH_STATE_SECRET ?? '',
+      authUrl: env.GOOGLE_AUTH_URL ?? GOOGLE.auth,
+      tokenUrl: env.GOOGLE_TOKEN_URL ?? GOOGLE.token,
+      jwksUrl: env.GOOGLE_JWKS_URL ?? GOOGLE.jwks,
+    },
   }
 }
 
@@ -241,6 +384,43 @@ export function store(pool, { idFor = async () => null } = {}) {
       return pub(user)
     },
 
+    /**
+     * The user a verified Google profile maps to, or null when the email is
+     * neither already known nor in an allowed domain. A new `sub` is linked
+     * to the user with the same email; a new allowed-domain email becomes an
+     * active user (reusing userd's id when it has one). Nothing is written
+     * on refusal (AC-4).
+     */
+    async googleUser(profile) {
+      const email = normEmail(profile?.email)
+      const sub = typeof profile?.sub === 'string' ? profile.sub : ''
+      if (!email || !sub) return null
+      const name = cleanName(profile.name)
+      let user = (await pool.query(
+        `SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id
+         WHERE i.provider = 'google' AND i.subject = $1`, [sub])).rows[0]
+      if (!user) {
+        user = await userByEmail(email)
+        if (!user) {
+          if (!await domainAllowed(email)) return null
+          user = await createUser(email, 'active')
+        }
+        if (user.status === 'disabled') return null
+        await pool.query(
+          `INSERT INTO identities (provider, subject, user_id, email_at_link)
+           VALUES ('google', $1, $2, $3) ON CONFLICT DO NOTHING`, [sub, user.id, email])
+      }
+      if (user.status === 'disabled') return null
+      await pool.query(
+        `UPDATE users SET status = 'active', last_login_at = now()
+         WHERE id = $1 AND (status = 'invited' OR last_login_at IS NULL OR last_login_at < now() - interval '1 hour')`, [user.id])
+      if (name && name !== user.display_name) {
+        await pool.query('UPDATE users SET display_name = $2 WHERE id = $1', [user.id, name])
+        user.display_name = name
+      }
+      return pub(user)
+    },
+
     /** A new session for a user; returns the cookie value (stored only hashed). */
     async createSession(userId, entrance = 'public', now = new Date()) {
       const token = randomBytes(32).toString('base64url')
@@ -302,13 +482,124 @@ async function readJson(req, limit = 4096) {
   throw Object.assign(new Error('bad json'), { status: 400 })
 }
 
-export function server(cfg, pool, users) {
+function cookieValue(header, name) {
+  for (const part of String(header ?? '').split(';')) {
+    const at = part.indexOf('=')
+    if (at < 0) continue
+    if (part.slice(0, at).trim() === name) return part.slice(at + 1).trim()
+  }
+  return null
+}
+
+const html = (res, code, body, headers = {}) => {
+  res.writeHead(code, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...headers })
+  res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Cloud</title><style>body{font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:80vh;margin:0;color:#222;background:#fafafa}main{max-width:26rem;text-align:center;padding:2rem}a.button{display:inline-block;margin-top:1.5rem;padding:.7rem 1.2rem;background:#1a73e8;color:#fff;border-radius:6px;text-decoration:none}</style></head>
+<body><main>${body}</main></body></html>\n`)
+  return code
+}
+
+const redirect = (res, location, headers = {}) => {
+  res.writeHead(302, { location, 'cache-control': 'no-store', ...headers })
+  res.end()
+  return 302
+}
+
+/** Browser sign-in routes (the gate forwards /__auth/* to us, unauthenticated).
+ *  `deps` carries a fake Google for tests: fetchImpl, jwks and now. */
+async function browserRoute(req, res, path, cfg, users, deps) {
+  const google = cfg.google ?? {}
+  const configured = Boolean(google.clientId && google.clientSecret && google.publicUrl && google.stateSecret)
+  if (!configured) return html(res, 503, '<h1>Sign-in unavailable</h1><p>The login service is not configured.</p>')
+  const url = new URL(req.url, 'http://localhost')
+  const fetchImpl = deps.fetchImpl ?? fetch
+  const jwks = deps.jwks ?? jwksClient(fetchImpl, google.jwksUrl)
+  const now = deps.now ?? Date.now
+
+  try {
+    if (req.method === 'GET' && path === '/__auth/login') {
+      const back = safeReturnTo(url.searchParams.get('return_to')) ?? '/'
+      const start = `/__auth/google/start?return_to=${encodeURIComponent(back)}`
+      return html(res, 200, `<h1>Agent Cloud</h1><p>Sign in to your workspace.</p><a class="button" href="${start}">Sign in with Google</a>`)
+    }
+
+    if (req.method === 'GET' && path === '/__auth/google/start') {
+      const back = safeReturnTo(url.searchParams.get('return_to'))
+      if (back === null) return html(res, 400, '<h1>Invalid return address</h1><p>Try signing in again.</p>')
+      const state = randomBytes(24).toString('base64url')
+      const nonce = randomBytes(24).toString('base64url')
+      const { verifier, challenge } = pkcePair()
+      const signed = signState({ state, nonce, verifier, return_to: back, exp: now() + OAUTH_MS }, google.stateSecret)
+      const params = new URLSearchParams({
+        client_id: google.clientId,
+        redirect_uri: `${google.publicUrl}/__auth/google/callback`,
+        response_type: 'code',
+        scope: 'openid email profile',
+        state,
+        nonce,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        prompt: 'select_account',
+      })
+      const cookie = `${OAUTH_COOKIE}=${signed}; Path=/__auth/; Max-Age=${OAUTH_MS / 1000}; Secure; HttpOnly; SameSite=Lax`
+      return redirect(res, `${google.authUrl}?${params}`, { 'set-cookie': cookie })
+    }
+
+    if (req.method === 'GET' && path === '/__auth/google/callback') {
+      const payload = verifyState(cookieValue(req.headers.cookie, OAUTH_COOKIE), google.stateSecret, now())
+      const given = url.searchParams.get('state') ?? ''
+      if (!payload || !safeEqual(given, payload.state)) {
+        return html(res, 400, '<h1>Sign-in failed</h1><p>Your sign-in session expired. Please try again.</p>')
+      }
+      const code = url.searchParams.get('code')
+      if (!code || code.length > 4096) {
+        return html(res, 400, '<h1>Sign-in failed</h1><p>Google did not return a valid code.</p>')
+      }
+      const idToken = await exchangeCode(fetchImpl, google, code, payload.verifier)
+      let profile = verifyIdToken(idToken, { clientId: google.clientId, keys: await jwks.get(), nonce: payload.nonce })
+      if (profile === 'deny:unknown-kid') {
+        profile = verifyIdToken(idToken, { clientId: google.clientId, keys: await jwks.get(true), nonce: payload.nonce })
+      }
+      if (!profile || typeof profile !== 'object') {
+        return html(res, 403, '<h1>Sign-in failed</h1><p>We could not verify your Google account.</p>')
+      }
+      const user = await users.googleUser(profile)
+      if (!user) {
+        return html(res, 403, '<h1>No access yet</h1><p>Ask an admin to invite you.</p>')
+      }
+      const token = await users.createSession(user.user_id, 'public')
+      const back = safeReturnTo(payload.return_to) ?? '/'
+      const cookie = `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${SESSION_DAYS * 86400}; Secure; HttpOnly; SameSite=Lax`
+      const clear = `${OAUTH_COOKIE}=; Path=/__auth/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+      return redirect(res, back, { 'set-cookie': [cookie, clear] })
+    }
+
+    if (req.method === 'POST' && path === '/__auth/logout') {
+      const token = cookieValue(req.headers.cookie, SESSION_COOKIE)
+      if (token) await users.revokeSession(hashToken(token))
+      const clear = `${SESSION_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+      return redirect(res, '/__auth/login', { 'set-cookie': clear })
+    }
+
+    return html(res, 404, '<h1>Not found</h1>')
+  } catch (err) {
+    if (err.status === 502) return html(res, 502, '<h1>Sign-in unavailable</h1><p>Google did not answer. Please try again.</p>')
+    console.error(`authd: ${req.method} ${path} failed: ${err.code ?? err.name}`)
+    return html(res, 503, '<h1>Sign-in unavailable</h1><p>Try again in a moment.</p>')
+  }
+}
+
+export function server(cfg, pool, users, deps = {}) {
   return http.createServer(async (req, res) => {
     const started = Date.now()
     const path = (req.url ?? '/').split('?')[0]
     let status = 500
     const reply = (code, body) => { status = code; send(res, code, body) }
     try {
+      if (path.startsWith('/__auth/')) {
+        status = await browserRoute(req, res, path, cfg, users, deps)
+        return
+      }
       if (req.method === 'GET' && path === '/health') {
         try {
           await pool.query('SELECT 1')

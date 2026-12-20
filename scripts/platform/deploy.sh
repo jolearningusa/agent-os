@@ -311,6 +311,10 @@ if has_profile multiuser; then
   set_env AUTHD_DB_PASSWORD "$(openssl rand -hex 32)"
   set_env AUTHD_TOKEN "$(openssl rand -hex 32)"
   set_env PLATFORM_AUTHD_URL "http://authd:8090"
+  # Google sign-in (G2): the state cookie is HMAC-signed with this secret.
+  # GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / AUTH_PUBLIC_URL are set by the
+  # owner in .env once the OAuth client exists (see dsh-login.md).
+  set_env AUTH_STATE_SECRET "$(openssl rand -hex 32)"
   say "catalog"
   bash "$dir/scripts/platform/fetch-catalog.sh" "$(env_value PLATFORM_CATALOG_DIR)" \
     "$(env_value CATALOG_REPO)" "$(env_value CATALOG_REF)" \

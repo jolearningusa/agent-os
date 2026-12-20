@@ -2,7 +2,7 @@
 // A local key server stands in for Cloudflare Access and an echo server for
 // DSH, so this runs offline.
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync, randomBytes, createHmac } from 'node:crypto'
+import { createSign, generateKeyPairSync, randomBytes, createHmac, createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -10,6 +10,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { dshCookieName, headerName, readDshSecret, rewriteCookies, start, verifyAccessJwt } from './gate.mjs'
+
+const SESSION_COOKIE = '__Host-agentos_session'
+const tokenHash = (token) => createHash('sha256').update(token).digest('hex')
 
 const TEAM = 'example-team.cloudflareaccess.com'
 const AUD = 'test-audience'
@@ -157,7 +160,7 @@ test('websocket upgrades are gated too', async () => {
 
 // ---- GATE_AUTH=platform (docs/dsh_specs/dsh-login.md, slice G1) ------------
 
-test('platform mode: tailnet entrance asks authd; public entrance and forged headers get nothing', async () => {
+test('platform mode: tailnet entrance asks authd; public entrance ignores forged headers', async () => {
   const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
   const asked = []
   const authd = http.createServer((req, res) => {
@@ -217,9 +220,10 @@ test('platform mode: tailnet entrance asks authd; public entrance and forged hea
     assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'tagged-devices' })).status, 403)
     // authd failing is a 503, never a pass.
     assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'broken@example.com' })).status, 503)
-    // Public entrance: a forged Tailscale header (or anything else) gets nothing in G1.
+    // Public entrance: a forged Tailscale header is ignored; with no session
+    // cookie an API request gets 401 and never reaches DSH or authd.
     const before = asked.length
-    assert.equal((await call(publicPort, { 'tailscale-user-login': 'ann@example.com' })).status, 403)
+    assert.equal((await call(publicPort, { 'tailscale-user-login': 'ann@example.com' })).status, 401)
     assert.equal(asked.length, before)
     assert.equal((await call(publicPort, {}, '/__gate/health')).status, 200)
     assert.equal((await call(tailnetPort, {}, '/__gate/health')).status, 200)
@@ -234,7 +238,7 @@ test('platform mode: tailnet entrance asks authd; public entrance and forged hea
       s.on('error', reject)
     })
     assert.match(await ws(tailnetPort, 'ann@example.com'), /101[\s\S]*user=ann@example\.com/)
-    assert.match(await ws(publicPort, 'ann@example.com'), /^HTTP\/1\.1 403/)
+    assert.match(await ws(publicPort, 'ann@example.com'), /^HTTP\/1\.1 401/)
   } finally {
     g.close()
     authd.close()
@@ -249,4 +253,108 @@ test('Tailscale-User-Name decoding', () => {
   assert.equal(headerName(Buffer.from('李四').toString('latin1')), '李四')
   assert.equal(headerName('A\r\nB'), 'AB')
   assert.equal(headerName(undefined), null)
+})
+
+// ---- GATE_AUTH=platform, public entrance (docs/dsh_specs/dsh-login.md, G2) --
+
+test('cookies: platform cookies are stripped before DSH', () => {
+  const out = rewriteCookies(
+    `a=1; ${SESSION_COOKIE}=v1.secret; agentos_oauth=signed; dsh-auth-x=v2.peer`, 'agent.example', secret
+  )
+  assert.ok(out.includes('a=1') && out.includes('dsh-auth-x=v2.peer'))
+  assert.ok(!out.includes('secret') && !out.includes('signed'))
+})
+
+test('platform public entrance: session cookie, login redirect, /__auth proxy and logout', async () => {
+  const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
+  const GOOD = 'a'.repeat(43)
+  const asked = []
+  const authd = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      asked.push({ path: req.url, method: req.method, auth: req.headers.authorization, body, cookie: req.headers.cookie })
+      if (req.url === '/sessions/resolve') {
+        const hash = JSON.parse(body).token_hash
+        if (hash === tokenHash(GOOD)) return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'ann@example.com', role: 'member', display_name: 'Ann Example' }))
+        res.writeHead(404); return res.end('{"error":"not_found"}')
+      }
+      if (req.url.startsWith('/__auth/')) {
+        res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'agentos_oauth=signed; Path=/__auth/' })
+        return res.end('<h1>Sign in with Google</h1>')
+      }
+      res.writeHead(404); res.end('{}')
+    })
+  })
+  const upstream = http.createServer((req, res) => res.end(JSON.stringify({ headers: req.headers })))
+  upstream.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    socket.end(`user=${req.headers['x-agent-os-user']}`)
+  })
+  const authdPort = await listen(authd)
+  const upstreamPort = await listen(upstream)
+  const dir = mkdtempSync(join(tmpdir(), 'gate-public-'))
+  writeFileSync(join(dir, 'creds.yaml'), credentialsYaml)
+  const g = start({
+    authMode: 'platform', listenPort: 0, tailnetPort: 0, upstreamHost: '127.0.0.1', upstreamPort,
+    credentialsFile: join(dir, 'creds.yaml'), authdUrl: `http://127.0.0.1:${authdPort}`, authdToken: 'authd-token',
+  })
+  await Promise.all([new Promise((r) => g.once('listening', r)), new Promise((r) => g.tailnet.once('listening', r))])
+  const port = g.address().port
+  const call = (headers, path = '/api/x', accept = 'application/json') => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { host: 'agent.example', accept, ...headers } }, (res) => {
+      let body = ''
+      res.on('data', (c) => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }))
+    }).on('error', reject)
+  })
+  try {
+    // Browser navigation without a session: 302 to authd's login page with return_to.
+    const nav = await call({}, '/m/conversations?x=1', 'text/html')
+    assert.equal(nav.status, 302)
+    assert.equal(nav.headers.location, '/__auth/login?return_to=%2Fm%2Fconversations%3Fx%3D1')
+    // API without a session: 401 (no authd call).
+    assert.equal((await call({})).status, 401)
+    // /__auth/* is proxied to authd unauthenticated, with cookies and headers.
+    const login = await call({ cookie: 'agentos_oauth=signed' }, '/__auth/login', 'text/html')
+    assert.equal(login.status, 200)
+    assert.match(login.body, /Sign in with Google/)
+    assert.ok(asked.some((a) => a.path === '/__auth/login' && !a.auth))
+    // Valid cookie reaches DSH as the person, platform cookies stripped.
+    const ok = await call({ cookie: `${SESSION_COOKIE}=${GOOD}` })
+    assert.equal(ok.status, 200)
+    const { headers } = JSON.parse(ok.body)
+    assert.equal(headers['x-agent-os-user'], 'ann@example.com')
+    assert.ok(!String(headers.cookie).includes(SESSION_COOKIE))
+    assert.ok(headers.cookie.includes(`${dshCookieName('agent.example')}=v1.`))
+    // authd got the hash, never the raw token.
+    const resolve = asked.find((a) => a.path === '/sessions/resolve')
+    assert.deepEqual(JSON.parse(resolve.body), { token_hash: tokenHash(GOOD) })
+    // Cached: a second request does not ask authd again.
+    const before = asked.filter((a) => a.path === '/sessions/resolve').length
+    assert.equal((await call({ cookie: `${SESSION_COOKIE}=${GOOD}` })).status, 200)
+    assert.equal(asked.filter((a) => a.path === '/sessions/resolve').length, before)
+    // Bad cookie: 401, no DSH.
+    assert.equal((await call({ cookie: `${SESSION_COOKIE}=${'b'.repeat(43)}` })).status, 401)
+    // /m/api/me reports public entrance and a sign-out URL.
+    const me = await call({ cookie: `${SESSION_COOKIE}=${GOOD}` }, '/m/api/me')
+    assert.deepEqual(JSON.parse(me.body), { email: 'ann@example.com', name: 'Ann Example', entrance: 'public', sign_out: '/__auth/logout' })
+    // WebSocket upgrades require the cookie too.
+    const ws = (headers) => new Promise((resolve) => {
+      const s = net.connect(port, '127.0.0.1', () => {
+        const lines = ['GET /ws HTTP/1.1', 'Host: agent.example', 'Upgrade: websocket', 'Connection: Upgrade']
+        for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`)
+        s.write(lines.join('\r\n') + '\r\n\r\n')
+      })
+      let data = ''
+      s.on('data', (c) => { data += c })
+      s.on('end', () => resolve(data))
+    })
+    assert.match(await ws({ Cookie: `${SESSION_COOKIE}=${GOOD}` }), /101[\s\S]*user=ann@example\.com/)
+    assert.match(await ws({}), /^HTTP\/1\.1 401/)
+  } finally {
+    g.close()
+    authd.close()
+    upstream.close()
+  }
 })

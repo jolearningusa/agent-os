@@ -2,6 +2,7 @@
 // Unix socket only). Spec: docs/dsh_specs/dsh-login.md.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash, createSign, generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -9,7 +10,11 @@ import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { cleanName, cli, hashToken, migrate, newUserId, normDomain, normEmail, server, SESSION_DAYS, store, userdIds } from './authd.mjs'
+import {
+  cleanName, cli, hashToken, migrate, newUserId, normDomain, normEmail, pkcePair,
+  safeReturnTo, server, SESSION_COOKIE, SESSION_DAYS, signState, store, userdIds,
+  verifyIdToken, verifyState,
+} from './authd.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -71,6 +76,54 @@ test('normalizers and ids', () => {
   assert.equal(cleanName('  '), null)
   assert.equal(cleanName('x'.repeat(300)).length, 100)
   assert.equal(cleanName('A\r\nB'), 'AB')
+})
+
+test('PKCE, signed state and same-origin return_to', () => {
+  const { verifier, challenge } = pkcePair(Buffer.alloc(32, 7))
+  assert.match(verifier, /^[A-Za-z0-9_-]{43}$/)
+  assert.equal(challenge, createHash('sha256').update(verifier).digest('base64url'))
+  assert.notEqual(verifier, challenge)
+  const payload = { state: 'st', nonce: 'no', verifier, return_to: '/m', exp: Date.now() + 1000 }
+  const signed = signState(payload, 'secret')
+  assert.deepEqual(verifyState(signed, 'secret'), payload)
+  assert.equal(verifyState(signed, 'wrong'), null)
+  assert.equal(verifyState(signed.slice(0, -1) + 'x', 'secret'), null)
+  assert.equal(verifyState('no-dot', 'secret'), null)
+  assert.equal(verifyState(signState({ ...payload, exp: Date.now() - 1 }, 'secret'), 'secret'), null)
+  assert.equal(verifyState(signState({ ...payload, state: '' }, 'secret'), 'secret'), null)
+  assert.equal(safeReturnTo(''), '/')
+  assert.equal(safeReturnTo('/m/conversations?x=1'), '/m/conversations?x=1')
+  assert.equal(safeReturnTo('https://evil.example/'), null)
+  assert.equal(safeReturnTo('//evil.example/'), null)
+  assert.equal(safeReturnTo('/x\r\nSet-Cookie: a=b'), null)
+  assert.equal(safeReturnTo('/x\\y'), null)
+})
+
+test('verifyIdToken: signature, claims, nonce and email_verified', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }
+  const now = Math.floor(Date.now() / 1000)
+  const token = (claims = {}, { key = privateKey, kid = 'k1' } = {}) => {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid })).toString('base64url')
+    const body = Buffer.from(JSON.stringify({
+      iss: 'https://accounts.google.com', aud: 'client-42', sub: 'google-sub',
+      email: 'ann@example.com', email_verified: true, nonce: 'nonce-1',
+      iat: now, exp: now + 300, name: 'Ann Example', ...claims,
+    })).toString('base64url')
+    const sig = createSign('RSA-SHA256').update(`${header}.${body}`).sign(key).toString('base64url')
+    return `${header}.${body}.${sig}`
+  }
+  const opts = { clientId: 'client-42', keys: [jwk], nonce: 'nonce-1', nowSeconds: now }
+  assert.deepEqual(verifyIdToken(token(), opts), { sub: 'google-sub', email: 'ann@example.com', name: 'Ann Example' })
+  assert.equal(verifyIdToken(token({ email_verified: false }), opts), null)
+  assert.equal(verifyIdToken(token({ aud: 'other' }), opts), null)
+  assert.equal(verifyIdToken(token({ iss: 'https://evil.example' }), opts), null)
+  assert.equal(verifyIdToken(token({ nonce: 'other' }), opts), null)
+  assert.equal(verifyIdToken(token({ exp: now - 100 }), opts), null)
+  assert.equal(verifyIdToken(token({ iat: now + 100 }), opts), null)
+  assert.equal(verifyIdToken(token({}, { kid: 'k2' }), opts), 'deny:unknown-kid')
+  assert.equal(verifyIdToken(token(), { ...opts, keys: [] }), 'deny:unknown-kid')
+  assert.equal(verifyIdToken('a.b.c', opts), null)
 })
 
 test('userdIds asks userd whois and accepts only well-formed ids', async () => {
@@ -227,4 +280,158 @@ test('CLI: invite, list, disable, domains', { skip }, async () => {
   await assert.rejects(cli(['invite', 'nope'], users, () => {}), /usage/)
   await assert.rejects(cli(['disable', 'ghost@x.com'], users, () => {}), /no such user/)
   await assert.rejects(cli(['bogus'], users, () => {}), /commands/)
+})
+
+// ---- G2: Google sign-in, session cookie and logout ------------------------
+
+function fakeGoogle() {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }
+  const state = { code: '', nonce: '', sub: 'google-sub-1', email: '', verified: true }
+  const fetchImpl = async (url, init) => {
+    if (String(url).includes('/jwks')) return new Response(JSON.stringify({ keys: [jwk] }), { status: 200 })
+    if (String(url).includes('/token')) {
+      const form = new URLSearchParams(init.body)
+      assert.equal(form.get('code'), state.code)
+      assert.equal(form.get('code_verifier'), state.verifier)
+      const now = Math.floor(Date.now() / 1000)
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
+      const body = Buffer.from(JSON.stringify({
+        iss: 'https://accounts.google.com', aud: 'client-42', sub: state.sub,
+        email: state.email, email_verified: state.verified, nonce: state.nonce,
+        iat: now, exp: now + 300, name: 'Ann Example',
+      })).toString('base64url')
+      const sig = createSign('RSA-SHA256').update(`${header}.${body}`).sign(privateKey).toString('base64url')
+      return new Response(JSON.stringify({ id_token: `${header}.${body}.${sig}` }), { status: 200 })
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  }
+  return { state, fetchImpl }
+}
+
+const gcfg = {
+  google: {
+    clientId: 'client-42', clientSecret: 'secret', publicUrl: 'https://agent.example',
+    stateSecret: 'state-secret', authUrl: 'https://accounts.example/auth',
+    tokenUrl: 'https://accounts.example/token', jwksUrl: 'https://accounts.example/jwks',
+  },
+}
+
+async function withServer(deps, fn) {
+  const srv = server({ token: 't', ...gcfg }, pool, users, deps)
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  try { return await fn(base) } finally { srv.close() }
+}
+
+test('G2: login page and Google start set a signed state cookie', { skip }, async () => {
+  const g = fakeGoogle()
+  await withServer({ fetchImpl: g.fetchImpl }, async (base) => {
+    const page = await fetch(`${base}/__auth/login?return_to=%2Fm%2Fconversations`)
+    assert.equal(page.status, 200)
+    assert.match(await page.text(), /Sign in with Google/)
+    const start = await fetch(`${base}/__auth/google/start?return_to=%2Fm%2Fconversations`, { redirect: 'manual' })
+    assert.equal(start.status, 302)
+    const location = new URL(start.headers.get('location'))
+    assert.equal(location.origin + location.pathname, 'https://accounts.example/auth')
+    assert.equal(location.searchParams.get('client_id'), 'client-42')
+    assert.equal(location.searchParams.get('code_challenge_method'), 'S256')
+    assert.equal(location.searchParams.get('prompt'), 'select_account')
+    assert.equal(location.searchParams.get('redirect_uri'), 'https://agent.example/__auth/google/callback')
+    const setCookie = start.headers.get('set-cookie')
+    assert.match(setCookie, /agentos_oauth=/)
+    assert.match(setCookie, /Path=\/__auth\//)
+    assert.match(setCookie, /HttpOnly/)
+    assert.match(setCookie, /Secure/)
+    const signed = /agentos_oauth=([^;]+)/.exec(setCookie)[1]
+    const payload = verifyState(signed, 'state-secret')
+    assert.equal(payload.state, location.searchParams.get('state'))
+    assert.equal(payload.nonce, location.searchParams.get('nonce'))
+    assert.equal(payload.return_to, '/m/conversations')
+    g.state.code = 'code-1'
+    g.state.nonce = payload.nonce
+    g.state.verifier = payload.verifier
+  })
+})
+
+test('G2: callback creates a session, cookie is Secure, logout revokes', { skip }, async () => {
+  const g = fakeGoogle()
+  const email = 'g2-user@jolearning.com'
+  const { verifier, challenge } = pkcePair()
+  const state = 'state-xyz'
+  const nonce = 'nonce-xyz'
+  const signed = signState({ state, nonce, verifier, return_to: '/m', exp: Date.now() + 60000 }, 'state-secret')
+  g.state.code = 'code-2'
+  g.state.nonce = nonce
+  g.state.verifier = verifier
+  g.state.email = email
+  await withServer({ fetchImpl: g.fetchImpl }, async (base) => {
+    const cb = await fetch(`${base}/__auth/google/callback?code=code-2&state=${state}`, {
+      headers: { cookie: `agentos_oauth=${signed}` }, redirect: 'manual',
+    })
+    assert.equal(cb.status, 302)
+    assert.equal(cb.headers.get('location'), '/m')
+    const cookies = cb.headers.getSetCookie()
+    const session = cookies.find((c) => c.startsWith(`${SESSION_COOKIE}=`))
+    assert.match(session, /Path=\/; Max-Age=1209600; Secure; HttpOnly; SameSite=Lax/)
+    assert.equal(session.split(';')[0].split('=')[1].length, 43)
+    const token = session.split(';')[0].split('=')[1]
+    // Stored only hashed; the registry id is reused and the user is active.
+    const user = await users.userByEmail(email)
+    assert.equal(user.status, 'active')
+    assert.equal((await pool.query("SELECT user_id FROM identities WHERE provider = 'google' AND subject = 'google-sub-1'")).rows[0].user_id, user.id)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions WHERE token_hash = $1', [hashToken(token)])).rows[0].n, 1)
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM sessions WHERE encode(token_hash, \'escape\') = $1', [token])).rows[0].n, 0)
+    assert.ok(await users.resolveSession(hashToken(token)))
+    // Session survives a re-resolve and the gate's hash path.
+    const resolve = await fetch(`${base}/sessions/resolve`, {
+      method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ token_hash: hashToken(token).toString('hex') }),
+    })
+    assert.equal(resolve.status, 200)
+    assert.equal((await resolve.json()).email, email)
+    // Logout revokes and clears the cookie.
+    const out = await fetch(`${base}/__auth/logout`, {
+      method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${token}` }, redirect: 'manual',
+    })
+    assert.equal(out.status, 302)
+    assert.match(out.headers.get('set-cookie'), /Max-Age=0/)
+    assert.equal(await users.resolveSession(hashToken(token)), null)
+  })
+})
+
+test('G2: bad state, unknown email and unverified email create no session', { skip }, async () => {
+  const g = fakeGoogle()
+  const { verifier } = pkcePair()
+  const bad = async ({ email, state = 'state-ok', given = state, verified = true, nonce = 'nonce-ok', sub = 'fresh-sub' }) => {
+    g.state.code = 'code-x'
+    g.state.nonce = nonce
+    g.state.verifier = verifier
+    g.state.email = email
+    g.state.verified = verified
+    g.state.sub = sub
+    const signed = signState({ state, nonce, verifier, return_to: '/', exp: Date.now() + 60000 }, 'state-secret')
+    return withServer({ fetchImpl: g.fetchImpl }, async (base) => {
+      const res = await fetch(`${base}/__auth/google/callback?code=code-x&state=${given}`, {
+        headers: { cookie: `agentos_oauth=${signed}` }, redirect: 'manual',
+      })
+      return res.status
+    })
+  }
+  assert.equal(await bad({ email: 'g2-user@jolearning.com', given: 'wrong-state' }), 400)
+  assert.equal(await bad({ email: 'stranger@gmail.com' }), 403)
+  assert.equal(await bad({ email: 'g2-user@jolearning.com', verified: false }), 403)
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM users WHERE email = 'stranger@gmail.com'")).rows[0].n, 0)
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM identities WHERE subject = 'fresh-sub'")).rows[0].n, 0)
+})
+
+test('G2: browser routes return 503 when Google is not configured', { skip }, async () => {
+  const srv = server({ token: 't' }, pool, users)
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/__auth/login`)
+    assert.equal(res.status, 503)
+  } finally {
+    srv.close()
+  }
 })
