@@ -184,6 +184,14 @@ class DshAgentCloudBrandTest(unittest.TestCase):
         self.assertIn("+export const MENU_LABEL = 'Agent Cloud'", patch)
         self.assertIn("name: 'sidebar.panellist'", patch)
 
+    def test_w4_patch_filters_presets_and_shows_workspace_icons(self):
+        # docs/dsh_specs/dsh-workspaces-specialists.md (W4).
+        patch = (PATCHES / "0004-agent-cloud-w4.patch").read_text(encoding="utf-8")
+        self.assertIn("presetVisibleInWorkspace", patch)
+        self.assertIn("/agent-os/workspaces", patch)
+        self.assertIn("/agent-os/workspace-icon", patch)
+        self.assertIn("workspace-icons.mjs", patch)
+
     def test_dockerfile_patches_before_build_and_sets_the_title(self):
         text = DOCKERFILE.read_text(encoding="utf-8")
         apply = text.index("git apply")
@@ -231,6 +239,8 @@ class DshDiscoverOverlayTest(unittest.TestCase):
         )
         self.assertIn("docker/platform/workspaces.mjs", text)
         self.assertIn("docker/platform/specialists.mjs", text)
+        self.assertIn("docker/platform/delegation.mjs", text)
+        self.assertIn("docker/platform/workspace-icons.mjs", text)
 
 
 if __name__ == "__main__":

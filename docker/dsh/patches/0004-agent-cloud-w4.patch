@@ -1,0 +1,311 @@
+diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetComposerSeat.tsx b/packages/client/ui-agent-preset/src/client/AgentPresetComposerSeat.tsx
+index 9bc10b3a50..e2654980c2 100644
+--- a/packages/client/ui-agent-preset/src/client/AgentPresetComposerSeat.tsx
++++ b/packages/client/ui-agent-preset/src/client/AgentPresetComposerSeat.tsx
+@@ -25,7 +25,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
+ import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
+ import { presetDisplayText } from './locales.ts'
+-import { PresetPicker } from './PresetPicker.tsx'
++import { PresetPicker, workspaceSlugFromCwd } from './PresetPicker.tsx'
+ import css from './AgentPresetComposerSeat.module.css'
+ 
+ /** Registration-side business face of the composer chip: the chip face plus the notice's dismissal. */
+@@ -64,6 +64,7 @@ export function AgentPresetComposerSeat({
+   const state = useAgentPresetSeat(snapshot => snapshot)
+   // The chip controller follows the main view's Session, as the new-session chip does.
+   const main = useSessionRetainInfo(info => (info?.retainedBy.mainView ?? 0) > 0)
++  const workspaceSlug = useSessions(sessions => workspaceSlugFromCwd(sessions.byId[sessionId]?.cwd))
+   const offered = useSessions((sessions) => {
+     const values = sessions.byId[sessionId]?.projectionValues
+     // `sessionListMetadata.blank`, not the summary's `blank`: it changes with `agentPresetSelectable`, in the frame
+@@ -93,6 +94,7 @@ export function AgentPresetComposerSeat({
+     <PresetPicker
+       state={state}
+       developerTools={developerTools}
++      workspaceSlug={workspaceSlug}
+       select={pick}
+       dismissRefusal={dismissRefusal}
+       hint={t('composerSeatHint')}
+diff --git a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx
+index 5ec44b8b88..7921b9b83b 100644
+--- a/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx
++++ b/packages/client/ui-agent-preset/src/client/AgentPresetSeat.tsx
+@@ -21,7 +21,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
+ import type { AgentPresetSeatState } from './seat-store.ts'
+ import { presetDisplayText } from './locales.ts'
+-import { PresetPicker } from './PresetPicker.tsx'
++import { PresetPicker, workspaceSlugFromCwd } from './PresetPicker.tsx'
+ import css from './AgentPresetSeat.module.css'
+ 
+ /** Registration-side business face for the hero chip and the composer chip. */
+@@ -75,10 +75,13 @@ export type AgentPresetSeatProps =
+  * @returns The chip and any pending selection refusal, or null outside the main view.
+  */
+ export function AgentPresetSeat({
+-  sessionId, useSessionRetainInfo, load, select, dismissRefusal, introduced, useAgentPresetSeat, useDeveloperTools, useMediaQuery, t,
++  sessionId, useSessions, useSessionRetainInfo, load, select, dismissRefusal, introduced, useAgentPresetSeat, useDeveloperTools, useMediaQuery, t,
+ }: AgentPresetSeatProps) {
+   const developerTools = useDeveloperTools(value => value)
+   const state = useAgentPresetSeat(snapshot => snapshot)
++  const workspaceSlug = useSessions(sessions => workspaceSlugFromCwd(
++    sessionId === undefined ? undefined : sessions.byId[sessionId]?.cwd,
++  ))
+   const main = useSessionRetainInfo(info => sessionId === undefined
+     || (info?.retainedBy.mainView ?? 0) > 0)
+   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+@@ -139,6 +142,7 @@ export function AgentPresetSeat({
+     <PresetPicker
+       state={state}
+       developerTools={developerTools}
++      workspaceSlug={workspaceSlug}
+       select={select}
+       dismissRefusal={dismissRefusal}
+       hint={t('seatHint')}
+diff --git a/packages/client/ui-agent-preset/src/client/PresetPicker.tsx b/packages/client/ui-agent-preset/src/client/PresetPicker.tsx
+index e7dbb5495e..c6bfd2508b 100644
+--- a/packages/client/ui-agent-preset/src/client/PresetPicker.tsx
++++ b/packages/client/ui-agent-preset/src/client/PresetPicker.tsx
+@@ -19,6 +19,27 @@ import css from './PresetPicker.module.css'
+ /** Duration of a selection-refusal banner, including a revision becoming unavailable during a pick. */
+ const REFUSAL_HOLD_MS = 8000
+ 
++/** Workspace slug in a rendered preset id: `/workspace/taxes` → `taxes`. */
++export function workspaceSlugFromCwd(cwd: string | undefined): string | undefined {
++  if (cwd === '/workspace') return 'workspace'
++  if (typeof cwd === 'string' && cwd.startsWith('/workspace/')) {
++    return cwd.slice('/workspace/'.length).split('/')[0] || 'workspace'
++  }
++  return undefined
++}
++
++/**
++ * Built-in and person presets stay in every workspace. A `ws-<slug>--` preset
++ * appears only in that workspace. An unknown slug shows every preset.
++ */
++export function presetVisibleInWorkspace(id: string, slug: string | undefined): boolean {
++  if (!slug) return true
++  if (id.startsWith('me--')) return true
++  const match = /^ws-([a-z0-9-]+)--/.exec(id)
++  if (!match) return true
++  return match[1] === slug
++}
++
+ /** Classes of one chip's trigger, from the chip's own CSS module. */
+ export interface PresetPickerClasses {
+   /** The Menu anchor wrapper around the trigger. */
+@@ -39,6 +60,8 @@ export interface PresetPickerProps extends PropsLocale<'settings.agentPreset'> {
+   readonly state: AgentPresetSeatState
+   /** Shared Developer tools preference; off hides the PTC and Minimal menu choices. */
+   readonly developerTools: boolean
++  /** Current workspace slug; workspace presets of other slugs stay out of the menu. */
++  readonly workspaceSlug?: string | undefined
+   /** Select one preset; resolves to a refusal, or undefined. */
+   readonly select: (id: string) => Promise<string | undefined>
+   /** Acknowledge the refusal whose Toast finished. */
+@@ -66,7 +89,7 @@ export interface PresetPickerProps extends PropsLocale<'settings.agentPreset'> {
+  * @returns the trigger with its menu once the roster and the shown preset are known, and any pending refusal Toast.
+  */
+ export function PresetPicker({
+-  state, developerTools, select, dismissRefusal, hint, triggerLabel, side, classes, label, notice, t,
++  state, developerTools, workspaceSlug, select, dismissRefusal, hint, triggerLabel, side, classes, label, notice, t,
+ }: PresetPickerProps) {
+   const [open, setOpen] = useState(false)
+   // The seq keys the banner, so picking the same broken preset twice replays
+@@ -82,8 +105,9 @@ export function PresetPicker({
+   }, [state.error])
+ 
+   const options = useMemo(
+-    () => state.options.filter(option => developerTools || !requiresCodingTools(option)),
+-    [state.options, developerTools],
++    () => state.options.filter(option =>
++      (developerTools || !requiresCodingTools(option)) && presetVisibleInWorkspace(option.id, workspaceSlug)),
++    [state.options, developerTools, workspaceSlug],
+   )
+ 
+   useEffect(() => {
+diff --git a/packages/client/ui-brand-official/src/index.ts b/packages/client/ui-brand-official/src/index.ts
+index df38f3cfa5..24e91a473f 100644
+--- a/packages/client/ui-brand-official/src/index.ts
++++ b/packages/client/ui-brand-official/src/index.ts
+@@ -1,7 +1,91 @@
+ /**
+  * Official browser-brand plugin, node half. The empty apply gives Loader a
+  * host-side row while the browser half ships through `exports["./client"]`.
++ * W4 registers workspace icon routes when the composition has a webServer.
+  */
+ 
+-/** Host plugin body — this package contributes browser presentation only. */
+-export function apply(): void {}
++type IconModule = {
++  dshWorkspaceList: () => Array<{ id: string; path: string; icon: string | null; icon_kind: string }>
++  dshWorkspaceIcon: (id: string) => { type: string; body: Uint8Array } | undefined
++}
++
++type HostResponse = {
++  statusCode: number
++  setHeader: (name: string, value: string) => void
++  end: (body?: string | Uint8Array) => void
++}
++
++type HostRequest = { method?: string; url?: string }
++
++type HostWebServer = {
++  register: (route: {
++    kind: 'exact'
++    path: string
++    auth?: string
++    handler: (req: HostRequest, res: HostResponse) => void | Promise<void>
++  }) => () => void
++}
++
++type HostContext = {
++  webServer?: HostWebServer
++  get?: (name: string) => unknown
++  effect?: (fn: () => void | (() => void), label?: string) => void
++}
++
++async function loadIcons(): Promise<IconModule | undefined> {
++  try {
++    return await import('/usr/local/lib/platform/workspace-icons.mjs') as IconModule
++  } catch {
++    return undefined
++  }
++}
++
++function sendJson(res: HostResponse, status: number, body: unknown): void {
++  res.statusCode = status
++  res.setHeader('content-type', 'application/json; charset=utf-8')
++  res.setHeader('cache-control', 'no-store')
++  res.end(JSON.stringify(body))
++}
++
++/** Host plugin body — brand presentation plus W4 workspace icon routes. */
++export function apply(ctx: HostContext = {}): void {
++  const web = ctx.webServer ?? (ctx.get?.('webServer') as HostWebServer | undefined)
++  if (web?.register === undefined) return
++  const register = (path: string, handler: (req: HostRequest, res: HostResponse) => void | Promise<void>): void => {
++    const stop = web.register({ kind: 'exact', path, auth: 'required', handler })
++    ctx.effect?.(() => stop, `agent-os: GET ${path}`)
++  }
++  register('/agent-os/workspaces', async (req, res) => {
++    if (req.method !== 'GET') {
++      res.statusCode = 405
++      res.end()
++      return
++    }
++    const mod = await loadIcons()
++    if (mod === undefined) {
++      sendJson(res, 503, { error: 'unavailable' })
++      return
++    }
++    sendJson(res, 200, { workspaces: mod.dshWorkspaceList() })
++  })
++  register('/agent-os/workspace-icon', async (req, res) => {
++    if (req.method !== 'GET') {
++      res.statusCode = 405
++      res.end()
++      return
++    }
++    const id = new URL(String(req.url ?? ''), 'http://localhost').searchParams.get('id') ?? ''
++    const mod = await loadIcons()
++    const icon = mod?.dshWorkspaceIcon(id)
++    if (icon === undefined) {
++      res.statusCode = 404
++      res.end()
++      return
++    }
++    res.statusCode = 200
++    res.setHeader('content-type', icon.type)
++    res.setHeader('cache-control', 'no-store')
++    res.setHeader('x-content-type-options', 'nosniff')
++    res.end(icon.body)
++  })
++}
+diff --git a/packages/client/ui-workspace/src/client/rows/Rows.tsx b/packages/client/ui-workspace/src/client/rows/Rows.tsx
+index a040d1b547..9eb12ad238 100644
+--- a/packages/client/ui-workspace/src/client/rows/Rows.tsx
++++ b/packages/client/ui-workspace/src/client/rows/Rows.tsx
+@@ -9,7 +9,7 @@
+  * `sidebar.workspaces.session.row.action` list. Session and Workspace
+  * hover cards are suppressed while their menu is open.
+  */
+-import { useCallback, useEffect, useId, useRef, type MouseEvent } from 'react'
++import { useCallback, useEffect, useId, useRef, useState, type MouseEvent } from 'react'
+ import clsx from 'clsx'
+ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
+ import {
+@@ -26,6 +26,63 @@ import type { SessionDragType, WorkspaceBrowserProps } from '../contract/slots.t
+ import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
+ import css from './Rows.module.css'
+ 
++/** One workspace icon row from the Agent Cloud host route (W4). */
++type WorkspaceIconInfo = {
++  id: string
++  path: string
++  icon: string | null
++  icon_kind: string
++}
++
++let workspaceIcons: WorkspaceIconInfo[] = []
++let workspaceIconWait: Promise<void> | undefined
++const workspaceIconListeners = new Set<() => void>()
++
++function loadWorkspaceIcons(): void {
++  if (workspaceIconWait !== undefined) return
++  workspaceIconWait = fetch('/agent-os/workspaces', { credentials: 'same-origin' })
++    .then(async (res) => {
++      if (!res.ok) return
++      const body = await res.json() as { workspaces?: WorkspaceIconInfo[] }
++      workspaceIcons = Array.isArray(body.workspaces) ? body.workspaces : []
++      for (const listener of workspaceIconListeners) listener()
++    })
++    .catch(() => {})
++}
++
++function useWorkspaceIcon(workspaceId: string | undefined): WorkspaceIconInfo | undefined {
++  const [, setTick] = useState(0)
++  useEffect(() => {
++    const listener = (): void => { setTick(n => n + 1) }
++    workspaceIconListeners.add(listener)
++    loadWorkspaceIcons()
++    return () => { workspaceIconListeners.delete(listener) }
++  }, [])
++  return workspaceIcons.find(row => row.id === workspaceId)
++}
++
++function WorkspaceGlyph({ workspaceId, expanded }: {
++  workspaceId: string | undefined
++  expanded: boolean
++}) {
++  const info = useWorkspaceIcon(workspaceId)
++  if (info?.icon_kind === 'emoji' && info.icon) {
++    return <span aria-hidden style={{ fontSize: 16, lineHeight: 1 }}>{info.icon}</span>
++  }
++  if (info && (info.icon_kind === 'path' || info.icon_kind === 'catalog')) {
++    return (
++      <img
++        alt=""
++        src={`/agent-os/workspace-icon?id=${encodeURIComponent(info.id)}`}
++        width={16}
++        height={16}
++        style={{ objectFit: 'contain' }}
++      />
++    )
++  }
++  return expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />
++}
++
+ /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
+ const DRAG_PREVIEW_PROPERTIES = [
+   '--dsh-sidebar-row-padding',
+@@ -231,7 +288,7 @@ function ProjectRow({
+       onDragEnd={() => { if (dragPreview.clear()) drag?.end() }}
+     >
+       <span className={clsx(css.slot, css.folder, active && css.folderActive)}>
+-        {row.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
++        <WorkspaceGlyph workspaceId={row.workspaceId} expanded={row.expanded} />
+       </span>
+       <span className={clsx(css.slot, css.chevron)}>
+         <IconTriangleRightFillRegular className={clsx(css.arrow, row.expanded && css.arrowOpen)} />

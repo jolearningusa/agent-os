@@ -158,6 +158,28 @@ test('workspace plugin MCP, hooks and catalog tools render on the preset', () =>
   assert.equal(patch.includes('!!js'), false)
 })
 
+test('delegates_to renders allowed presets and W4 depth and concurrency limits (AC-6)', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  seedHomeWorkspace(home, root)
+  saveSpecialist({
+    home, workspaceRoot: root, name: 'researcher', title: 'Researcher', action: 'save',
+  })
+  saveSpecialist({
+    home, workspaceRoot: root, name: 'tax-assistant', title: 'Tax assistant',
+    delegates_to: 'researcher', action: 'save',
+  })
+  const rendered = renderSpecialistsPatch({ home, workspaceRoot: root, catalogDir: '' })
+  assert.equal(rendered.ok, true)
+  assert.match(rendered.text, /allowedAgentPresets:/)
+  assert.match(rendered.text, /me--researcher/)
+  assert.match(rendered.text, /maxDepth: 2/)
+  assert.match(rendered.text, /maxActiveSubagents: 3/)
+  assert.match(rendered.text, /id: subagent/)
+  const researcher = rendered.text.split('id: preset-me--researcher')[1]?.split('id: preset-')[0] ?? ''
+  assert.equal(researcher.includes('tool-subagent'), false, 'a child without delegates_to has no subagent tool')
+})
+
 test('an invalid specialist is listed with its field path and does not rewrite a previous patch', () => {
   const home = mkdtempSync(join(tmpdir(), 'home-'))
   const root = mkdtempSync(join(tmpdir(), 'root-'))

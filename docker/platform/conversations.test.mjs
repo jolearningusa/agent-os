@@ -119,6 +119,15 @@ test('userd lists only the asking person\'s conversations and starts no containe
   assert.deepEqual(body.conversations.map((r) => r.title), ['Alice only'])
   assert.deepEqual(started, [], 'listing never touches Docker')
 
+  writeSession(join(usersDir, alice, 'home'), 'child', [[
+    header('child', { origin: 'subagent', parentSession: 'a1', delegationDepth: 1, agentPreset: 'standard' }),
+    title('Alice child'),
+  ]])
+  const nested = await (await call('alice-test@example.com')).json()
+  assert.equal(nested.conversations[0].title, 'Alice only')
+  assert.equal(nested.conversations[0].children[0].title, 'Alice child')
+  assert.equal(nested.conversations[0].children[0].origin, 'subagent')
+
   assert.deepEqual(await (await call('new-test@example.com')).json(), { id: null, conversations: [] })
   assert.equal((await call('alice-test@example.com', 'wrong')).status, 401)
   assert.equal((await call('not-an-email')).status, 400)
@@ -132,7 +141,11 @@ test('userd allow-list applies to the list too', () => {
 // ---- gate ---------------------------------------------------------------------
 
 test('gate page escapes titles and folders, and answers JSON to API clients', () => {
-  const rows = [{ id: 'x', title: '<img src=x onerror=alert(1)>', cwd: '/workspace/"a"', messages: 3, source: 'dsh', updated_at: '2026-12-15T08:00:00.000Z' }]
+  const rows = [{
+    id: 'x', title: '<img src=x onerror=alert(1)>', cwd: '/workspace/"a"', messages: 3, source: 'dsh',
+    specialist: '<Tax>', updated_at: '2026-12-15T08:00:00.000Z',
+    children: [{ id: 'c', title: 'Child <b>', cwd: '/workspace/"a"', messages: 1, source: 'dsh', origin: 'subagent', specialist: 'Researcher', updated_at: '2026-12-15T08:00:00.000Z' }],
+  }]
   const out = (accept) => {
     const res = { head: null, body: '', writeHead(status, headers) { this.head = { status, headers } }, end(text) { this.body = text } }
     conversationsPage({ headers: { accept } }, res, rows)
@@ -143,6 +156,11 @@ test('gate page escapes titles and folders, and answers JSON to API clients', ()
   assert.ok(!html.body.includes('<img src=x'))
   assert.match(html.body, /&#60;img src=x onerror=alert\(1\)&#62;/)
   assert.match(html.body, /\/workspace\/&#34;a&#34;/)
+  assert.match(html.body, /Specialist/)
+  assert.match(html.body, /&#60;Tax&#62;/)
+  assert.match(html.body, /Child &#60;b&#62;/)
+  assert.match(html.body, /sub-agent/)
+  assert.ok(!html.body.includes('<Tax>'))
   assert.match(html.head.headers['content-security-policy'], /default-src 'none'/)
   assert.deepEqual(JSON.parse(out('application/json').body), { conversations: rows })
   assert.match(out('text/html').body, /1 conversation, grouped by workspace/)
