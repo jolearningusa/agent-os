@@ -51,15 +51,16 @@ function insideOrMissing(root, candidate) {
   return resolved === resolvedRoot || resolved.startsWith(resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`)
 }
 
-/** Restricted YAML: comments, maps, lists, scalars. Rejects tags such as !!js. */
+/** Restricted YAML: comments, maps, lists, scalars, `|` blocks. Rejects tags such as !!js. */
 export function parseManifestYaml(text) {
   if (typeof text !== 'string') return fail('', 'manifest is not text')
   if (text.includes('\0')) return fail('', 'manifest contains a NUL byte')
   if (/!!/.test(text) || /(^|\s)!/.test(text.replace(/'[^']*'|"[^"]*"/g, ''))) {
     return fail('', 'manifest uses a YAML tag')
   }
+  const rawLines = text.split(/\r?\n/)
   const lines = []
-  for (const [i, raw] of text.split(/\r?\n/).entries()) {
+  for (const [i, raw] of rawLines.entries()) {
     if (/^\s*#/.test(raw) || raw.trim() === '') continue
     if (/\t/.test(raw)) return fail(`line ${i + 1}`, 'tabs are not allowed')
     const indent = raw.match(/^ */)[0].length
@@ -68,7 +69,7 @@ export function parseManifestYaml(text) {
   }
   if (lines.length === 0) return { ok: true, value: {} }
   try {
-    const { value, next } = parseBlock(lines, 0, lines[0].indent)
+    const { value, next } = parseBlock(lines, 0, lines[0].indent, rawLines)
     if (next !== lines.length) return fail(`line ${lines[next].n}`, 'unexpected indent')
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       return fail('', 'manifest must be a mapping')
@@ -79,13 +80,48 @@ export function parseManifestYaml(text) {
   }
 }
 
-function parseBlock(lines, start, indent) {
-  if (start >= lines.length) return { value: {}, next: start }
-  if (lines[start].text.startsWith('- ')) return parseList(lines, start, indent)
-  return parseMap(lines, start, indent)
+/** Read a `|` literal block that starts after `keyLine` (1-based). */
+function parseLiteralBlock(rawLines, keyLine, keyIndent) {
+  const collected = []
+  let i = keyLine
+  let minIndent = Infinity
+  while (i < rawLines.length) {
+    const raw = rawLines[i]
+    if (raw.trim() === '') {
+      collected.push('')
+      i += 1
+      continue
+    }
+    if (/\t/.test(raw)) {
+      const err = new Error('tabs are not allowed')
+      err.path = `line ${i + 1}`
+      throw err
+    }
+    const indent = raw.match(/^ */)[0].length
+    if (indent <= keyIndent) break
+    minIndent = Math.min(minIndent, indent)
+    collected.push(raw)
+    i += 1
+  }
+  while (collected.length && collected[collected.length - 1] === '') collected.pop()
+  const strip = minIndent === Infinity ? 0 : minIndent
+  const value = collected.map((line) => (line === '' ? '' : line.slice(strip))).join('\n')
+  return { value, nextLine: i + 1 }
 }
 
-function parseMap(lines, start, indent) {
+function skipConsumed(lines, start, nextLine) {
+  let i = start
+  while (i < lines.length && lines[i].n < nextLine) i += 1
+  return i
+}
+
+function parseBlock(lines, start, indent, rawLines) {
+  if (start >= lines.length) return { value: {}, next: start }
+  if (lines[start].text.startsWith('- ')) return parseList(lines, start, indent, rawLines)
+  return parseMap(lines, start, indent, rawLines)
+}
+
+function parseMap(lines, start, indent, rawLines) {
   const value = {}
   let i = start
   while (i < lines.length) {
@@ -113,10 +149,16 @@ function parseMap(lines, start, indent) {
       err.path = key
       throw err
     }
+    if (rest === '|') {
+      const block = parseLiteralBlock(rawLines, line.n, line.indent)
+      value[key] = block.value
+      i = skipConsumed(lines, i + 1, block.nextLine)
+      continue
+    }
     if (rest === '') {
       const next = lines[i + 1]
       if (next && next.indent > indent) {
-        const nested = parseBlock(lines, i + 1, next.indent)
+        const nested = parseBlock(lines, i + 1, next.indent, rawLines)
         value[key] = nested.value
         i = nested.next
         continue
@@ -131,7 +173,7 @@ function parseMap(lines, start, indent) {
   return { value, next: i }
 }
 
-function parseList(lines, start, indent) {
+function parseList(lines, start, indent, rawLines) {
   const value = []
   let i = start
   while (i < lines.length) {
@@ -151,7 +193,7 @@ function parseList(lines, start, indent) {
     if (rest === '') {
       const next = lines[i + 1]
       if (next && next.indent > indent) {
-        const nested = parseBlock(lines, i + 1, next.indent)
+        const nested = parseBlock(lines, i + 1, next.indent, rawLines)
         value.push(nested.value)
         i = nested.next
         continue
@@ -168,7 +210,7 @@ function parseList(lines, start, indent) {
         itemLines.push(lines[j])
         j += 1
       }
-      const nested = parseMap(itemLines, 0, indent + 2)
+      const nested = parseMap(itemLines, 0, indent + 2, rawLines)
       value.push(nested.value)
       i = j
       continue
@@ -612,6 +654,20 @@ function pluginManifestOk(pluginDir) {
     || existsSync(join(pluginDir, '.codex-plugin', 'plugin.json'))
 }
 
+function listCatalogMcpNames(catalogDir) {
+  if (!catalogDir) return []
+  const names = new Set()
+  for (const dir of [join(catalogDir, 'mcp'), join(catalogDir, 'repo', 'catalog', 'mcp')]) {
+    if (!existsSync(dir)) continue
+    try {
+      for (const file of readdirSync(dir)) {
+        if (file.endsWith('.json') && SKILL_NAME.test(file.slice(0, -5))) names.add(file.slice(0, -5))
+      }
+    } catch { /* unreadable catalog mcp folder */ }
+  }
+  return [...names].sort()
+}
+
 export function listCatalogPlugins(catalogDir) {
   if (!catalogDir) return []
   const root = join(catalogDir, 'plugins')
@@ -874,6 +930,7 @@ export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations 
         ...plugin,
         on: allow.has(plugin.name) && !deny.has(plugin.name),
       })),
+      catalog_mcp: listCatalogMcpNames(catalogDir),
       error: read.error ? { path: read.error.path, message: read.error.message } : null,
     })
   }
@@ -925,7 +982,7 @@ export function createWorkspace({ home, workspaceRoot, title, icon, now = new Da
   return { id, title: clean, path: `/workspace/${slug}`, icon: manifest.icon ?? null }
 }
 
-export function updateWorkspace({ home, workspaceRoot, id, title, icon, color }) {
+export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, default_specialist, mcp_allow }) {
   if (!WORKSPACE_ID.test(String(id ?? ''))) return { error: 'bad_request', message: 'unknown workspace' }
   const registry = readRegistry(home)
   const rec = registry.tables?.workspaces?.[id]
@@ -954,12 +1011,41 @@ export function updateWorkspace({ home, workspaceRoot, id, title, icon, color })
     else if (!COLOR_RE.test(String(color))) return { error: 'bad_request', message: 'color must be #RRGGBB', path: 'color' }
     else next.color = String(color)
   }
+  if (default_specialist !== undefined) {
+    const name = String(default_specialist ?? '').trim()
+    next.specialists = { ...(next.specialists ?? {}) }
+    if (!name) delete next.specialists.default
+    else if (!SLUG_RE.test(name) || name.length > 80) {
+      return { error: 'bad_request', message: 'default specialist must be kebab-case', path: 'specialists.default' }
+    } else next.specialists.default = name
+    if (!next.specialists.default && !(next.specialists.items ?? []).length) delete next.specialists
+  }
+  if (mcp_allow !== undefined) {
+    const names = Array.isArray(mcp_allow)
+      ? mcp_allow
+      : String(mcp_allow ?? '').split(/[\s,]+/).map((item) => item.trim()).filter(Boolean)
+    for (const name of names) {
+      if (!SLUG_RE.test(name) || name.length > 80) {
+        return { error: 'bad_request', message: 'tool name must be kebab-case', path: 'mcp.allow' }
+      }
+    }
+    if (names.length) next.mcp = { allow: [...new Set(names)].sort() }
+    else delete next.mcp
+  }
   const valid = validateManifest(next)
   if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
   writeManifest(host, valid.value)
   rec.updatedAt = new Date().toISOString()
   writeRegistry(home, registry)
-  return { id, title: next.title, icon: next.icon ?? null, color: next.color ?? null, path: rec.path }
+  return {
+    id,
+    title: next.title,
+    icon: next.icon ?? null,
+    color: next.color ?? null,
+    path: rec.path,
+    default_specialist: next.specialists?.default ?? null,
+    mcp: next.mcp ?? null,
+  }
 }
 
 export function workspaceIcon({ home, workspaceRoot, catalogDir, id }) {

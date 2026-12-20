@@ -27,6 +27,7 @@ import {
   applyAllWorkspacePlugins, createWorkspace, listWorkspaces, saveWorkspaceSkill,
   seedHomeWorkspace, setWorkspacePlugin, updateWorkspace, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
+import { listSpecialists, saveSpecialist, writeSpecialistsPatch } from './specialists.mjs'
 
 const env = (name, fallback) => {
   const value = process.env[name] ?? fallback
@@ -435,6 +436,11 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       workspaceRoot: workspaceRootOf(cfg.usersDir, id),
       catalogDir: cfg.catalogDir,
     })
+    writeSpecialistsPatch({
+      home: homeOf(id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, id),
+      catalogDir: cfg.catalogDir,
+    })
     await docker.createContainer(name, containerConfig(id))
     await docker.startContainer(name)
     await attachShared(id)
@@ -532,25 +538,69 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const who = personHome(email)
     if (who.error) return who
     if (!who.id) return { error: 'no_workspace' }
-    return createWorkspace({
+    const out = createWorkspace({
       home: homeOf(who.id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
       title,
       icon,
     })
+    if (!out.error) {
+      writeSpecialistsPatch({
+        home: homeOf(who.id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+        catalogDir: cfg.catalogDir,
+      })
+    }
+    return out
   }
 
   function updateWorkspaceOf(email, fields) {
     const who = personHome(email)
     if (who.error) return who
     if (!who.id) return { error: 'no_workspace' }
-    return updateWorkspace({
+    const out = updateWorkspace({
       home: homeOf(who.id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
       id: fields.id,
       title: fields.title,
       icon: fields.icon,
       color: fields.color,
+      default_specialist: fields.default_specialist,
+      mcp_allow: fields.mcp_allow,
+    })
+    if (!out.error) {
+      writeSpecialistsPatch({
+        home: homeOf(who.id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+        catalogDir: cfg.catalogDir,
+      })
+    }
+    return out
+  }
+
+  function specialistsOf(email) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { id: null, specialists: [] }
+    return {
+      id: who.id,
+      specialists: listSpecialists({
+        home: homeOf(who.id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+        catalogDir: cfg.catalogDir,
+      }),
+    }
+  }
+
+  function saveSpecialistOf(email, fields) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'no_workspace' }
+    return saveSpecialist({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      catalogDir: cfg.catalogDir,
+      ...fields,
     })
   }
 
@@ -558,7 +608,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const who = personHome(email)
     if (who.error) return who
     if (!who.id) return { error: 'no_workspace' }
-    return saveWorkspaceSkill({
+    const out = saveWorkspaceSkill({
       home: homeOf(who.id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
       catalogDir: cfg.catalogDir,
@@ -568,13 +618,21 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       body: fields.body,
       action: fields.action,
     })
+    if (!out.error) {
+      writeSpecialistsPatch({
+        home: homeOf(who.id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+        catalogDir: cfg.catalogDir,
+      })
+    }
+    return out
   }
 
   function pluginOf(email, fields) {
     const who = personHome(email)
     if (who.error) return who
     if (!who.id) return { error: 'no_workspace' }
-    return setWorkspacePlugin({
+    const out = setWorkspacePlugin({
       home: homeOf(who.id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
       catalogDir: cfg.catalogDir,
@@ -582,6 +640,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       plugin: fields.plugin,
       on: fields.on === true || fields.on === 1 || fields.on === '1',
     })
+    if (!out.error) {
+      writeSpecialistsPatch({
+        home: homeOf(who.id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+        catalogDir: cfg.catalogDir,
+      })
+    }
+    return out
   }
 
   function iconOf(email, workspaceId) {
@@ -719,6 +785,17 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
         return sendJson(res, status, out)
       }
+      if (req.method === 'POST' && url.pathname === '/specialists/list') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = specialistsOf(body.email)
+        return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/specialists') {
+        const body = JSON.parse((await readBody(req, 32 * 1024)) || '{}')
+        const out = saveSpecialistOf(body.email, body)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
       if (req.method === 'POST' && url.pathname === '/workspaces/icon') {
         const body = JSON.parse((await readBody(req)) || '{}')
         const out = iconOf(body.email, body.id)
@@ -760,7 +837,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   })
 
-  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, whois, runningUsers }
+  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, specialistsOf, whois, runningUsers }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

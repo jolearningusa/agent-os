@@ -450,6 +450,8 @@ class PluginSyncAndUnpackTest(unittest.TestCase):
         text = ENTRYPOINT.read_text(encoding='utf-8')
         self.assertIn('DSH_CATALOG_PATCH', text)
         self.assertIn('${catalog_patch:+--patch "$catalog_patch"}', text)
+        self.assertIn("agent-os-specialists.patch.yml", text)
+        self.assertIn('${specialists_patch:+--patch "$specialists_patch"}', text)
 
     def test_cli_entrypoints_as_main(self):
         with (
