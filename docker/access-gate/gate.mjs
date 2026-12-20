@@ -258,6 +258,28 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       if (got.json.error) return { state: got.json.error }
       return { state: 'ready', conversations: got.json.conversations ?? [] }
     },
+    /** The person's workspaces from userd (never starts their DSH). */
+    async workspaces(email) {
+      const got = await call('POST', '/workspaces/list', { email })
+      if (got.json.error) return { state: got.json.error }
+      return { state: 'ready', id: got.json.id ?? null, workspaces: got.json.workspaces ?? [] }
+    },
+    async createWorkspace(email, title, icon) {
+      return call('POST', '/workspaces', { email, title, icon })
+    },
+    async updateWorkspace(email, fields) {
+      return call('POST', '/workspaces/update', { email, ...fields })
+    },
+    async workspaceIcon(email, id) {
+      const res = await fetchImpl(`${cfg.userdUrl}/workspaces/icon`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${cfg.userdToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ email, id }),
+        signal: AbortSignal.timeout(10000),
+      })
+      if (res.status !== 200) return undefined
+      return { type: res.headers.get('content-type') || 'application/octet-stream', body: Buffer.from(await res.arrayBuffer()) }
+    },
     activity(id) { return call('POST', `/users/${id}/activity`).catch(() => {}) },
     /** The person's id, or null if they never opened Agent Cloud (never starts anything). */
     async whois(email) {
@@ -279,18 +301,66 @@ export function userdRouter(cfg, fetchImpl = fetch) {
 
 const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
+/** Longest workspace path that contains this thread cwd. */
+export function workspaceForCwd(cwd, workspaces) {
+  if (typeof cwd !== 'string' || cwd === '') return undefined
+  let best
+  for (const ws of workspaces ?? []) {
+    const path = ws.path
+    if (typeof path === 'string' && (cwd === path || cwd.startsWith(`${path}/`))) {
+      if (!best || path.length > best.path.length) best = ws
+    }
+  }
+  return best
+}
+
+function iconHtml(ws, embed) {
+  if (!ws) return '<span class="ico">📁</span>'
+  if (ws.icon_kind === 'emoji' && ws.icon) return `<span class="ico">${escapeHtml(ws.icon)}</span>`
+  if (ws.icon_kind === 'path' || ws.icon_kind === 'catalog') {
+    const q = embed ? '&embed=1' : ''
+    return `<img class="ico" src="/m/workspaces/icon?id=${encodeURIComponent(ws.id)}${q}" alt="">`
+  }
+  return '<span class="ico">📁</span>'
+}
+
+function manageNav(embed, current) {
+  if (embed) return ''
+  const links = [
+    ['/m/', 'All pages'],
+    ['/m/conversations', 'Conversations'],
+    ['/m/workspaces', 'Workspaces'],
+    ['/m/catalog', 'Skills, MCP & plugins'],
+  ].filter(([href]) => href !== current)
+  return `<nav class="links">${links.map(([href, title]) => `<a class="lnk" href="${href}">${title}</a>`).join('')} <a class="btn" href="/">Open Agent Cloud</a></nav>`
+}
+
 /** The person's conversation list: an HTML page for a browser, JSON otherwise. */
-export function conversationsPage(req, res, rows) {
+export function conversationsPage(req, res, rows, workspaces = []) {
   if (!(req.headers.accept ?? '').includes('text/html')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
     res.end(JSON.stringify({ conversations: rows }) + '\n')
     return
   }
+  const embed = embedded(req)
+  const groups = []
+  const index = new Map()
+  for (const row of rows) {
+    const ws = workspaceForCwd(row.cwd, workspaces)
+    const key = ws?.id ?? `cwd:${row.cwd ?? ''}`
+    if (!index.has(key)) {
+      const group = { ws, title: ws?.title || row.cwd || 'Other', rows: [] }
+      index.set(key, group)
+      groups.push(group)
+    }
+    index.get(key).rows.push(row)
+  }
+  const table = (groupRows) => `<table><thead><tr><th>Conversation</th><th>Folder</th><th class="n">Messages</th><th>Last active</th></tr></thead><tbody>
+${groupRows.map((r) => `<tr><td class="t">${escapeHtml(r.title)}<span class="src">${escapeHtml(r.source)}</span></td><td class="f">${escapeHtml(r.cwd ?? '')}</td><td class="n">${Number(r.messages) || 0}</td><td><time datetime="${escapeHtml(r.updated_at)}">${escapeHtml(r.updated_at)}</time></td></tr>`).join('\n')}
+</tbody></table>`
   const body = rows.length === 0
     ? '<p class="empty">No conversations yet. Start one in Agent Cloud.</p>'
-    : `<table><thead><tr><th>Conversation</th><th>Folder</th><th class="n">Messages</th><th>Last active</th></tr></thead><tbody>
-${rows.map((r) => `<tr><td class="t">${escapeHtml(r.title)}<span class="src">${escapeHtml(r.source)}</span></td><td class="f">${escapeHtml(r.cwd ?? '')}</td><td class="n">${Number(r.messages) || 0}</td><td><time datetime="${escapeHtml(r.updated_at)}">${escapeHtml(r.updated_at)}</time></td></tr>`).join('\n')}
-</tbody></table>`
+    : groups.map((g) => `<section class="group"><h2>${iconHtml(g.ws, embed)} ${escapeHtml(g.title)}</h2>${table(g.rows)}</section>`).join('\n')
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
@@ -298,19 +368,151 @@ ${rows.map((r) => `<tr><td class="t">${escapeHtml(r.title)}<span class="src">${e
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Your conversations · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:60rem;margin:2.5rem auto;padding:0 1.25rem}
-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.25rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
-a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff;margin-right:.3rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:60rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.25rem;flex-wrap:wrap}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
+nav.links{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
+a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff}
+.group{margin:0 0 1.25rem}.group h2{font-size:1.05rem;margin:0 0 .5rem;display:flex;align-items:center;gap:.45rem}
+.ico{width:1.25rem;height:1.25rem;object-fit:contain;font-size:1.15rem;line-height:1}
 table{width:100%;border-collapse:collapse;background:#fff;border-radius:.75rem;overflow:hidden;box-shadow:0 1px 3px #0001}
 th,td{text-align:left;padding:.65rem .9rem;border-bottom:1px solid #eef0f2;vertical-align:top}th{font-size:.8rem;color:#59636e;font-weight:600;background:#fafbfc}
 td.t{font-weight:500}td.f{color:#59636e;font-family:ui-monospace,monospace;font-size:.85rem;word-break:break-all}.n{text-align:right}
 .src{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem;font-weight:400}
 .empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
-<body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, newest first. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>
-<span><a class="lnk" href="/m/">All pages</a> <a class="lnk" href="/m/catalog">Skills, MCP &amp; plugins</a> <a class="btn" href="/">Open Agent Cloud</a></span></header>
+<body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, grouped by workspace. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>
+${manageNav(embed, '/m/conversations')}</header>
 ${body}</main>
 <script>for(const t of document.querySelectorAll('time'))t.textContent=new Date(t.dateTime).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})</script>
 </body></html>\n`)
+}
+
+const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function workspacesPage(req, res, workspaces, notice = '') {
+  if (!(req.headers.accept ?? '').includes('text/html')) {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ workspaces }) + '\n')
+    return
+  }
+  const embed = embedded(req)
+  const self = embed ? '/m/workspaces?embed=1' : '/m/workspaces'
+  const embedField = embed ? '<input type="hidden" name="embed" value="1">' : ''
+  const cards = workspaces.length === 0
+    ? '<p class="empty">No workspaces yet. Create one below. Opening Agent Cloud also makes Home for a new person.</p>'
+    : workspaces.map((ws) => {
+      const err = ws.error
+        ? `<p class="err">settings file has an error${ws.error.path ? ` (${escapeHtml(ws.error.path)})` : ''}</p>`
+        : ''
+      const specialist = ws.default_specialist ? escapeHtml(ws.default_specialist) : 'person default'
+      return `<article class="card"${ws.color ? ` style="border-color:${escapeHtml(ws.color)}"` : ''}>
+<div class="top">${iconHtml(ws, embed)}<div><h2>${escapeHtml(ws.title)}</h2><p class="sub">${Number(ws.threads) || 0} ${(Number(ws.threads) || 0) === 1 ? 'thread' : 'threads'} · default specialist: ${specialist}</p></div></div>
+${err}
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="update"><input type="hidden" name="id" value="${escapeHtml(ws.id)}">
+<label>Title <input name="title" value="${escapeHtml(ws.title)}" maxlength="80" required></label>
+<label>Icon <input name="icon" value="${escapeHtml(ws.icon ?? '')}" maxlength="200" placeholder="emoji, icons/file.png, or catalog:name"></label>
+<label>Color <input name="color" value="${escapeHtml(ws.color ?? '')}" maxlength="7" placeholder="#2f6f4f"></label>
+<button type="submit">Save</button></form>
+<p class="later">Skills, plugins and tools for this workspace are edited in a later slice.</p>
+</article>`
+    }).join('\n')
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'",
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Workspaces · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.25rem;flex-wrap:wrap}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
+nav.links{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
+a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff}
+.card,form.create{background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:1rem 1.1rem;margin:0 0 1rem}
+.top{display:flex;gap:.7rem;align-items:center}.top h2{margin:0;font-size:1.1rem}.ico{width:1.6rem;height:1.6rem;object-fit:contain;font-size:1.4rem}
+label{display:block;margin:.45rem 0;color:#59636e;font-size:.85rem}input{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}
+button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;background:#1f2328;color:#fff;font:inherit}
+.err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty{color:#59636e}.notice{background:#ecfdf3;padding:.6rem .8rem;border-radius:.4rem}</style></head>
+<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon and color are saved in each workspace's settings file.</p></div>
+${manageNav(embed, '/m/workspaces')}</header>
+${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
+${cards}
+<form class="create" method="post" action="${self}">${embedField}<input type="hidden" name="action" value="create">
+<h2>Create a workspace</h2>
+<label>Title <input name="title" maxlength="80" required></label>
+<label>Icon <input name="icon" maxlength="200" placeholder="emoji, icons/file.png, or catalog:name"></label>
+<button type="submit">Create</button></form>
+</main></body></html>\n`)
+}
+
+async function handleWorkspaces(req, res, email, router) {
+  const send = (status, text) => {
+    res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`${text}\n`)
+  }
+  const path = req.url.split('?')[0]
+  if (path === '/m/workspaces/icon') {
+    if (req.method !== 'GET') return send(405, 'Method not allowed')
+    const id = new URL(req.url, 'http://gate').searchParams.get('id') ?? ''
+    if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
+    let icon
+    try { icon = await router.workspaceIcon(email, id) } catch (err) {
+      console.error(`access-gate: userd: ${err.message}`)
+      return send(502, 'Could not read the icon')
+    }
+    if (!icon) return send(404, 'Not found')
+    res.writeHead(200, {
+      'content-type': icon.type,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; img-src 'self'",
+    })
+    return res.end(icon.body)
+  }
+  if (path !== '/m/workspaces') return send(404, 'Not found')
+  if (req.method !== 'GET' && req.method !== 'POST') return send(405, 'Method not allowed')
+  if (req.method === 'POST') {
+    if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the workspaces page.')
+    const raw = await readSmallBody(req, 65536)
+    const form = new URLSearchParams(raw)
+    const action = form.get('action') || ''
+    const embed = form.get('embed') === '1' || embedded(req)
+    const back = embed ? '/m/workspaces?embed=1' : '/m/workspaces'
+    try {
+      if (action === 'create') {
+        const title = (form.get('title') ?? '').trim()
+        const icon = (form.get('icon') ?? '').trim()
+        if (!title || title.length > 80) return send(400, 'Title is required.')
+        const got = await router.createWorkspace(email, title, icon || undefined)
+        if (got.json.error) return send(got.status === 403 ? 403 : 400, got.json.message || 'Could not create the workspace.')
+      } else if (action === 'update') {
+        const id = form.get('id') ?? ''
+        if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
+        const got = await router.updateWorkspace(email, {
+          id,
+          title: (form.get('title') ?? '').trim(),
+          icon: (form.get('icon') ?? '').trim(),
+          color: (form.get('color') ?? '').trim(),
+        })
+        if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the workspace.')
+      } else {
+        return send(400, 'Bad request')
+      }
+    } catch (err) {
+      console.error(`access-gate: userd: ${err.message}`)
+      return statusPage(req, res, 'failed')
+    }
+    res.writeHead(303, { location: back, 'cache-control': 'no-store' })
+    return res.end()
+  }
+  let list
+  try {
+    list = await router.workspaces(email)
+  } catch (err) {
+    console.error(`access-gate: userd: ${err.message}`)
+    return statusPage(req, res, 'failed')
+  }
+  if (list.state !== 'ready') return statusPage(req, res, list.state)
+  return workspacesPage(req, res, list.workspaces)
 }
 
 // ---- catalog page (docs/dsh_specs/dsh-workspaces-specialists.md, catalogd) --
@@ -938,7 +1140,8 @@ async function handleCatalog(req, res, email, router, catalog) {
 
 /** Our own pages; DSH has no route under /m, and the gate never passes one to it. */
 export const MANAGE_PAGES = [
-  ['/m/conversations', 'Conversations', 'Every conversation you had in Agent Cloud, newest first.'],
+  ['/m/conversations', 'Conversations', 'Every conversation you had in Agent Cloud, grouped by workspace.'],
+  ['/m/workspaces', 'Workspaces', 'Create and edit projects: title, icon, color, and thread counts.'],
   ['/m/catalog', 'Skills, MCP & plugins', 'What the platform catalog offers your agents, and which skills are on for you.'],
 ]
 
@@ -947,7 +1150,9 @@ const MOVED = { '/__gate/conversations': '/m/conversations', '/__gate/catalog': 
 
 /** The /m/ index: one card per page. */
 export function manageIndex(req, res) {
-  const cards = MANAGE_PAGES.map(([href, title, text]) => `<a class="card" href="${href}"><span class="h">${escapeHtml(title)}</span><span class="p">${escapeHtml(text)}</span></a>`).join('\n')
+  const embed = embedded(req)
+  const suffix = embed ? '?embed=1' : ''
+  const cards = MANAGE_PAGES.map(([href, title, text]) => `<a class="card" href="${href}${suffix}"><span class="h">${escapeHtml(title)}</span><span class="p">${escapeHtml(text)}</span></a>`).join('\n')
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
@@ -956,12 +1161,12 @@ export function manageIndex(req, res) {
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Manage · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:52rem;margin:2.5rem auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0}
 a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:1rem}.card{display:block;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:1rem 1.1rem;text-decoration:none;color:inherit}
 .card:hover{border-color:#8c959f}.h{display:block;font-weight:600;margin-bottom:.3rem}.p{color:#59636e;font-size:.9rem;line-height:1.4}</style></head>
-<body><main><header><div><h1>Manage Agent Cloud</h1><p class="sub">Your pages beside Agent Cloud.</p></div><a class="btn" href="/">Open Agent Cloud</a></header>
+<body><main><header><div><h1>Manage Agent Cloud</h1><p class="sub">Your pages beside Agent Cloud.</p></div>${embed ? '' : '<a class="btn" href="/">Open Agent Cloud</a>'}</header>
 <div class="grid">${cards}</div></main></body></html>\n`)
 }
 
@@ -1015,14 +1220,20 @@ export function start(cfg = config()) {
     }
     if (multi && req.method === 'GET' && path === '/m/conversations') {
       let list
+      let spaces
       try {
         list = await router.conversations(email)
+        spaces = await router.workspaces(email)
       } catch (err) {
         console.error(`access-gate: userd: ${err.message}`)
         return statusPage(req, res, 'failed')
       }
       if (list.state !== 'ready') return statusPage(req, res, list.state)
-      return conversationsPage(req, res, list.conversations)
+      const workspaces = spaces.state === 'ready' ? spaces.workspaces : []
+      return conversationsPage(req, res, list.conversations, workspaces)
+    }
+    if (multi && (path === '/m/workspaces' || path === '/m/workspaces/icon')) {
+      return handleWorkspaces(req, res, email, router)
     }
     if (multi && path === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog)
     if (ours) return notFound(res)

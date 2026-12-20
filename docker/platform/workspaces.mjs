@@ -1,0 +1,691 @@
+// Workspace folders, manifests and DSH registry rows (slice W1).
+// Spec: docs/dsh_specs/dsh-workspaces-specialists.md
+//
+// A workspace is a folder under the person's /workspace plus a row in
+// storages/workspace.json. The optional manifest is
+// <ws>/.agent-os/workspace.yaml. Node services have no YAML library, so this
+// file parses the restricted subset the schema allows.
+import { randomUUID } from 'node:crypto'
+import {
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
+  renameSync, statSync, writeFileSync,
+} from 'node:fs'
+import { basename, dirname, join, normalize, relative, sep } from 'node:path'
+
+export const ICON_MAX_BYTES = 256 * 1024
+export const TITLE_MAX = 80
+const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
+const COLOR_RE = /^#[0-9A-Fa-f]{6}$/
+const CATALOG_ICON = /^catalog:([a-z0-9]+(-[a-z0-9]+)*)$/
+const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ALLOWED_TOP = new Set([
+  'version', 'title', 'icon', 'color', 'model', 'inherit',
+  'skills', 'plugins', 'harness_plugins', 'mcp', 'specialists',
+])
+const ICON_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg']
+
+const fail = (path, message) => ({ ok: false, path, message })
+
+/** True when `candidate` is `root` or a path inside it, after realpath. */
+export function inside(root, candidate) {
+  try {
+    const base = realpathSync(root)
+    const resolved = realpathSync(candidate)
+    return resolved === base || resolved.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
+  } catch {
+    return false
+  }
+}
+
+function insideOrMissing(root, candidate) {
+  const resolvedRoot = existsSync(root) ? realpathSync(root) : normalize(root)
+  let resolved
+  try { resolved = realpathSync(candidate) } catch {
+    resolved = normalize(candidate)
+    const parent = dirname(resolved)
+    if (existsSync(parent)) resolved = join(realpathSync(parent), basename(resolved))
+  }
+  return resolved === resolvedRoot || resolved.startsWith(resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`)
+}
+
+/** Restricted YAML: comments, maps, lists, scalars. Rejects tags such as !!js. */
+export function parseManifestYaml(text) {
+  if (typeof text !== 'string') return fail('', 'manifest is not text')
+  if (text.includes('\0')) return fail('', 'manifest contains a NUL byte')
+  if (/!!/.test(text) || /(^|\s)!/.test(text.replace(/'[^']*'|"[^"]*"/g, ''))) {
+    return fail('', 'manifest uses a YAML tag')
+  }
+  const lines = []
+  for (const [i, raw] of text.split(/\r?\n/).entries()) {
+    if (/^\s*#/.test(raw) || raw.trim() === '') continue
+    if (/\t/.test(raw)) return fail(`line ${i + 1}`, 'tabs are not allowed')
+    const indent = raw.match(/^ */)[0].length
+    if (indent % 2 !== 0) return fail(`line ${i + 1}`, 'indent must be a multiple of 2')
+    lines.push({ n: i + 1, indent, text: raw.trim() })
+  }
+  if (lines.length === 0) return { ok: true, value: {} }
+  try {
+    const { value, next } = parseBlock(lines, 0, lines[0].indent)
+    if (next !== lines.length) return fail(`line ${lines[next].n}`, 'unexpected indent')
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return fail('', 'manifest must be a mapping')
+    }
+    return { ok: true, value }
+  } catch (err) {
+    return fail(err.path ?? '', err.message)
+  }
+}
+
+function parseBlock(lines, start, indent) {
+  if (start >= lines.length) return { value: {}, next: start }
+  if (lines[start].text.startsWith('- ')) return parseList(lines, start, indent)
+  return parseMap(lines, start, indent)
+}
+
+function parseMap(lines, start, indent) {
+  const value = {}
+  let i = start
+  while (i < lines.length) {
+    const line = lines[i]
+    if (line.indent < indent) break
+    if (line.indent > indent) {
+      const err = new Error('unexpected indent')
+      err.path = `line ${line.n}`
+      throw err
+    }
+    if (line.text.startsWith('- ')) {
+      const err = new Error('expected a mapping key')
+      err.path = `line ${line.n}`
+      throw err
+    }
+    const colon = splitKey(line.text)
+    if (!colon) {
+      const err = new Error('expected key: value')
+      err.path = `line ${line.n}`
+      throw err
+    }
+    const { key, rest } = colon
+    if (Object.hasOwn(value, key)) {
+      const err = new Error(`duplicate key ${key}`)
+      err.path = key
+      throw err
+    }
+    if (rest === '') {
+      const next = lines[i + 1]
+      if (next && next.indent > indent) {
+        const nested = parseBlock(lines, i + 1, next.indent)
+        value[key] = nested.value
+        i = nested.next
+        continue
+      }
+      value[key] = null
+      i += 1
+      continue
+    }
+    value[key] = parseScalar(rest, line.n)
+    i += 1
+  }
+  return { value, next: i }
+}
+
+function parseList(lines, start, indent) {
+  const value = []
+  let i = start
+  while (i < lines.length) {
+    const line = lines[i]
+    if (line.indent < indent) break
+    if (line.indent > indent) {
+      const err = new Error('unexpected indent')
+      err.path = `line ${line.n}`
+      throw err
+    }
+    if (!line.text.startsWith('- ')) {
+      const err = new Error('expected a list item')
+      err.path = `line ${line.n}`
+      throw err
+    }
+    const rest = line.text.slice(2).trim()
+    if (rest === '') {
+      const next = lines[i + 1]
+      if (next && next.indent > indent) {
+        const nested = parseBlock(lines, i + 1, next.indent)
+        value.push(nested.value)
+        i = nested.next
+        continue
+      }
+      value.push(null)
+      i += 1
+      continue
+    }
+    const asKey = splitKey(rest)
+    if (asKey && asKey.rest !== undefined) {
+      const itemLines = [{ n: line.n, indent: indent + 2, text: rest }]
+      let j = i + 1
+      while (j < lines.length && lines[j].indent > indent) {
+        itemLines.push(lines[j])
+        j += 1
+      }
+      const nested = parseMap(itemLines, 0, indent + 2)
+      value.push(nested.value)
+      i = j
+      continue
+    }
+    value.push(parseScalar(rest, line.n))
+    i += 1
+  }
+  return { value, next: i }
+}
+
+function splitKey(text) {
+  const m = text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:(?:\s+(.*))?$/)
+  if (!m) return undefined
+  return { key: m[1], rest: m[2] === undefined ? '' : m[2] }
+}
+
+function parseScalar(text, line) {
+  if (text === 'null' || text === '~') return null
+  if (text === 'true') return true
+  if (text === 'false') return false
+  if (/^-?\d+$/.test(text)) return Number(text)
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    return text.slice(1, -1)
+  }
+  if (text.startsWith('[') && text.endsWith(']')) {
+    const inner = text.slice(1, -1).trim()
+    if (inner === '') return []
+    return inner.split(',').map((part) => parseScalar(part.trim(), line))
+  }
+  if (text.startsWith('{') && text.endsWith('}')) {
+    const err = new Error('flow mappings are not allowed')
+    err.path = `line ${line}`
+    throw err
+  }
+  return text
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function stringList(value, path) {
+  if (!Array.isArray(value)) return fail(path, 'must be a list')
+  for (const [i, item] of value.entries()) {
+    if (typeof item !== 'string' || item.length < 1 || item.length > 80) {
+      return fail(`${path}[${i}]`, 'must be a short string')
+    }
+  }
+  return { ok: true }
+}
+
+/** Validate a parsed manifest against schemas/workspace.schema.json. */
+export function validateManifest(value) {
+  if (!isPlainObject(value)) return fail('', 'manifest must be a mapping')
+  for (const key of Object.keys(value)) {
+    if (!ALLOWED_TOP.has(key)) return fail(key, 'unknown field')
+  }
+  if (value.version !== 1) return fail('version', 'must be 1')
+  if (typeof value.title !== 'string' || value.title.trim() === '' || value.title.length > TITLE_MAX) {
+    return fail('title', 'must be a short non-empty string')
+  }
+  if (value.icon !== undefined) {
+    if (typeof value.icon !== 'string' || value.icon.length < 1 || value.icon.length > 200) {
+      return fail('icon', 'must be a short string')
+    }
+    const iconErr = checkIconValue(value.icon)
+    if (iconErr) return iconErr
+  }
+  if (value.color !== undefined && (typeof value.color !== 'string' || !COLOR_RE.test(value.color))) {
+    return fail('color', 'must be #RRGGBB')
+  }
+  if (value.model !== undefined && (typeof value.model !== 'string' || value.model.length < 1 || value.model.length > 120)) {
+    return fail('model', 'must be a short string')
+  }
+  if (value.inherit !== undefined && value.inherit !== 'person' && value.inherit !== 'none') {
+    return fail('inherit', 'must be person or none')
+  }
+  if (value.skills !== undefined) {
+    if (!isPlainObject(value.skills)) return fail('skills', 'must be a mapping')
+    for (const key of Object.keys(value.skills)) {
+      if (key !== 'allow' && key !== 'deny') return fail(`skills.${key}`, 'unknown field')
+    }
+    if (value.skills.allow !== undefined) {
+      const err = stringList(value.skills.allow, 'skills.allow')
+      if (!err.ok) return err
+    }
+    if (value.skills.deny !== undefined) {
+      const err = stringList(value.skills.deny, 'skills.deny')
+      if (!err.ok) return err
+    }
+  }
+  if (value.plugins !== undefined) {
+    if (!isPlainObject(value.plugins)) return fail('plugins', 'must be a mapping')
+    for (const key of Object.keys(value.plugins)) {
+      if (key !== 'allow') return fail(`plugins.${key}`, 'unknown field')
+    }
+    if (value.plugins.allow !== undefined) {
+      const err = stringList(value.plugins.allow, 'plugins.allow')
+      if (!err.ok) return err
+    }
+  }
+  if (value.mcp !== undefined) {
+    if (!isPlainObject(value.mcp)) return fail('mcp', 'must be a mapping')
+    for (const key of Object.keys(value.mcp)) {
+      if (key !== 'allow') return fail(`mcp.${key}`, 'unknown field')
+    }
+    if (value.mcp.allow !== undefined) {
+      const err = stringList(value.mcp.allow, 'mcp.allow')
+      if (!err.ok) return err
+    }
+  }
+  if (value.harness_plugins !== undefined) {
+    if (!Array.isArray(value.harness_plugins)) return fail('harness_plugins', 'must be a list')
+    for (const [i, item] of value.harness_plugins.entries()) {
+      if (!isPlainObject(item)) return fail(`harness_plugins[${i}]`, 'must be a mapping')
+      for (const key of Object.keys(item)) {
+        if (key !== 'name') return fail(`harness_plugins[${i}].${key}`, 'unknown field')
+      }
+      if (typeof item.name !== 'string' || item.name.length < 1 || item.name.length > 120) {
+        return fail(`harness_plugins[${i}].name`, 'must be a short string')
+      }
+    }
+  }
+  if (value.specialists !== undefined) {
+    if (!isPlainObject(value.specialists)) return fail('specialists', 'must be a mapping')
+    for (const key of Object.keys(value.specialists)) {
+      if (key !== 'default' && key !== 'items') return fail(`specialists.${key}`, 'unknown field')
+    }
+    if (value.specialists.default !== undefined) {
+      if (typeof value.specialists.default !== 'string' || value.specialists.default.length < 1 || value.specialists.default.length > 80) {
+        return fail('specialists.default', 'must be a short string')
+      }
+    }
+    if (value.specialists.items !== undefined) {
+      if (!Array.isArray(value.specialists.items)) return fail('specialists.items', 'must be a list')
+      for (const [i, item] of value.specialists.items.entries()) {
+        if (typeof item !== 'string' || item.length < 1 || item.length > 200) {
+          return fail(`specialists.items[${i}]`, 'must be a short string')
+        }
+      }
+    }
+  }
+  return { ok: true, value }
+}
+
+function checkIconValue(icon) {
+  if (CATALOG_ICON.test(icon)) return undefined
+  if (icon.includes('/') || icon.includes('\\') || icon.includes('..')) {
+    if (icon.startsWith('/') || icon.includes('..') || icon.includes('\\') || icon.includes('\0')) {
+      return fail('icon', 'path must stay inside the workspace')
+    }
+    return undefined
+  }
+  if (icon.includes(':')) return fail('icon', 'must be a path, catalog:<name>, or an emoji')
+  return undefined
+}
+
+export function readManifest(workspaceDir) {
+  const file = join(workspaceDir, '.agent-os', 'workspace.yaml')
+  if (!existsSync(file)) return { missing: true }
+  let text
+  try { text = readFileSync(file, 'utf8') } catch {
+    return { error: { path: 'workspace.yaml', message: 'cannot read settings file' } }
+  }
+  const parsed = parseManifestYaml(text)
+  if (!parsed.ok) return { error: { path: parsed.path || 'workspace.yaml', message: parsed.message } }
+  const valid = validateManifest(parsed.value)
+  if (!valid.ok) return { error: { path: valid.path || 'workspace.yaml', message: valid.message } }
+  return { manifest: valid.value }
+}
+
+export function dumpManifest(manifest) {
+  const lines = [`version: 1`, `title: ${yamlScalar(manifest.title)}`]
+  if (manifest.icon) lines.push(`icon: ${yamlScalar(manifest.icon)}`)
+  if (manifest.color) lines.push(`color: ${yamlScalar(manifest.color)}`)
+  if (manifest.model) lines.push(`model: ${yamlScalar(manifest.model)}`)
+  if (manifest.inherit) lines.push(`inherit: ${manifest.inherit}`)
+  if (manifest.skills) {
+    lines.push('skills:')
+    if (manifest.skills.allow) lines.push(`  allow: ${yamlList(manifest.skills.allow)}`)
+    if (manifest.skills.deny) lines.push(`  deny: ${yamlList(manifest.skills.deny)}`)
+  }
+  if (manifest.plugins?.allow) {
+    lines.push('plugins:')
+    lines.push(`  allow: ${yamlList(manifest.plugins.allow)}`)
+  }
+  if (manifest.harness_plugins) {
+    lines.push('harness_plugins:')
+    for (const item of manifest.harness_plugins) lines.push(`  - name: ${yamlScalar(item.name)}`)
+  }
+  if (manifest.mcp?.allow) {
+    lines.push('mcp:')
+    lines.push(`  allow: ${yamlList(manifest.mcp.allow)}`)
+  }
+  if (manifest.specialists) {
+    lines.push('specialists:')
+    if (manifest.specialists.default) lines.push(`  default: ${yamlScalar(manifest.specialists.default)}`)
+    if (manifest.specialists.items) {
+      lines.push('  items:')
+      for (const item of manifest.specialists.items) lines.push(`    - ${yamlScalar(item)}`)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
+
+function yamlScalar(value) {
+  const text = String(value)
+  if (text === '' || /[:#{}[\],&*?|<>=!%@`'"\\]/.test(text) || /^\s|\s$/.test(text)) {
+    return JSON.stringify(text)
+  }
+  return text
+}
+
+function yamlList(items) {
+  return `[${items.map((item) => yamlScalar(item)).join(', ')}]`
+}
+
+export function writeManifest(workspaceDir, manifest) {
+  const dir = join(workspaceDir, '.agent-os')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, 'workspace.yaml')
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, dumpManifest(manifest), { mode: 0o600 })
+  renameSync(tmp, file)
+}
+
+export function slugFromTitle(title) {
+  const slug = String(title ?? '')
+    .normalize('NFKD')
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 40)
+  return SLUG_RE.test(slug) ? slug : 'workspace'
+}
+
+export function hostDirFor(workspaceRoot, containerPath) {
+  if (containerPath === '/workspace') return workspaceRoot
+  if (typeof containerPath !== 'string' || !containerPath.startsWith('/workspace/')) return undefined
+  const rel = containerPath.slice('/workspace/'.length)
+  if (!rel || rel.includes('..') || rel.startsWith('/') || rel.includes('\0')) return undefined
+  const host = join(workspaceRoot, rel)
+  if (!insideOrMissing(workspaceRoot, host) && existsSync(workspaceRoot)) {
+    if (!insideOrMissing(workspaceRoot, dirname(host))) return undefined
+  }
+  return host
+}
+
+export function readRegistry(home) {
+  const file = join(home, 'storages', 'workspace.json')
+  if (!existsSync(file)) {
+    return {
+      unit: { name: 'workspace', version: 2 },
+      global: { initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] },
+      tables: { workspaces: {} },
+    }
+  }
+  return JSON.parse(readFileSync(file, 'utf8'))
+}
+
+export function writeRegistry(home, data) {
+  const dir = join(home, 'storages')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, 'workspace.json')
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 })
+  renameSync(tmp, file)
+}
+
+/**
+ * Seed a new person's DSH registry with /workspace/home.
+ * Existing files are left alone.
+ */
+export function seedHomeWorkspace(home, workspaceRoot, now = new Date().toISOString()) {
+  mkdirSync(join(workspaceRoot, 'home'), { recursive: true, mode: 0o700 })
+  const id = randomUUID()
+  mkdirSync(join(home, 'storages'), { recursive: true })
+  const file = join(home, 'storages', 'workspace.json')
+  if (!existsSync(file)) {
+    writeRegistry(home, {
+      unit: { name: 'workspace', version: 2 },
+      global: { initialized: true, workspaceIds: [id], archivedSessionIds: [], pinnedSessionIds: [] },
+      tables: { workspaces: { [id]: { path: '/workspace/home', title: 'Home', sessionIds: [], createdAt: now, updatedAt: now } } },
+    })
+  }
+  const manifestDir = join(workspaceRoot, 'home')
+  if (!existsSync(join(manifestDir, '.agent-os', 'workspace.yaml'))) {
+    writeManifest(manifestDir, { version: 1, title: 'Home', icon: '🏠', inherit: 'person' })
+  }
+  return id
+}
+
+function sniffIcon(buf) {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { type: 'image/png', body: buf }
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { type: 'image/jpeg', body: buf }
+  }
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+    return { type: 'image/webp', body: buf }
+  }
+  const text = buf.toString('utf8')
+  if (/^\s*(<\?xml[\s\S]*?\?>)?\s*<svg[\s>]/i.test(text)) {
+    return { type: 'image/svg+xml', body: Buffer.from(sanitizeSvg(text), 'utf8') }
+  }
+  return undefined
+}
+
+export function sanitizeSvg(text) {
+  return String(text)
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|xlink:href)\s*=\s*("|')\s*javascript:[^"']*\2/gi, '')
+    .replace(/javascript:/gi, '')
+}
+
+function readIconFile(file, root) {
+  if (!existsSync(file) || !inside(root, file)) return undefined
+  const st = lstatSync(file)
+  if (!st.isFile() || st.size > ICON_MAX_BYTES) return undefined
+  const buf = readFileSync(file)
+  if (buf.length > ICON_MAX_BYTES) return undefined
+  return sniffIcon(buf)
+}
+
+function catalogIconFile(catalogDir, name) {
+  if (!catalogDir) return undefined
+  const roots = [
+    join(catalogDir, 'repo', 'catalog', 'icons'),
+    join(catalogDir, 'icons'),
+  ]
+  for (const root of roots) {
+    if (!existsSync(root)) continue
+    for (const ext of ICON_EXTS) {
+      const file = join(root, `${name}${ext}`)
+      const got = readIconFile(file, root)
+      if (got) return got
+    }
+    const bare = join(root, name)
+    const got = readIconFile(bare, root)
+    if (got) return got
+  }
+  return undefined
+}
+
+export function iconKind(icon) {
+  if (!icon) return { kind: 'none' }
+  if (CATALOG_ICON.test(icon)) return { kind: 'catalog', name: icon.slice('catalog:'.length) }
+  if (icon.includes('/') || ICON_EXTS.some((ext) => icon.toLowerCase().endsWith(ext))) {
+    return { kind: 'path', path: icon }
+  }
+  return { kind: 'emoji', emoji: icon }
+}
+
+export function loadIcon({ workspaceDir, catalogDir, icon }) {
+  const kind = iconKind(icon)
+  if (kind.kind === 'emoji' || kind.kind === 'none') return undefined
+  if (kind.kind === 'catalog') return catalogIconFile(catalogDir, kind.name)
+  const rel = kind.path
+  if (rel.startsWith('/') || rel.includes('..') || rel.includes('\\') || rel.includes('\0')) return undefined
+  const file = join(workspaceDir, rel)
+  return readIconFile(file, workspaceDir)
+}
+
+function threadCount(conversations, containerPath) {
+  let n = 0
+  for (const row of conversations) {
+    if (workspaceForCwd(row.cwd, [{ path: containerPath }])) n += 1
+  }
+  return n
+}
+
+/** Longest matching workspace path for a thread cwd. */
+export function workspaceForCwd(cwd, workspaces) {
+  if (typeof cwd !== 'string' || cwd === '') return undefined
+  let best
+  for (const ws of workspaces) {
+    const path = ws.path
+    if (cwd === path || cwd.startsWith(`${path}/`)) {
+      if (!best || path.length > best.path.length) best = ws
+    }
+  }
+  return best
+}
+
+function defaultSpecialist(manifest) {
+  return manifest?.specialists?.default ?? null
+}
+
+export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations = [] }) {
+  const registry = readRegistry(home)
+  const ids = registry.global?.workspaceIds ?? Object.keys(registry.tables?.workspaces ?? {})
+  const rows = []
+  for (const id of ids) {
+    const rec = registry.tables?.workspaces?.[id]
+    if (!rec || typeof rec.path !== 'string') continue
+    const host = hostDirFor(workspaceRoot, rec.path)
+    const read = host && existsSync(host) ? readManifest(host) : { missing: true }
+    const manifest = read.manifest
+    const title = manifest?.title || rec.title || basename(rec.path) || 'workspace'
+    const icon = read.error ? null : (manifest?.icon ?? null)
+    const kind = iconKind(icon)
+    rows.push({
+      id,
+      title,
+      icon,
+      icon_kind: kind.kind,
+      color: manifest?.color ?? null,
+      threads: threadCount(conversations, rec.path),
+      default_specialist: read.error ? null : defaultSpecialist(manifest),
+      path: rec.path,
+      skills: manifest?.skills ?? null,
+      plugins: manifest?.plugins ?? null,
+      mcp: manifest?.mcp ?? null,
+      error: read.error ? { path: read.error.path, message: read.error.message } : null,
+    })
+  }
+  return rows
+}
+
+function uniqueSlug(workspaceRoot, title) {
+  const base = slugFromTitle(title)
+  let slug = base
+  let n = 2
+  while (existsSync(join(workspaceRoot, slug))) {
+    slug = `${base}-${n}`
+    n += 1
+    if (n > 1000) throw new Error('could not allocate a workspace folder')
+  }
+  return slug
+}
+
+export function createWorkspace({ home, workspaceRoot, title, icon, now = new Date().toISOString() }) {
+  const clean = String(title ?? '').trim()
+  if (!clean || clean.length > TITLE_MAX) return { error: 'bad_request', message: 'title is required' }
+  if (icon !== undefined && icon !== null && icon !== '') {
+    const iconErr = checkIconValue(String(icon))
+    if (iconErr) return { error: 'bad_request', message: iconErr.message, path: 'icon' }
+  }
+  mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 })
+  const slug = uniqueSlug(workspaceRoot, clean)
+  const host = join(workspaceRoot, slug)
+  mkdirSync(host, { recursive: true, mode: 0o700 })
+  const manifest = { version: 1, title: clean, inherit: 'person' }
+  if (icon) manifest.icon = String(icon)
+  writeManifest(host, manifest)
+  const registry = readRegistry(home)
+  const id = randomUUID()
+  registry.tables ??= { workspaces: {} }
+  registry.tables.workspaces ??= {}
+  registry.global ??= { initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] }
+  registry.global.workspaceIds ??= []
+  registry.tables.workspaces[id] = {
+    path: `/workspace/${slug}`,
+    title: clean,
+    sessionIds: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+  registry.global.workspaceIds.push(id)
+  registry.global.initialized = true
+  writeRegistry(home, registry)
+  return { id, title: clean, path: `/workspace/${slug}`, icon: manifest.icon ?? null }
+}
+
+export function updateWorkspace({ home, workspaceRoot, id, title, icon, color }) {
+  if (!WORKSPACE_ID.test(String(id ?? ''))) return { error: 'bad_request', message: 'unknown workspace' }
+  const registry = readRegistry(home)
+  const rec = registry.tables?.workspaces?.[id]
+  if (!rec) return { error: 'not_found' }
+  const host = hostDirFor(workspaceRoot, rec.path)
+  if (!host) return { error: 'bad_request', message: 'workspace path is invalid' }
+  mkdirSync(host, { recursive: true, mode: 0o700 })
+  const current = readManifest(host)
+  const next = current.manifest ? { ...current.manifest } : { version: 1, title: rec.title || 'workspace', inherit: 'person' }
+  if (title !== undefined) {
+    const clean = String(title).trim()
+    if (!clean || clean.length > TITLE_MAX) return { error: 'bad_request', message: 'title is required' }
+    next.title = clean
+    rec.title = clean
+  }
+  if (icon !== undefined) {
+    if (icon === '' || icon === null) delete next.icon
+    else {
+      const iconErr = checkIconValue(String(icon))
+      if (iconErr) return { error: 'bad_request', message: iconErr.message, path: 'icon' }
+      next.icon = String(icon)
+    }
+  }
+  if (color !== undefined) {
+    if (color === '' || color === null) delete next.color
+    else if (!COLOR_RE.test(String(color))) return { error: 'bad_request', message: 'color must be #RRGGBB', path: 'color' }
+    else next.color = String(color)
+  }
+  const valid = validateManifest(next)
+  if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
+  writeManifest(host, valid.value)
+  rec.updatedAt = new Date().toISOString()
+  writeRegistry(home, registry)
+  return { id, title: next.title, icon: next.icon ?? null, color: next.color ?? null, path: rec.path }
+}
+
+export function workspaceIcon({ home, workspaceRoot, catalogDir, id }) {
+  if (!WORKSPACE_ID.test(String(id ?? ''))) return undefined
+  const rec = readRegistry(home).tables?.workspaces?.[id]
+  if (!rec) return undefined
+  const host = hostDirFor(workspaceRoot, rec.path)
+  if (!host || !existsSync(host)) return undefined
+  const read = readManifest(host)
+  if (read.error || !read.manifest?.icon) return undefined
+  return loadIcon({ workspaceDir: host, catalogDir, icon: read.manifest.icon })
+}
+
+export function workspaceRootOf(usersDir, id) {
+  return join(usersDir, id, 'workspace')
+}
+
+export { WORKSPACE_ID, readdirSync, relative, statSync }

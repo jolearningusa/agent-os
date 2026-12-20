@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 + plugin sync & unpacker + W5 overlay implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -13,7 +13,9 @@ membership file, and the Team Publishing panel on `/m/catalog`;
 admin identity, sources, updates, approve, and install-request screens;
 plugin-file Path B publishing; `DSH_BUNDLED_SKILL_DIR` switches to
 `.catalog-skills`); amended 2026-12-19 (W5 Discover overlay: catalog index
-only, no fallback registries).
+only, no fallback registries); amended 2026-12-19 (W1: workspace manifests,
+`/m/workspaces`, icons on gate pages, conversation list grouped by
+workspace, Agent Cloud sidebar entry).
 
 ## Terms
 
@@ -781,6 +783,56 @@ DSH's workspace record has a title but no icon. The icon is the manifest's
 Icons are served with `Content-Type` checked (PNG, JPEG, WebP, SVG sanitized
 to no scripts), at most 256 KB, from the person's own files only.
 
+### W1 implementation (2026-12-19)
+
+W1 is one releasable slice. It does not render specialists (W3), switch
+workspace skills or plugins (W2), or put workspace icons in DSH's sidebar
+(W4).
+
+- **Schema:** `schemas/workspace.schema.json`. Unknown fields and `!!js`
+  tags are rejected. `userd` and the gate parse the same restricted YAML
+  (maps, lists, scalars, comments) with no extra Node dependency.
+- **New people:** `userd` creates `/workspace/home`, seeds DSH's registry
+  with that path, and writes `.agent-os/workspace.yaml`. Existing people
+  whose registry still points at `/workspace` keep that root workspace.
+- **List:** `POST /workspaces/list {email}` on `userd` (email in the body,
+  like `/conversations`) returns `{id, workspaces: [{id, title, icon,
+  threads, default_specialist, path, error?}]}`. Listing never starts a
+  container. `GET /m/workspaces` is the HTML page, or that JSON when the
+  client does not ask for HTML.
+- **Create:** `POST /workspaces {email, title, icon?}` makes
+  `/workspace/<slug>`, the registry row, and the manifest. The gate form
+  posts to `/m/workspaces`.
+- **Edit:** `POST /workspaces/update {email, id, title, icon, color}` writes
+  title, icon and color. Skills, plugins, tools and the default specialist
+  stay on the page as read-only until W2 and W3.
+- **Icons:** `GET /m/workspaces/icon?id=<workspace id>` serves a file icon
+  after the Access check. Emoji icons are text on the page. A catalog icon
+  `catalog:<name>` is read from `<catalog>/repo/catalog/icons/<name>`
+  (png, jpg, jpeg, webp, svg). Path icons stay inside that workspace.
+- **Invalid manifest:** the workspace still lists; the page shows
+  "settings file has an error" and the field path; title and icon fall
+  back to the registry and the folder name.
+- **Conversation list:** `/m/conversations` groups threads by the
+  workspace whose path is the longest prefix of the thread `cwd`, and
+  shows that workspace's icon. Specialist names and sub-agent nesting
+  stay W3 and W4.
+- **Sidebar:** `docker/dsh/patches/0003-agent-cloud-menu.patch` adds one
+  **Agent Cloud** entry that frames `/m/?embed=1`. The Skills, MCP &
+  plugins entry from W2 stays.
+
+  ![Manage index with Workspaces](img/w1-manage-index.png)
+
+  ![Workspaces page with icons, thread counts, and an invalid manifest](img/w1-workspaces.png)
+
+  ![Create workspace form](img/w1-workspaces-create.png)
+
+  ![Conversation list grouped by workspace](img/w1-conversations-grouped.png)
+
+  ![DSH sidebar with the Agent Cloud entry and the new workspaces](img/w1-dsh-sidebar.png)
+
+  ![Agent Cloud sidebar entry framing /m/?embed=1](img/w1-dsh-agent-cloud-menu.png)
+
 ## Specialists (one per thread)
 
 ### What a specialist is
@@ -905,7 +957,7 @@ conversation list spec), added with the W1 patch.
 page we build sits under `/m/`, separate from DSH's own UI and from
 `/__gate/`, which keeps only the gate's internal routes (`/__gate/health`).
 `/m/` is an index that links each page: `/m/conversations`,
-`/m/catalog`, and later `/m/workspaces` and `/m/specialists`. The gate
+`/m/workspaces`, `/m/catalog`, and later `/m/specialists`. The gate
 answers every `/m` path itself and never passes one to DSH (DSH has no
 route under `/m`; an unknown `/m/...` path is a 404 from the gate). The
 pages exist only in per-person mode; without `userd` the gate answers
@@ -1094,6 +1146,7 @@ host: ~/agent-os-data/
 # In agent-os:
 node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
 node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
+node --test docker/platform/workspaces.test.mjs     # AC-4, W1 grouping, icons
 node --test docker/platform/dsh-catalog.test.mjs   # AC-17 profile load and forwarder
 python3 -m unittest tests.test_dsh_docker.DshDiscoverOverlayTest  # W5 overlay
 make check                                              # runs the platform Node tests too

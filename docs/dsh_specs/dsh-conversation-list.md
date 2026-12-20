@@ -74,9 +74,13 @@ check. (Moved from `/__gate/conversations`, which now answers 308 to it, on
 2026-12-19: our pages live under `/m/`, see
 [dsh-workspaces-specialists.md](dsh-workspaces-specialists.md#management-ui).) The gate asks userd for the signed-in email's list. A browser
 (`Accept: text/html`) gets a page; anything else gets
-`{"conversations": [...]}`. The page escapes every value and is served with
-`Content-Security-Policy: default-src 'none'` plus inline style and the one
-inline script that formats times in the viewer's time zone.
+`{"conversations": [...]}`. From W1 the HTML page groups threads by
+workspace and shows each workspace icon
+([workspaces spec](dsh-workspaces-specialists.md#w1-implementation-2026-12-19)).
+The page escapes every value and is served with
+`Content-Security-Policy: default-src 'none'` plus inline style, `img-src
+'self'` for workspace icons, and the one inline script that formats times
+in the viewer's time zone.
 
 ![The conversation list page, with synthetic data](img/conversation-list.png)
 

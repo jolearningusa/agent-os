@@ -23,6 +23,10 @@ import { TOKEN_DIR, TOKEN_FILE } from './dsh-catalog.mjs'
 import { dockerClient } from './docker-api.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
+import {
+  createWorkspace, listWorkspaces, seedHomeWorkspace, updateWorkspace,
+  workspaceIcon, workspaceRootOf,
+} from './workspaces.mjs'
 
 const env = (name, fallback) => {
   const value = process.env[name] ?? fallback
@@ -149,7 +153,7 @@ export class Registry {
   create(email) {
     const id = newUserId()
     for (const sub of ['home', 'workspace']) mkdirSync(join(this.dir, id, sub), { recursive: true, mode: 0o700 })
-    seedWorkspace(join(this.dir, id, 'home'))
+    seedWorkspace(join(this.dir, id, 'home'), undefined, join(this.dir, id, 'workspace'))
     this.data.users[email] = { id, created_at: new Date().toISOString() }
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(this.data, null, 2) + '\n', { mode: 0o600 })
@@ -159,11 +163,13 @@ export class Registry {
 }
 
 /**
- * Give a new person's DSH one workspace, /workspace (their persistent
- * folder), so the first chat needs no folder picking and does not land in
- * the container's throw-away home. Same file DSH writes (unit workspace v2).
+ * Give a new person's DSH one workspace, /workspace/home, so later
+ * workspaces can sit beside it. Existing people whose registry still
+ * points at /workspace keep that root. Same file DSH writes (unit
+ * workspace v2). Spec: docs/dsh_specs/dsh-workspaces-specialists.md (W1).
  */
-export function seedWorkspace(home, now = new Date().toISOString()) {
+export function seedWorkspace(home, now = new Date().toISOString(), workspaceRoot) {
+  if (workspaceRoot) return seedHomeWorkspace(home, workspaceRoot, now)
   const id = randomUUID()
   mkdirSync(join(home, 'storages'), { recursive: true })
   writeFileSync(join(home, 'storages', 'workspace.json'), JSON.stringify({
@@ -492,6 +498,70 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return { id, conversations: conversations.list(homeOf(id)) }
   }
 
+  function personHome(email) {
+    email = String(email ?? '').trim().toLowerCase()
+    if (!email.includes('@')) return { error: 'bad_request' }
+    if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
+    const id = registry.idFor(email)
+    return { email, id }
+  }
+
+  /** Workspaces of one person. Never starts their container. */
+  function workspacesOf(email) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { id: null, workspaces: [] }
+    const listed = conversations.list(homeOf(who.id))
+    return {
+      id: who.id,
+      workspaces: listWorkspaces({
+        home: homeOf(who.id),
+        workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+        catalogDir: cfg.catalogDir,
+        conversations: listed,
+      }),
+    }
+  }
+
+  function createWorkspaceOf(email, title, icon) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'no_workspace' }
+    return createWorkspace({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      title,
+      icon,
+    })
+  }
+
+  function updateWorkspaceOf(email, fields) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'no_workspace' }
+    return updateWorkspace({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      id: fields.id,
+      title: fields.title,
+      icon: fields.icon,
+      color: fields.color,
+    })
+  }
+
+  function iconOf(email, workspaceId) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'not_found' }
+    const icon = workspaceIcon({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      catalogDir: cfg.catalogDir,
+      id: workspaceId,
+    })
+    return icon ?? { error: 'not_found' }
+  }
+
   /** The person's id, or null when they never opened Agent Cloud. Read-only. */
   function whois(email) {
     email = String(email ?? '').trim().toLowerCase()
@@ -585,6 +655,30 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         const out = conversationsOf(body.email)
         return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
       }
+      if (req.method === 'POST' && url.pathname === '/workspaces/list') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = workspacesOf(body.email)
+        return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/workspaces') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = createWorkspaceOf(body.email, body.title, body.icon)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/workspaces/update') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = updateWorkspaceOf(body.email, body)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/workspaces/icon') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = iconOf(body.email, body.id)
+        if (out.error) return sendJson(res, out.error === 'not_invited' ? 403 : out.error === 'bad_request' ? 400 : 404, { error: out.error })
+        res.writeHead(200, { 'content-type': out.type, 'content-length': out.body.length, 'cache-control': 'no-store' })
+        return res.end(out.body)
+      }
       if (req.method === 'POST' && url.pathname === '/whois') {
         // The person's id for the gate's catalog page. Never starts a
         // container and never registers anyone.
@@ -619,7 +713,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   })
 
-  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, whois, runningUsers }
+  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, whois, runningUsers }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
