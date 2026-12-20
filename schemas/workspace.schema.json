@@ -24,7 +24,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "allow": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } }
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } },
+        "deny": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 80 } }
       }
     },
     "harness_plugins": {
