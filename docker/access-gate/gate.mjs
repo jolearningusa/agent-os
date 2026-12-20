@@ -467,8 +467,8 @@ function workspacesPage(req, res, workspaces, notice = '') {
       const extras = ws.error ? '' : `${skillBlock(ws)}${pluginBlock(ws)}`
       const mcpAllow = Array.isArray(ws.mcp?.allow) ? ws.mcp.allow.join(', ') : ''
       const mcpChoices = Array.isArray(ws.catalog_mcp) && ws.catalog_mcp.length
-        ? `<p class="blurb">Catalog tools: ${ws.catalog_mcp.map((name) => escapeHtml(name)).join(', ')}</p>`
-        : ''
+        ? `<p class="blurb">Catalog tools: ${ws.catalog_mcp.map((name) => escapeHtml(name)).join(', ')}. <code>memory</code> keeps notes for you, this workspace, or this thread.</p>`
+        : '<p class="blurb"><code>memory</code> keeps notes for you, this workspace, or this thread.</p>'
       return `<article class="card"${ws.color ? ` style="border-color:${escapeHtml(ws.color)}"` : ''}>
 <div class="top">${iconHtml(ws, embed)}<div><h2>${escapeHtml(ws.title)}</h2><p class="sub">${Number(ws.threads) || 0} ${(Number(ws.threads) || 0) === 1 ? 'thread' : 'threads'} · default specialist: ${specialist}</p></div></div>
 ${err}
@@ -504,7 +504,7 @@ button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;backgr
 .skills ul{list-style:none;margin:0;padding:0}.skills li{display:flex;justify-content:space-between;gap:.8rem;align-items:flex-start;padding:.45rem 0;border-bottom:1px solid #f3f4f6}
 .name{font-weight:600}.slug{margin-left:.4rem;font-size:.75rem;color:#59636e}.d{margin:.15rem 0 0;color:#59636e;font-size:.85rem}
 .state{margin-right:.4rem;font-size:.8rem}.state.on{color:#116329}.state.off{color:#59636e}textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}</style></head>
-<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, default specialist, skills, plugins and tools are saved in each workspace.</p></div>
+<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, default specialist, skills, plugins and tools are saved in each workspace. List <code>memory</code> under Tools to give this workspace layered notes.</p></div>
 ${manageNav(embed, '/m/workspaces')}</header>
 ${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
 ${cards}
@@ -664,7 +664,7 @@ a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-s
 label{display:block;margin:.45rem 0;color:#59636e;font-size:.85rem}input,select,textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}
 button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;background:#1f2328;color:#fff;font:inherit}
 .err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty,.d{color:#59636e}</style></head>
-<body><main><header><div><h1>Specialists</h1><p class="sub">A specialist is the role a thread runs as. Saving writes specialist.&lt;name&gt;.yaml. The preset applies the next time Agent Cloud starts.</p></div>
+<body><main><header><div><h1>Specialists</h1><p class="sub">A specialist is the role a thread runs as. Saving writes specialist.&lt;name&gt;.yaml. The preset applies the next time Agent Cloud starts. List <code>memory</code> under Tools to give that role layered notes.</p></div>
 ${manageNav(embed, '/m/specialists')}</header>
 ${cards}
 <form class="create" method="post" action="${self}">${embedField}<input type="hidden" name="action" value="save">

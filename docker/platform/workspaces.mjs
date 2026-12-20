@@ -494,6 +494,8 @@ export function writeRegistry(home, data) {
  */
 export function seedHomeWorkspace(home, workspaceRoot, now = new Date().toISOString()) {
   mkdirSync(join(workspaceRoot, 'home', '.dsh', 'skills'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(workspaceRoot, 'home', '.agent-os', 'memory'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(home, 'memory'), { recursive: true, mode: 0o700 })
   const id = randomUUID()
   mkdirSync(join(home, 'storages'), { recursive: true })
   const file = join(home, 'storages', 'workspace.json')
@@ -649,21 +651,26 @@ function ensureSkillsDir(workspaceDir) {
   mkdirSync(skillsDir(workspaceDir), { recursive: true, mode: 0o700 })
 }
 
+function ensureMemoryDir(workspaceDir) {
+  mkdirSync(join(workspaceDir, '.agent-os', 'memory'), { recursive: true, mode: 0o700 })
+}
+
 function pluginManifestOk(pluginDir) {
   return existsSync(join(pluginDir, '.claude-plugin', 'plugin.json'))
     || existsSync(join(pluginDir, '.codex-plugin', 'plugin.json'))
 }
 
 function listCatalogMcpNames(catalogDir) {
-  if (!catalogDir) return []
-  const names = new Set()
-  for (const dir of [join(catalogDir, 'mcp'), join(catalogDir, 'repo', 'catalog', 'mcp')]) {
-    if (!existsSync(dir)) continue
-    try {
-      for (const file of readdirSync(dir)) {
-        if (file.endsWith('.json') && SKILL_NAME.test(file.slice(0, -5))) names.add(file.slice(0, -5))
-      }
-    } catch { /* unreadable catalog mcp folder */ }
+  const names = new Set(['memory'])
+  if (catalogDir) {
+    for (const dir of [join(catalogDir, 'mcp'), join(catalogDir, 'repo', 'catalog', 'mcp')]) {
+      if (!existsSync(dir)) continue
+      try {
+        for (const file of readdirSync(dir)) {
+          if (file.endsWith('.json') && SKILL_NAME.test(file.slice(0, -5))) names.add(file.slice(0, -5))
+        }
+      } catch { /* unreadable catalog mcp folder */ }
+    }
   }
   return [...names].sort()
 }
@@ -769,6 +776,7 @@ export function applyAllWorkspacePlugins({ home, workspaceRoot, catalogDir }) {
     if (!host || !existsSync(host)) continue
     const read = readManifest(host)
     if (read.error) continue
+    ensureMemoryDir(host)
     applyWorkspacePlugins({ workspaceDir: host, catalogDir, manifest: read.manifest ?? { plugins: { allow: [] } } })
   }
 }
@@ -781,6 +789,7 @@ function workspaceHost(home, workspaceRoot, id) {
   if (!host) return { error: 'bad_request', message: 'workspace path is invalid' }
   mkdirSync(host, { recursive: true, mode: 0o700 })
   ensureSkillsDir(host)
+  ensureMemoryDir(host)
   return { rec, host }
 }
 
@@ -960,6 +969,7 @@ export function createWorkspace({ home, workspaceRoot, title, icon, now = new Da
   const slug = uniqueSlug(workspaceRoot, clean)
   const host = join(workspaceRoot, slug)
   mkdirSync(join(host, '.dsh', 'skills'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(host, '.agent-os', 'memory'), { recursive: true, mode: 0o700 })
   const manifest = { version: 1, title: clean, inherit: 'person' }
   if (icon) manifest.icon = String(icon)
   writeManifest(host, manifest)

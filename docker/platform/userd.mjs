@@ -155,6 +155,7 @@ export class Registry {
   create(email) {
     const id = newUserId()
     for (const sub of ['home', 'workspace']) mkdirSync(join(this.dir, id, sub), { recursive: true, mode: 0o700 })
+    mkdirSync(join(this.dir, id, 'home', 'memory'), { recursive: true, mode: 0o700 })
     seedWorkspace(join(this.dir, id, 'home'), undefined, join(this.dir, id, 'workspace'))
     this.data.users[email] = { id, created_at: new Date().toISOString() }
     const tmp = `${this.file}.tmp`
@@ -432,6 +433,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const name = containerName(id)
     if (await docker.inspectContainer(name)) await docker.removeContainer(name)
     if (catalogOn()) await refreshCatalogSkills(id)
+    mkdirSync(join(homeOf(id), 'memory'), { recursive: true, mode: 0o700 })
     applyAllWorkspacePlugins({
       home: homeOf(id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, id),
