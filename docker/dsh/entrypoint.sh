@@ -30,6 +30,18 @@ for var in DEEPSEEK_BASE_URL DEEPSEEK_API_KEY; do
 done
 
 mkdir -p "$DSH_HOME"
+# DSH guards writes to files in its home (.credentials.yaml and others) with a
+# `<file>.lock` holding the writer's pid, and takes a lock over only when that
+# pid is gone. A container stopped mid-write leaves the lock behind, and in
+# the next container the same pid (DSH is always about pid 7) is alive, so
+# DSH waits on itself, times out and starts without its login token: every
+# request answers 401. Nothing in this container has started DSH yet, so any
+# lock here is stale. Only this container mounts this home.
+for lock in "$DSH_HOME"/*.lock "$DSH_HOME"/.*.lock; do
+  [ -f "$lock" ] || continue
+  rm -f "$lock"
+  echo "dsh-entrypoint: removed stale lock ${lock##*/}" >&2
+done
 public_port="${DSH_PUBLIC_PORT:-$DSH_PORT}"
 # DSH_PUBLIC_URL: the address people open, for example behind Cloudflare
 # Tunnel. DSH_TRUSTED_HOSTS: space-separated host names DSH's /api fence

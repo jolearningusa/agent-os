@@ -259,5 +259,39 @@ class DshDiscoverOverlayTest(unittest.TestCase):
         self.assertIn("/usr/local/bin/agent-os-memory", text)
 
 
+    def test_entrypoint_removes_stale_locks_in_dsh_home(self):
+        import os
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            (home / ".credentials.yaml").write_text("x: 1\n")
+            (home / ".credentials.yaml.lock").write_text("7\n")
+            (home / "state.json.lock").write_text("7\n")
+            sub = home / "sessions"
+            sub.mkdir()
+            (sub / "keep.lock").write_text("7\n")
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            for name, body in (("hostname", "echo 10.0.0.2"), ("node", "exit 0")):
+                script = bin_dir / name
+                script.write_text(f"#!/bin/sh\n{body}\n")
+                script.chmod(0o755)
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "DSH_HOME": str(home),
+                "DSH_PORT": "3080",
+            }
+            out = subprocess.run(
+                ["sh", str(ENTRYPOINT)], env=env, capture_output=True, text=True, check=True
+            )
+            self.assertFalse((home / ".credentials.yaml.lock").exists())
+            self.assertFalse((home / "state.json.lock").exists())
+            self.assertTrue((home / ".credentials.yaml").exists())
+            self.assertTrue((sub / "keep.lock").exists())
+            self.assertIn("removed stale lock .credentials.yaml.lock", out.stderr)
+
 if __name__ == "__main__":
     unittest.main()
