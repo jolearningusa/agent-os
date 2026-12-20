@@ -16,3 +16,4 @@ vendor/dsh/.dsh/
 # docker compose: local env file and mounted DSH data/workspace.
 .env
 .local/docker/
+docker/authd/node_modules/

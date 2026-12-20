@@ -2,17 +2,23 @@
 #   STACK=agent-os-staging
 #   COMPOSE_FILE=compose.yaml:compose.staging.yaml
 #   OLLAMA_REPLICAS=0
-# Reached over Tailscale, not Cloudflare: the gate trusts the login that
-# `tailscale serve` on the host adds, so it is published on the host's
-# loopback only and tailscale serve is the one way in. Models: the live
+# Reached over Tailscale, not Cloudflare: the gate's tailnet entrance
+# (GATE_AUTH=platform, docs/dsh_specs/dsh-login.md) asks authd about the login
+# that `tailscale serve` on the host adds. Only that entrance is published, on
+# the host's loopback, so tailscale serve is the one way in. Models: the live
 # stack's Ollama (one 8 GB GPU), no DeepSeek.
 services:
   access-gate:
     environment:
-      GATE_AUTH: tailscale
-      GATE_ALLOWED_LOGINS: ${GATE_ALLOWED_LOGINS:-}
+      GATE_AUTH: platform
     ports:
-      - "127.0.0.1:${GATE_HOST_PORT:-3181}:8080"
+      - "127.0.0.1:${GATE_HOST_PORT:-3181}:8081"
+  # The owner's Tailscale login (GATE_ALLOWED_LOGINS) is invited as admin;
+  # everyone @jolearning.com gets in (user decision, 2026-12-20).
+  authd:
+    environment:
+      AUTH_ALLOWED_DOMAINS: ${AUTH_ALLOWED_DOMAINS:-jolearning.com}
+      AUTH_ADMIN_EMAILS: ${GATE_ALLOWED_LOGINS:-}
   # No Cloudflare Tunnel for staging.
   cloudflared:
     deploy:

@@ -1,0 +1,5 @@
+*
+!docker/authd/package.json
+!docker/authd/package-lock.json
+!docker/authd/authd.mjs
+!docker/authd/schema/

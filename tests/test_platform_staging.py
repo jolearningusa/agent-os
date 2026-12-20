@@ -111,10 +111,13 @@ class ComposeNamesTest(unittest.TestCase):
         )
         svc = cfg['services']
         gate = svc['access-gate']
-        self.assertEqual(gate['environment']['GATE_AUTH'], 'tailscale')
+        self.assertEqual(gate['environment']['GATE_AUTH'], 'platform')
+        # Only the tailnet entrance is published, on loopback.
         self.assertEqual(
-            [(p['host_ip'], p['target']) for p in gate['ports']], [('127.0.0.1', 8080)]
+            [(p['host_ip'], p['target']) for p in gate['ports']], [('127.0.0.1', 8081)]
         )
+        self.assertEqual(gate['environment']['GATE_TAILNET_PORT'], '8081')
+        self.assertEqual(svc['authd']['environment']['AUTH_ALLOWED_DOMAINS'], 'jolearning.com')
         self.assertEqual(svc['cloudflared']['deploy']['replicas'], 0)
         self.assertEqual(svc['ollama']['deploy']['replicas'], 0)
         self.assertEqual(sorted(svc['model-proxy']['networks']), ['agent-os', 'live'])

@@ -1,0 +1,9 @@
+{
+  "name": "agent-os-authd",
+  "private": true,
+  "type": "module",
+  "description": "Users, identities and sessions for Agent OS login (docs/dsh_specs/dsh-login.md)",
+  "dependencies": {
+    "pg": "8.16.3"
+  }
+}

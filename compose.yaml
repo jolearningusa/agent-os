@@ -93,6 +93,12 @@ services:
       # Set (to http://catalogd:8075) for the Catalog page, /m/catalog.
       CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}
       CATALOGD_TOKEN: ${CATALOGD_TOKEN:-}
+      # Used with GATE_AUTH=platform (docs/dsh_specs/dsh-login.md; set by
+      # compose.staging.yaml): authd decides who comes in, and
+      # GATE_TAILNET_PORT is the tailscale serve entrance.
+      GATE_TAILNET_PORT: "8081"
+      AUTHD_URL: ${PLATFORM_AUTHD_URL:-}
+      AUTHD_TOKEN: ${AUTHD_TOKEN:-}
     volumes:
       - ${DSH_HOME_DIR:-./.local/docker/dsh-home}:/data/dsh-home:ro
     read_only: true
@@ -249,6 +255,73 @@ services:
       start_period: 10s
     logging: *default-logging
 
+  # ---- login (docs/dsh_specs/dsh-login.md) ----------------------------------
+  # One Postgres for the platform; each service gets its own database and
+  # role (authd: agentos_auth). No published port: admins use
+  # `docker compose exec postgres psql -U postgres`.
+  postgres:
+    image: postgres:17
+    profiles: ["multiuser"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      # Read once by docker/postgres/10-authd.sh, when the volume is new.
+      AUTHD_DB_PASSWORD: ${AUTHD_DB_PASSWORD:-}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./docker/postgres/10-authd.sh:/docker-entrypoint-initdb.d/10-authd.sh:ro
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 30s
+    logging: *default-logging
+
+  # Users, identities and sessions; the gate asks it who may come in.
+  authd:
+    image: ${STACK:-agent-os}-authd:local
+    build:
+      context: .
+      dockerfile: docker/authd/Dockerfile
+    profiles: ["multiuser"]
+    restart: unless-stopped
+    environment:
+      AUTHD_TOKEN: ${AUTHD_TOKEN:-}
+      PGHOST: postgres
+      PGDATABASE: agentos_auth
+      PGUSER: authd
+      PGPASSWORD: ${AUTHD_DB_PASSWORD:-}
+      # Seeds applied at every start; they add, never remove.
+      AUTH_ALLOWED_DOMAINS: ${AUTH_ALLOWED_DOMAINS:-}
+      AUTH_INVITE_EMAILS: ${AUTH_INVITE_EMAILS:-}
+      AUTH_ADMIN_EMAILS: ${AUTH_ADMIN_EMAILS:-}
+      # userd's ids for people who already have a DSH folder.
+      USERD_URL: ${PLATFORM_USERD_URL:-}
+      USERD_TOKEN: ${USERD_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - agent-os
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
   # Local model server. GPU access comes from compose.gpu.yaml (add it to
   # COMPOSE_FILE once the NVIDIA driver and container toolkit are installed);
   # without it Ollama runs on the CPU, slowly. Not reachable by people's DSH
@@ -310,3 +383,4 @@ networks:
 
 volumes:
   ollama-models:
+  pg-data:
