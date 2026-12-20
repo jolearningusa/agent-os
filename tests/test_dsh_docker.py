@@ -143,6 +143,19 @@ class DshAgentCloudBrandTest(unittest.TestCase):
         # Registers in every profile: the official-only gate is removed.
         self.assertIn("-  if (process.env.DSH_CLIENT_BUILD_PROFILE !== 'official') return", patch)
 
+    def test_account_menu_shows_our_user_not_deepseek_sign_in(self):
+        # docs/dsh_specs/dsh-login.md: the gate's /m/api/me replaces DSH's
+        # DeepSeek "Sign in" item in the account menu.
+        patch = (PATCHES / "0005-agent-cloud-account.patch").read_text(encoding="utf-8")
+        self.assertIn("+    const res = await fetch('/m/api/me'", patch)
+        self.assertIn(
+            "-          : [{ id: 'signin', label: t('signIn'), icon: <IconUserOutlineRegular size={14} /> }]),",
+            patch,
+        )
+        self.assertNotIn("+          : [{ id: 'signin'", patch)
+        # Only a same-origin path is used as the sign-out target.
+        self.assertIn("body.sign_out.startsWith('/')", patch)
+
     def test_patch_applies_to_the_pinned_dsh(self):
         # Like the Dockerfile: every patch, in name order, on top of the ones
         # before it (0002 builds on 0001's files).

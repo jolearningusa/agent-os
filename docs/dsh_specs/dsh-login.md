@@ -195,8 +195,14 @@ forwards):
 The gate answers `GET /m/api/me` for a signed-in person on either entrance:
 `{email, name, entrance, sign_out}`, for the account menu in Agent Cloud
 (`sign_out` is the logout URL on the public entrance from G2, `null` on the
-tailnet entrance, where there is no session to end). The menu patch that
-replaces DSH's own DeepSeek "Sign in" item with this is a separate PR.
+tailnet entrance, where there is no session to end).
+`docker/dsh/patches/0005-agent-cloud-account.patch` uses it: DSH's account
+menu shows the person's name and email in place of DSH's own DeepSeek-account
+"Sign in" (2026-12-20, user: the button was confusing; models come from the
+platform), and a "Sign out" item when `sign_out` is set.
+
+![Account menu, tailnet entrance](img/account-menu-tailnet.png)
+![Account menu, public entrance with sign-out](img/account-menu-public.png)
 
 Admin CLI as built: `docker compose exec authd node authd.mjs
 invite|disable|enable <email>`, `list`, `domains`,
