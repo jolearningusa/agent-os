@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 + plugin sync & unpacker implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker + W5 overlay implemented) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -12,7 +12,8 @@ routes on the loopback forwarder); amended 2026-12-19 (C3 pin, team
 membership file, and the Team Publishing panel on `/m/catalog`;
 admin identity, sources, updates, approve, and install-request screens;
 plugin-file Path B publishing; `DSH_BUNDLED_SKILL_DIR` switches to
-`.catalog-skills`).
+`.catalog-skills`); amended 2026-12-19 (W5 Discover overlay: catalog index
+only, no fallback registries).
 
 ## Terms
 
@@ -684,19 +685,30 @@ format, and whoever runs a market writes the generator.
    at `http://catalogd:8075/index.json` on every person's network (the
    `GET /index.json` row of the `catalogd` API). A relative icon in the index
    then resolves on the same origin, as the format allows.
-4. **Switch it on for everyone**: `userd`'s overlay patch (the `--patch` the
-   entrypoint already writes) enables the custom plugin indexes bundle and
-   sets `plugin-market` `indexes: [http://catalogd:8075/index.json]`.
-   An overlay sits above the profile, the way the model route already does,
-   so people cannot replace the index list in the Discover tab (open
-   question 6; W5 confirms how Discover reports the refused change).
+4. **Switch it on for everyone**: when the catalog is mounted, the
+   entrypoint passes `docker/platform/discover.patch.yml` as a `--patch`
+   overlay (the same kind of overlay as the model route). That file inserts
+   the custom plugin indexes rows (`plugin-market` and `ui-plugin-market`)
+   and sets `plugin-market` `indexes: [http://catalogd:8075/index.json]`.
+   An overlay sits above the profile, so DSH refuses a Discover change to
+   that list with `Configuration for "plugin-market" is overridden by a
+   home patch or command-line overlay`. Discover shows **Could not save the
+   index sources.** and keeps the catalog URL (open question 6).
+
+   ![Discover listing the catalog index](img/discover-catalog-index.png)
+
+   ![Discover entry for the catalog harness plugin](img/discover-catalog-entry.png)
+
+   ![Discover refuses a second index URL](img/discover-index-add-refused.png)
 5. **Install** stays DSH's own flow: Discover → entry → Install, or ask the
    agent. The overlay also sets `plugin-manager` `fallbackRegistries: []`,
    so an npm install never falls back to a mirror we did not choose, and
-   `detailNpmFileSources` to npm's own CDN only. Git sources are fetched
-   from GitHub by pnpm in the person's container; when the sandbox egress
-   allow-list (sandboxes spec, layer D) arrives, it admits `github.com`,
-   `codeload.github.com` and `registry.npmjs.org` for this.
+   `detailNpmFileSources` on `plugin-market` and `plugin-manager` to
+   `jsdelivr` and `unpkg` (npm's public file CDNs; `npmmirror` is omitted).
+   Git sources are fetched from GitHub by pnpm in the person's container;
+   when the sandbox egress allow-list (sandboxes spec, layer D) arrives, it
+   admits `github.com`, `codeload.github.com` and `registry.npmjs.org` for
+   this.
 6. **Search** is DSH's Discover tab and the `plugin_market` tool, unchanged.
    Our Catalog page links to it for harness plugins and shows plugins
    (bundles) and skills itself.
@@ -912,7 +924,7 @@ Why DSH's Plugins page looks empty today: it lists only the harness plugins of t
 person's own DSH profile, and its **Discover** tab needs the optional
 `plugin-market` bundle with at least one index URL. Shipped profiles leave
 that bundle off and DSH has no public index, so there is nothing to discover
-until W5 points it at our catalog.
+until the W5 overlay points it at our catalog.
 
 ## How sessions are organized in Docker
 
@@ -1083,6 +1095,7 @@ host: ~/agent-os-data/
 node --test docker/platform/specialists.test.mjs    # AC-5, AC-6, AC-9 render tests
 node --test docker/platform/conversations.test.mjs  # AC-7 grouping and nesting
 node --test docker/platform/dsh-catalog.test.mjs   # AC-17 profile load and forwarder
+python3 -m unittest tests.test_dsh_docker.DshDiscoverOverlayTest  # W5 overlay
 make check                                              # runs the platform Node tests too
 
 # In llm-agents (its catalogd CI runs the same; see its AGENTS.md):
@@ -1137,9 +1150,10 @@ back to its built-in presets and skills.
 5. Decided 2026-12-16: plugin update notices stay in-app on `/m/catalog`
    in W2 (badge + `GET /updates`). W2 does not integrate Slack, email, or any
    other push channel.
-6. May people add their own index URLs in Discover (other markets)?
-   Recommended: no at first (the overlay fixes the list to ours), so every
-   harness plugin anyone installs from a market went through review. A person
+6. Decided 2026-12-19: people may not add their own index URLs in Discover.
+   The overlay fixes the list to `http://catalogd:8075/index.json`, so every
+   harness plugin anyone installs from a market went through review. Discover
+   reports a refused change as **Could not save the index sources.** A person
    can still install a spec by hand on the Plugins page, as DSH allows today.
 7. Decided 2026-12-18: `catalogd` is written in Rust and lives in
    `jolearningusa/llm-agents` (`catalogd/`) with its own CI, not in
