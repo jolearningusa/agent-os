@@ -216,7 +216,6 @@ language. `git` and `gh` are required in every coding container (decided
 2026-12-20): the image build fails if either is missing, and the GitHub App
 connector's `gh` wrapper sits in front of the real `gh`.
 
-
 | Language | Runtime / build | Language server |
 |---|---|---|
 | TypeScript / JavaScript (Node.js, web front and back ends) | Node 24 and pnpm (already in the DSH image), `npm`/`npx` | `typescript-language-server` |
