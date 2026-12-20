@@ -6,7 +6,7 @@ import {
 import { basename, join } from 'node:path'
 import {
   SKILL_NAME, hostDirFor, inside, listCatalogPlugins, listInheritedSkills,
-  parseManifestYaml, readManifest, readRegistry, writeManifest,
+  parseManifestYaml, readManifest, readRegistry, updateWorkspace, writeManifest,
 } from './workspaces.mjs'
 
 export const PATCH_NAME = 'agent-os-specialists.patch.yml'
@@ -331,6 +331,15 @@ export function listSpecialists({ home, workspaceRoot, catalogDir }) {
     }
   }
   return rows
+}
+
+export function updateWorkspaceSpecialistSettings({ catalogDir, ...options }) {
+  return updateWorkspace({
+    ...options,
+    hasDefaultSpecialist: (name) => listSpecialists({ ...options, catalogDir }).some(
+      (row) => row.workspace_id === options.id && row.name === name && !row.error,
+    ),
+  })
 }
 
 function splitNames(value) {
@@ -773,6 +782,9 @@ export function renderSpecialistsPatch({ home, workspaceRoot, catalogDir }) {
   const workspaces = workspaceRows(home, workspaceRoot)
   const insert = []
   const seen = new Set()
+  const homeWs = homeWorkspace(workspaces)
+  const fallback = homeWs?.manifest?.specialists?.default
+  let defaultPreset
   for (const row of listed) {
     if (row.error) continue
     const spec = {
@@ -801,6 +813,7 @@ export function renderSpecialistsPatch({ home, workspaceRoot, catalogDir }) {
       if (seen.has(built.row.config.id)) continue
       insert.push(built.row)
       seen.add(built.row.config.id)
+      if (ws.id === homeWs?.id && row.name === fallback) defaultPreset = built.row.config.id
       for (const extra of built.pluginAgents) {
         if (!seen.has(extra.config.id)) {
           insert.push(extra)
@@ -810,13 +823,11 @@ export function renderSpecialistsPatch({ home, workspaceRoot, catalogDir }) {
     }
   }
   const patch = []
-  const homeWs = homeWorkspace(workspaces)
-  const fallback = homeWs?.manifest?.specialists?.default
-  if (fallback && homeWs && !homeWs.error) {
+  if (defaultPreset) {
     patch.push({
       id: 'agent-preset-registry',
       name: '@deepseek-ai/dsh-agent-preset-registry',
-      config: { default: `ws-${homeWs.slug}--${fallback}` },
+      config: { default: defaultPreset },
     })
   }
   // W4: depth 2 so a child may delegate only when its specialist lists

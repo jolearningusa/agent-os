@@ -2,7 +2,7 @@
 //   node --test docker/platform/specialists.test.mjs
 import assert from 'node:assert/strict'
 import { createSign, generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,10 +11,10 @@ import { start as startGate } from '../access-gate/gate.mjs'
 import { createUserd } from './userd.mjs'
 import {
   dumpSpecialist, listSpecialists, readSpecialistFile, renderSpecialistsPatch,
-  saveSpecialist, validateSpecialist, writeSpecialistsPatch,
+  saveSpecialist, updateWorkspaceSpecialistSettings, validateSpecialist, writeSpecialistsPatch,
 } from './specialists.mjs'
 import {
-  createWorkspace, parseManifestYaml, seedHomeWorkspace, updateWorkspace, writeManifest,
+  createWorkspace, parseManifestYaml, seedHomeWorkspace, writeManifest,
 } from './workspaces.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
@@ -88,7 +88,9 @@ test('workspace default specialist becomes the registry default (AC-5)', () => {
     home, workspaceRoot: root, name: 'tax-assistant', title: 'Tax assistant',
     persona: 'Tax persona', workspace_id: homeId, action: 'save',
   })
-  updateWorkspace({ home, workspaceRoot: root, id: homeId, default_specialist: 'tax-assistant' })
+  const settings = { home, workspaceRoot: root, id: homeId, catalogDir: '' }
+  assert.equal(updateWorkspaceSpecialistSettings({ ...settings, default_specialist: 'tax-assistant' })
+    .default_specialist, 'tax-assistant')
   writeSpecialistsPatch({ home, workspaceRoot: root, catalogDir: '' })
   const patch = readFileSync(join(home, 'agent-os-specialists.patch.yml'), 'utf8')
   assert.match(patch, /default: ws-home--tax-assistant/)
@@ -96,6 +98,67 @@ test('workspace default specialist becomes the registry default (AC-5)', () => {
   const rendered = renderSpecialistsPatch({ home, workspaceRoot: root, catalogDir: '' })
   assert.equal(rendered.ok, true)
   assert.ok(rendered.presets.includes('ws-home--tax-assistant'))
+})
+
+test('default selection rejects missing, person-only and other-workspace specialists', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  seedHomeWorkspace(home, root)
+  const id = JSON.parse(readFileSync(join(home, 'storages', 'workspace.json'), 'utf8')).global.workspaceIds[0]
+  const other = createWorkspace({ home, workspaceRoot: root, title: 'Other' })
+  const settings = { home, workspaceRoot: root, catalogDir: '', id }
+  const save = (name, workspace_id) => saveSpecialist({
+    ...settings, name, title: name, workspace_id, action: 'save',
+  })
+  assert.equal(save('valid', id).error, undefined)
+  assert.equal(save('personal').error, undefined)
+  assert.equal(save('elsewhere', other.id).error, undefined)
+  assert.equal(updateWorkspaceSpecialistSettings({ ...settings, default_specialist: 'valid' }).error, undefined)
+  for (const name of ['missing', 'personal', 'elsewhere']) {
+    const result = updateWorkspaceSpecialistSettings({ ...settings, default_specialist: name })
+    assert.equal(result.error, 'bad_request')
+    assert.equal(result.path, 'specialists.default')
+    assert.match(renderSpecialistsPatch(settings).text, /default: ws-home--valid/)
+  }
+  assert.equal(updateWorkspaceSpecialistSettings({ ...settings, default_specialist: '' }).default_specialist, null)
+})
+
+test('a catalog specialist must be referenced by the current workspace', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  const catalogDir = mkdtempSync(join(tmpdir(), 'catalog-'))
+  seedHomeWorkspace(home, root)
+  const id = JSON.parse(readFileSync(join(home, 'storages', 'workspace.json'), 'utf8')).global.workspaceIds[0]
+  mkdirSync(join(catalogDir, 'specialists'))
+  writeFileSync(join(catalogDir, 'specialists', 'specialist.shared.yaml'),
+    'version: 1\nname: shared\ntitle: Shared\n')
+  const settings = { home, workspaceRoot: root, catalogDir, id, default_specialist: 'shared' }
+  assert.equal(updateWorkspaceSpecialistSettings(settings).error, 'bad_request')
+  writeManifest(join(root, 'home'), {
+    version: 1, title: 'Home', inherit: 'person', specialists: { items: ['catalog:shared'] },
+  })
+  assert.equal(updateWorkspaceSpecialistSettings(settings).default_specialist, 'shared')
+  assert.match(renderSpecialistsPatch(settings).text, /default: ws-home--shared/)
+})
+
+test('a deleted or invalid default is removed from the rendered patch', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  seedHomeWorkspace(home, root)
+  const id = JSON.parse(readFileSync(join(home, 'storages', 'workspace.json'), 'utf8')).global.workspaceIds[0]
+  const settings = { home, workspaceRoot: root, catalogDir: '', id }
+  const save = (name) => saveSpecialist({ ...settings, name, title: name, workspace_id: id, action: 'save' })
+  assert.equal(save('backup').error, undefined)
+  for (const invalidate of [(path) => rmSync(path), (path) => writeFileSync(path, 'invalid: true\n')]) {
+    const selected = save('selected')
+    assert.equal(updateWorkspaceSpecialistSettings({ ...settings, default_specialist: 'selected' }).error, undefined)
+    assert.equal(writeSpecialistsPatch(settings).ok, true)
+    invalidate(selected.path)
+    assert.equal(writeSpecialistsPatch(settings).ok, true)
+    const patch = readFileSync(join(home, 'agent-os-specialists.patch.yml'), 'utf8')
+    assert.doesNotMatch(patch, /default:|ws-home--selected/)
+    assert.match(patch, /ws-home--backup/)
+  }
 })
 
 test('skills.deny and inherit none hide skills on the preset', () => {
