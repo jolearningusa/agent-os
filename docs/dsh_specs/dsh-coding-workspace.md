@@ -212,7 +212,10 @@ person or workspace can override them like any other specialist.
 ### Dev image
 
 `agent-os/dsh-dev` = our DSH image plus `ripgrep`, `gh`, and one layer per
-language:
+language. `git` and `gh` are required in every coding container (decided
+2026-12-20): the image build fails if either is missing, and the GitHub App
+connector's `gh` wrapper sits in front of the real `gh`.
+
 
 | Language | Runtime / build | Language server |
 |---|---|---|
@@ -259,7 +262,11 @@ connector** (`@jolearningusa/dsh-github-app`), specified in llm-agents
 [`docs/specs/github-app-connector.md`](https://github.com/jolearningusa/llm-agents/blob/main/docs/specs/github-app-connector.md)
 and published to the community from there. It serves tokens over a Unix
 socket in the person's container to a Git credential helper and a `gh`
-wrapper. Agent OS runs it in its `broker` mode: the App's private key stays
+wrapper. GitHub's own MCP server (DSH Plugins → Connectors → **Add MCP
+server**) is not a substitute: it gives API tools but no Git transport, so it
+cannot clone, build and push a workspace; the connector spec compares the two
+and plans an optional slice where the connector also feeds GitHub's MCP
+server. Agent OS runs it in its `broker` mode: the App's private key stays
 in one platform service and never enters a person's container.
 
 ```text
