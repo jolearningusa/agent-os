@@ -9,7 +9,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { dshCookieName, readDshSecret, rewriteCookies, start, verifyAccessJwt } from './gate.mjs'
+import { dshCookieName, headerName, readDshSecret, rewriteCookies, start, verifyAccessJwt } from './gate.mjs'
 
 const TEAM = 'example-team.cloudflareaccess.com'
 const AUD = 'test-audience'
@@ -153,4 +153,100 @@ test('websocket upgrades are gated too', async () => {
   const ok = await upgrade(jwt())
   assert.match(ok, /^HTTP\/1\.1 101/)
   assert.match(ok, /user=person@example\.com$/)
+})
+
+// ---- GATE_AUTH=platform (docs/dsh_specs/dsh-login.md, slice G1) ------------
+
+test('platform mode: tailnet entrance asks authd; public entrance and forged headers get nothing', async () => {
+  const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
+  const asked = []
+  const authd = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      asked.push({ path: req.url, auth: req.headers.authorization, login: JSON.parse(body).login, name: JSON.parse(body).name })
+      const login = JSON.parse(body).login
+      if (login === 'ann@example.com') return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'ann@example.com', role: 'member', display_name: 'Ann Example' }))
+      if (login === 'broken@example.com') { res.writeHead(500); return res.end('{}') }
+      res.writeHead(403)
+      res.end('{"error":"not_invited"}')
+    })
+  })
+  const upstream = http.createServer((req, res) => res.end(JSON.stringify({ headers: req.headers })))
+  upstream.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    socket.end(`user=${req.headers['x-agent-os-user']}`)
+  })
+  const authdPort = await listen(authd)
+  const upstreamPort = await listen(upstream)
+  const dir = mkdtempSync(join(tmpdir(), 'gate-platform-'))
+  writeFileSync(join(dir, 'creds.yaml'), credentialsYaml)
+  const g = start({
+    authMode: 'platform', listenPort: 0, tailnetPort: 0, upstreamHost: '127.0.0.1', upstreamPort,
+    credentialsFile: join(dir, 'creds.yaml'), authdUrl: `http://127.0.0.1:${authdPort}`, authdToken: 'authd-token',
+  })
+  await Promise.all([new Promise((r) => g.once('listening', r)), new Promise((r) => g.tailnet.once('listening', r))])
+  const publicPort = g.address().port
+  const tailnetPort = g.tailnet.address().port
+  const call = (port, headers, path = '/api/x') => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { host: 'agent.example', ...headers } }, (res) => {
+      let body = ''
+      res.on('data', (c) => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    }).on('error', reject)
+  })
+  try {
+    // Tailnet: an invited login reaches DSH as its email, with no Tailscale headers forwarded.
+    const ok = await call(tailnetPort, { 'tailscale-user-login': 'Ann@Example.com', 'tailscale-user-name': 'Ann', 'x-agent-os-user': 'spoofed@example.com' })
+    assert.equal(ok.status, 200)
+    const { headers } = JSON.parse(ok.body)
+    assert.equal(headers['x-agent-os-user'], 'ann@example.com')
+    assert.equal(Object.keys(headers).some((h) => h.startsWith('tailscale-')), false)
+    assert.ok(headers.cookie.includes(`${dshCookieName('agent.example')}=v1.`))
+    assert.deepEqual({ ...asked[0], name: undefined }, { path: '/identities/tailscale', auth: 'Bearer authd-token', login: 'ann@example.com', name: undefined })
+    assert.equal(asked[0].name, 'Ann')
+    // Who am I, for the account menu.
+    const me = await call(tailnetPort, { 'tailscale-user-login': 'ann@example.com' }, '/m/api/me')
+    assert.deepEqual(JSON.parse(me.body), { email: 'ann@example.com', name: 'Ann Example', entrance: 'tailnet', sign_out: null })
+    // Cached: a second request does not ask authd again.
+    assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'ann@example.com' })).status, 200)
+    assert.equal(asked.length, 1)
+    // Unknown login, tagged device (no header), malformed login.
+    assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'stranger@gmail.com' })).status, 403)
+    assert.equal((await call(tailnetPort, {})).status, 403)
+    assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'tagged-devices' })).status, 403)
+    // authd failing is a 503, never a pass.
+    assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'broken@example.com' })).status, 503)
+    // Public entrance: a forged Tailscale header (or anything else) gets nothing in G1.
+    const before = asked.length
+    assert.equal((await call(publicPort, { 'tailscale-user-login': 'ann@example.com' })).status, 403)
+    assert.equal(asked.length, before)
+    assert.equal((await call(publicPort, {}, '/__gate/health')).status, 200)
+    assert.equal((await call(tailnetPort, {}, '/__gate/health')).status, 200)
+    // WebSocket upgrades follow the same rule.
+    const ws = (port, login) => new Promise((resolve, reject) => {
+      const s = net.connect(port, '127.0.0.1', () => {
+        s.write(`GET /ws HTTP/1.1\r\nHost: agent.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${login ? `Tailscale-User-Login: ${login}\r\n` : ''}\r\n`)
+      })
+      let data = ''
+      s.on('data', (c) => { data += c })
+      s.on('end', () => resolve(data))
+      s.on('error', reject)
+    })
+    assert.match(await ws(tailnetPort, 'ann@example.com'), /101[\s\S]*user=ann@example\.com/)
+    assert.match(await ws(publicPort, 'ann@example.com'), /^HTTP\/1\.1 403/)
+  } finally {
+    g.close()
+    authd.close()
+    upstream.close()
+  }
+})
+
+test('Tailscale-User-Name decoding', () => {
+  assert.equal(headerName('Ann Example'), 'Ann Example')
+  assert.equal(headerName('=?utf-8?q?Xu=C3=A9_Dong?='), 'Xué Dong')
+  assert.equal(headerName(`=?utf-8?b?${Buffer.from('张三').toString('base64')}?=`), '张三')
+  assert.equal(headerName(Buffer.from('李四').toString('latin1')), '李四')
+  assert.equal(headerName('A\r\nB'), 'AB')
+  assert.equal(headerName(undefined), null)
 })

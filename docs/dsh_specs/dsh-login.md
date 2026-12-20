@@ -1,6 +1,6 @@
 # Our own login: Google, Tailscale and a user database
 
-Status: Draft · Owner: Claude (thread "Design Google login for agent-os") ·
+Status: Draft (G1 implemented) · Owner: Claude (thread "Design Google login for agent-os") ·
 Related: [Deploy DSH to a home server](dsh-server-deploy.md) (Cloudflare Access
 login today), [One DSH per person](dsh-per-user.md) (`userd`, registry),
 [Staging copy of the platform](dsh-staging.md) (Tailscale login today),
@@ -188,6 +188,21 @@ forwards):
 | `POST /identities/tailscale {login}` | gate (tailnet entrance) | `200 {user_id, email, role}` or `403` |
 | `GET /health` | compose | `200` when Postgres answers |
 
+`POST /identities/tailscale` also takes `name`, the person's
+`Tailscale-User-Name` (RFC 2047 decoded by the gate); authd stores it as
+`display_name`. Every user answer carries `display_name`.
+
+The gate answers `GET /m/api/me` for a signed-in person on either entrance:
+`{email, name, entrance, sign_out}`, for the account menu in Agent Cloud
+(`sign_out` is the logout URL on the public entrance from G2, `null` on the
+tailnet entrance, where there is no session to end). The menu patch that
+replaces DSH's own DeepSeek "Sign in" item with this is a separate PR.
+
+Admin CLI as built: `docker compose exec authd node authd.mjs
+invite|disable|enable <email>`, `list`, `domains`,
+`allow-domain|disallow-domain <domain>`. Start-up seeds (`AUTH_ALLOWED_DOMAINS`,
+`AUTH_INVITE_EMAILS`, `AUTH_ADMIN_EMAILS`) only add.
+
 Gate configuration: `GATE_AUTH=platform` enables the two entrances;
 `GATE_AUTH=access` and `tailscale` stay until rollout step 4. New `.env`
 entries: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (secret),
@@ -250,9 +265,15 @@ real Google account and screenshots of the login page.
 
 ## Rollout and rollback
 
-1. **G1**: `postgres` + `authd` (schema, registry import, invites CLI,
-   `/identities/tailscale`); gate `GATE_AUTH=platform` tailnet entrance.
-   Staging switches from `GATE_AUTH=tailscale` to it.
+1. **G1**: `postgres` + `authd` (schema, invites CLI,
+   `/identities/tailscale`, `/sessions/resolve`); gate `GATE_AUTH=platform`
+   tailnet entrance and `/m/api/me`. Staging switches from
+   `GATE_AUTH=tailscale` to it (only the tailnet listener is published).
+   As built, ids are not bulk-imported from `registry.json`: authd asks
+   userd's `POST /whois` when it first creates a user, so people who already
+   have a DSH folder keep their id. A brand-new person still gets an id from
+   each of authd and userd until userd takes ids from authd (G2); the gate
+   keeps routing by email, so nothing breaks.
 2. **G2**: Google flow in `authd`, public entrance in the gate. Owner creates
    the Google OAuth client (Web application; redirect
    `https://agent-w.jolearning.com/__auth/google/callback`). Live runs it

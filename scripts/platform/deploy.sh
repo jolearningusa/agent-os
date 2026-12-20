@@ -101,7 +101,7 @@ has_profile() {
 # Services whose health decides that a deploy worked.
 watched_services() {
   if has_profile multiuser; then
-    echo userd model-proxy catalogd
+    echo userd model-proxy catalogd postgres authd
     ollama_on && echo ollama
     has_profile tunnel && echo access-gate
     has_profile tunnel && live_over_tailscale && echo access-gate-tailscale
@@ -305,6 +305,12 @@ if has_profile multiuser; then
   # created once like USERD_TOKEN.
   set_env CATALOGD_TOKEN "$(openssl rand -hex 32)"
   set_env PLATFORM_CATALOGD_URL "http://catalogd:8075"
+  # Login database and authd (docs/dsh_specs/dsh-login.md), created once.
+  # AUTHD_DB_PASSWORD is read by Postgres only when its volume is new.
+  set_env POSTGRES_PASSWORD "$(openssl rand -hex 32)"
+  set_env AUTHD_DB_PASSWORD "$(openssl rand -hex 32)"
+  set_env AUTHD_TOKEN "$(openssl rand -hex 32)"
+  set_env PLATFORM_AUTHD_URL "http://authd:8090"
   say "catalog"
   bash "$dir/scripts/platform/fetch-catalog.sh" "$(env_value PLATFORM_CATALOG_DIR)" \
     "$(env_value CATALOG_REPO)" "$(env_value CATALOG_REF)" \

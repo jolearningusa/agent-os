@@ -37,12 +37,18 @@ export const config = () => {
   // `tailscale serve` on the host puts in Tailscale-User-Login (staging,
   // docs/dsh_specs/dsh-staging.md); the gate is then published on the host's
   // loopback only, so nothing but tailscale serve can reach it.
+  // platform: our own login (docs/dsh_specs/dsh-login.md). Two listeners:
+  // the public one (GATE_PORT, for cloudflared) and the tailnet one
+  // (GATE_TAILNET_PORT, published on the host's loopback for tailscale serve),
+  // where authd decides which Tailscale logins get in. Slice G1: the public
+  // entrance refuses everyone until Google sign-in lands (G2).
   const authMode = process.env.GATE_AUTH || 'access'
-  if (authMode !== 'access' && authMode !== 'tailscale') {
-    console.error(`access-gate: GATE_AUTH must be access or tailscale, not ${authMode}`)
+  if (!['access', 'tailscale', 'platform'].includes(authMode)) {
+    console.error(`access-gate: GATE_AUTH must be access, tailscale or platform, not ${authMode}`)
     process.exit(1)
   }
   const access = authMode === 'access'
+  const platform = authMode === 'platform'
   return {
     authMode,
     listenPort: Number(env('GATE_PORT', '8080')),
@@ -51,7 +57,10 @@ export const config = () => {
     teamDomain: access ? env('ACCESS_TEAM_DOMAIN') : '',
     audience: access ? env('ACCESS_AUD') : '',
     emailDomain: access ? env('ACCESS_ALLOWED_EMAIL_DOMAIN').toLowerCase().replace(/^@/, '') : '',
-    allowedLogins: access ? [] : list(env('GATE_ALLOWED_LOGINS')),
+    allowedLogins: authMode === 'tailscale' ? list(env('GATE_ALLOWED_LOGINS')) : [],
+    tailnetPort: platform ? Number(env('GATE_TAILNET_PORT', '8081')) : 0,
+    authdUrl: platform ? env('AUTHD_URL') : '',
+    authdToken: platform ? env('AUTHD_TOKEN') : '',
     credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
     userdUrl: process.env.USERD_URL || '',
     userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
@@ -126,7 +135,65 @@ export function tailscaleLogin(req, allowedLogins) {
   return allowedLogins.includes(login) ? login : 'deny:login-not-allowed'
 }
 
-async function authenticate(req, cfg) {
+/**
+ * Platform mode, tailnet entrance: authd maps the Tailscale login to an
+ * invited or allowed user's email. Accepted logins are cached for 60 seconds
+ * so a disabled user is refused within a minute.
+ */
+export function authdClient(cfg, fetchImpl = fetch, ttlMs = 60000) {
+  const cache = new Map()
+  const names = new Map()
+  async function tailnetUser(req) {
+    const login = String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()
+    if (!login) return 'deny:no-tailscale-login'
+    if (!login.includes('@') || /[\s,]/.test(login)) return 'deny:bad-tailscale-login'
+    const hit = cache.get(login)
+    if (hit && hit.until > Date.now()) return hit.email
+    const res = await fetchImpl(`${cfg.authdUrl}/identities/tailscale`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cfg.authdToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ login, name: headerName(req.headers['tailscale-user-name']) }),
+    })
+    if (res.status === 403) return 'deny:not-invited'
+    if (!res.ok) throw new Error(`authd ${res.status}`)
+    const { email, display_name: name } = await res.json()
+    if (typeof email !== 'string' || !email.includes('@')) throw new Error('authd: bad answer')
+    if (cache.size > 1000) { cache.clear(); names.clear() }
+    cache.set(login, { email, until: Date.now() + ttlMs })
+    names.set(email, typeof name === 'string' ? name : null)
+    return email
+  }
+  tailnetUser.nameOf = (email) => names.get(email) ?? null
+  return tailnetUser
+}
+
+/**
+ * Tailscale-User-Name as text. Tailscale sends non-ASCII names as an RFC 2047
+ * encoded word (=?utf-8?q?...?= or =?utf-8?b?...?=); Node reads raw header
+ * bytes as latin1.
+ */
+export function headerName(value) {
+  let text = String(value ?? '').trim()
+  const word = text.match(/^=\?utf-8\?([qb])\?(.*)\?=$/i)
+  if (word) {
+    try {
+      text = word[1].toLowerCase() === 'b'
+        ? Buffer.from(word[2], 'base64').toString('utf8')
+        : Buffer.from(word[2].replace(/_/g, ' ').replace(/=([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString('utf8')
+    } catch { return null }
+  } else if (/[\u0080-\u00ff]/.test(text)) {
+    text = Buffer.from(text, 'latin1').toString('utf8')
+  }
+  text = text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100)
+  return text || null
+}
+
+async function authenticate(req, cfg, entrance) {
+  if (cfg.authMode === 'platform') {
+    // G1: no Google sign-in yet, so the public entrance lets nobody in.
+    if (entrance !== 'tailnet') return 'deny:sign-in-not-available'
+    return cfg.tailnetUser(req)
+  }
   if (cfg.authMode === 'tailscale') return tailscaleLogin(req, cfg.allowedLogins)
   const token = req.headers['cf-access-jwt-assertion']
   let result = verifyAccessJwt(token, await accessKeys(cfg.certsUrl), cfg)
@@ -1414,7 +1481,13 @@ export function start(cfg = config()) {
     return router.resolve(email)
   }
 
-  const server = http.createServer(async (req, res) => {
+  if (cfg.authMode === 'platform' && !cfg.tailnetUser) cfg = { ...cfg, tailnetUser: authdClient(cfg) }
+  const server = http.createServer()
+  // Which entrance a request came through: the listener it reached, never a header.
+  const tailnetServer = cfg.authMode === 'platform' ? http.createServer() : undefined
+  const entranceOf = (req) => (tailnetServer && req.socket.server === tailnetServer ? 'tailnet' : 'public')
+
+  const onRequest = async (req, res) => {
     if (req.url === '/__gate/health') {
       res.writeHead(200, { 'content-type': 'text/plain' })
       res.end('ok\n')
@@ -1422,14 +1495,20 @@ export function start(cfg = config()) {
     }
     let email
     try {
-      email = await authenticate(req, cfg)
+      email = await authenticate(req, cfg, entranceOf(req))
     } catch (err) {
       res.writeHead(503, { 'content-type': 'text/plain' })
-      res.end('access-gate: cannot reach Cloudflare Access keys\n')
+      res.end(cfg.authMode === 'platform' ? 'access-gate: cannot reach the login service\n' : 'access-gate: cannot reach Cloudflare Access keys\n')
       console.error(`access-gate: ${err.message}`)
       return
     }
     if (email.startsWith('deny:')) return deny(res, email)
+    if (req.method === 'GET' && req.url.split('?')[0] === '/m/api/me') {
+      // Who is signed in, for the account menu (docs/dsh_specs/dsh-login.md).
+      const name = cfg.tailnetUser?.nameOf?.(email) ?? null
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      return res.end(JSON.stringify({ email, name, entrance: entranceOf(req), sign_out: null }))
+    }
     const [path, query] = [req.url.split('?')[0], req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '']
     if (MOVED[path]) {
       res.writeHead(308, { location: MOVED[path] + query, 'cache-control': 'no-store' })
@@ -1488,12 +1567,12 @@ export function start(cfg = config()) {
       res.end()
     })
     req.pipe(upstream)
-  })
+  }
 
-  server.on('upgrade', async (req, socket, head) => {
+  const onUpgrade = async (req, socket, head) => {
     let email, to
     try {
-      email = await authenticate(req, cfg)
+      email = await authenticate(req, cfg, entranceOf(req))
       if (!email.startsWith('deny:')) to = await target(email)
     } catch {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
@@ -1526,13 +1605,23 @@ export function start(cfg = config()) {
     upstream.on('close', close)
     socket.on('error', close)
     socket.on('close', close)
-  })
+  }
 
+  for (const s of [server, tailnetServer].filter(Boolean)) {
+    s.on('request', onRequest)
+    s.on('upgrade', onUpgrade)
+  }
+  const where = multi ? `per-person DSH via userd ${cfg.userdUrl}` : `upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`
   server.listen(cfg.listenPort, () => {
-    const where = multi ? `per-person DSH via userd ${cfg.userdUrl}` : `upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`
-    const who = cfg.authMode === 'tailscale' ? `Tailscale logins (${cfg.allowedLogins.length} allowed)` : `team ${cfg.teamDomain}, emails @${cfg.emailDomain}`
+    const who = cfg.authMode === 'platform' ? 'public entrance (sign-in not available yet)'
+      : cfg.authMode === 'tailscale' ? `Tailscale logins (${cfg.allowedLogins.length} allowed)` : `team ${cfg.teamDomain}, emails @${cfg.emailDomain}`
     console.log(`access-gate: listening on :${cfg.listenPort}, ${who}, ${where}`)
   })
+  if (tailnetServer) {
+    tailnetServer.listen(cfg.tailnetPort, () => console.log(`access-gate: tailnet entrance on :${cfg.tailnetPort}, logins via authd`))
+    server.tailnet = tailnetServer
+    server.on('close', () => tailnetServer.close())
+  }
   return server
 }
 
