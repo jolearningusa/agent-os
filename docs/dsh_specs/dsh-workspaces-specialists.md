@@ -1,6 +1,6 @@
 # Workspaces, specialists and the plugin catalog
 
-Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
+Status: Draft (W0 + plugin sync & unpacker + W5 overlay + W1 workspaces + W2 workspace skills + W3 specialists) · Owner: Claude (thread "Spec plugin, skill and workspace specialists") ·
 Related: [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [One DSH per person](dsh-per-user.md),
 [Conversation list](dsh-conversation-list.md),
@@ -17,7 +17,8 @@ only, no fallback registries); amended 2026-12-19 (W1: workspace manifests,
 `/m/workspaces`, icons on gate pages, conversation list grouped by
 workspace, Agent Cloud sidebar entry); amended 2026-12-19 (W2 remainder:
 workspace skills and plugins on `/m/workspaces`, AC-3 `.dsh/skills`
-override).
+override); amended 2026-12-19 (W3: specialist schema, `/m/specialists`,
+preset rendering, workspace default specialist, AC-5, AC-9).
 
 ## Terms
 
@@ -891,6 +892,93 @@ preset renderer). Tools (`mcp:`) stay read-only on the page until W3.
 
   ![Conversation list grouped by workspace](img/w2-conversations.png)
 
+### W3 implementation: specialists (2026-12-19)
+
+W3 is one releasable slice. It adds the specialist schema, the Specialists
+page, preset rendering, and the workspace default specialist (AC-5, AC-9).
+It also finishes the W2 leftovers that need the preset renderer: inherited
+skill hide (`skills.allow` / `deny` on the preset), workspace plugin MCP
+servers, hooks and agents, and workspace `mcp:` tools.
+
+W4 still owns delegation limits, nested sub-agent rows in the conversation
+list, specialist names on that list, the preset picker filtered by
+workspace, and workspace icons in DSH's sidebar.
+
+- **Schema:** `schemas/specialist.schema.json`. A specialist file is
+  `specialist.<name>.yaml` in `<home>/specialists/`, `<ws>/.agent-os/`, or
+  the catalog (`<catalog>/repo/catalog/specialists/`). Unknown fields and
+  `!!js` tags are rejected. `name` is kebab-case and matches the file.
+  The restricted YAML reader accepts `|` block scalars so `persona:` can
+  be a multi-line string.
+- **List:** `POST /specialists/list {email}` on `userd` returns
+  `{id, specialists: [{name, title, description, layer, workspace_id?,
+  path, error?}]}`. Listing never starts a container. `GET /m/specialists`
+  is the HTML page, or that JSON when the client does not ask for HTML.
+- **Create and edit:** `POST /specialists {email, name, title, description,
+  persona, model, icon, skills_allow, skills_deny, mcp_allow, plugins_allow,
+  delegates_to, workspace_id?, action}` with `action` `save` or `remove`.
+  Person specialists write `<home>/specialists/specialist.<name>.yaml`.
+  A `workspace_id` writes `<ws>/.agent-os/specialist.<name>.yaml` and
+  appends that file to the workspace manifest `specialists.items`. Catalog
+  starters are read-only on the page; a person copies one by saving a
+  person or workspace specialist of the same fields.
+- **Workspace default and tools:** `POST /workspaces/update` also accepts
+  `default_specialist` and `mcp_allow`. `/m/workspaces` edits both. An
+  empty default means the person default.
+- **Render:** before a person's container starts, and after each
+  specialist or workspace write, `userd` writes
+  `<home>/agent-os-specialists.patch.yml`. The entrypoint passes that file
+  as `--patch` when it exists and is non-empty. A failed render keeps the
+  previous patch. The patch never contains `!!js`.
+- **Preset id:** `ws-<workspace slug>--<specialist>` for a workspace
+  specialist or a catalog starter listed on that workspace, and
+  `me--<specialist>` for a person specialist. Titles are
+  `<title> (<workspace title>)` so the unfiltered picker still names the
+  workspace (W4 filters the list).
+- **Preset body:** each specialist preset mounts the same Linux web tools
+  as DSH Standard (bash, filesystem, jobs, goals, compaction, ask-user,
+  todo, web), plus `dsh-persona` with the specialist persona,
+  `skill-filesystem`, and `tool-skill`. The web profile disables the host
+  `skill-filesystem` and `tool-skill` rows, so a specialist that omitted
+  them would see no skills. `skills.allow` (empty means every skill the
+  workspace offers) and `skills.deny` become `tool-skill.excludedSkills`.
+  Deny wins. Workspace `skills.allow` / `deny` apply first; the specialist
+  list narrows further. `inherit: none` hides person and catalog skills
+  that the workspace did not copy into `.dsh/skills`.
+- **Tools and plugins:** `mcp.allow` on the specialist, then the
+  workspace, loads `catalog/mcp/<name>.json` (or the copy under
+  `<catalog>/repo/catalog/mcp/`) as `dsh-mcp-client` rows in that preset.
+  Workspace `plugins.allow` adds that plugin's `.mcp.json` servers,
+  `hooks/hooks.json`, and `agents/*.md` presets. Plugin MCP and hooks sit
+  on the specialist preset so they apply in that workspace's threads.
+- **Delegation field:** `delegates_to` is stored and rendered as
+  `tool-subagent.allowedAgentPresets` for those specialists' preset ids.
+  Depth, concurrency, and conversation nesting stay W4 (AC-6, AC-7).
+- **Default for a new thread (AC-5):** DSH's preset registry has one
+  process-wide `default`. When Home (or the person's only workspace) sets
+  `specialists.default: X`, the rendered patch sets
+  `agent-preset-registry` `default` to `ws-<slug>--X`. Other workspaces
+  keep their default on the manifest; the person picks
+  `<title> (<workspace>)` in DSH's picker before the first message. W4
+  filters that picker by the current workspace. A thread created as that
+  preset runs with X's persona, skills and tools only.
+- **Invalid specialist file:** the file is skipped; the Specialists page
+  shows "settings file has an error" and the field path; the previous
+  rendered patch stays if the whole render fails.
+- **Apply on start:** a specialist or default change applies the next
+  time that person's container starts, the same way W2 skill switches do.
+  A running thread keeps the composition it started with.
+
+  ![Manage index linking to specialists](img/w3-manage-index.png)
+
+  ![Specialists page with a person tax-assistant](img/w3-specialists.png)
+
+  ![Create specialist form](img/w3-specialists-create.png)
+
+  ![Workspaces page with default specialist and tools](img/w3-workspaces.png)
+
+  ![Conversation list nav linking to specialists](img/w3-conversations.png)
+
 ## Specialists (one per thread)
 
 ### What a specialist is
@@ -1015,7 +1103,7 @@ conversation list spec), added with the W1 patch.
 page we build sits under `/m/`, separate from DSH's own UI and from
 `/__gate/`, which keeps only the gate's internal routes (`/__gate/health`).
 `/m/` is an index that links each page: `/m/conversations`,
-`/m/workspaces`, `/m/catalog`, and later `/m/specialists`. The gate
+`/m/workspaces`, `/m/catalog`, and `/m/specialists`. The gate
 answers every `/m` path itself and never passes one to DSH (DSH has no
 route under `/m`; an unknown `/m/...` path is a 404 from the gate). The
 pages exist only in per-person mode; without `userd` the gate answers
@@ -1231,7 +1319,7 @@ Path B publishing are on `main`. This change points
 | W0 | Every deploy fetches llm-agents into `<data>/catalog`; `userd` mounts it read-only. W2 then points `DSH_BUNDLED_SKILL_DIR` at `.catalog-skills` (AC-1, AC-2) | No |
 | W1 | Workspaces as projects: manifest schema, Workspaces page (`/m/workspaces`) to list, create and edit workspaces, icons on gate pages, conversation list grouped by workspace (AC-4, part of AC-7); an Agent Cloud menu entry in DSH's sidebar | Small UI patch for the menu entry |
 | W2 | Plugins (bundles): unpacker (`scripts/platform/unpack_plugins.py`) for skills, `.mcp.json`, hooks and agents; `scripts/platform/catalog_sync.py` (in `agent-os`, merged in PR #99); `catalogd` (service source, tests, and CI in `jolearningusa/llm-agents`, consumed via the `llm-agents` submodule pin and wired as an inline Docker service in `agent-os` later only if needed) + separate Catalog page (`/m/catalog` in `access-gate`): per-person on/off, commit in use, admin-configured external repo sources (browse, pinned unpack, update notifications, explicit upgrade/rollback), team skill/plugin publishing (git-backed Path A + `catalogd`-managed Path B), and `.catalog-skills` links (AC-2, AC-8, AC-12, AC-13, AC-14). After W1: workspace skills and plugins on `/m/workspaces`, `.dsh/skills` override (AC-3) | No |
-| W3 | Specialists: schema, Specialists page (`/m/specialists`) to create and edit them, preset rendering, workspace default specialist (AC-5, AC-9) | No |
+| W3 | Specialists: schema, Specialists page (`/m/specialists`) to create and edit them, preset rendering, workspace default specialist, inherited-skill hide, workspace plugin MCP/hooks/agents (AC-5, AC-9) | No |
 | W4 | Delegation limits, sub-agent nesting in the list (AC-6, AC-7); preset picker filtered by workspace and workspace icons in DSH's sidebar | UI patch (small, in `docker/dsh/patches/`) |
 | W5 | Harness plugins: `catalog/harness-plugins/` and `harness-plugins.json` in llm-agents, `gen-harness-index` with CI validation, index served by `catalogd`, overlay that enables Discover with our index only and no fallback registries (AC-15, AC-16); local npm registry only if a non-git harness plugin is adopted | No |
 | W6 | `agent-os-memory` MCP server and layered memory (AC-10) | No |

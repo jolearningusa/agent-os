@@ -230,6 +230,7 @@ class DshDiscoverOverlayTest(unittest.TestCase):
             text,
         )
         self.assertIn("docker/platform/workspaces.mjs", text)
+        self.assertIn("docker/platform/specialists.mjs", text)
 
 
 if __name__ == "__main__":

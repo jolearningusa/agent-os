@@ -276,6 +276,14 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     async setWorkspacePlugin(email, fields) {
       return call('POST', '/workspaces/plugin', { email, ...fields })
     },
+    async specialists(email) {
+      const got = await call('POST', '/specialists/list', { email })
+      if (got.json.error) return { state: got.json.error }
+      return { state: 'ready', id: got.json.id ?? null, specialists: got.json.specialists ?? [] }
+    },
+    async saveSpecialist(email, fields) {
+      return call('POST', '/specialists', { email, ...fields })
+    },
     async workspaceIcon(email, id) {
       const res = await fetchImpl(`${cfg.userdUrl}/workspaces/icon`, {
         method: 'POST',
@@ -336,6 +344,7 @@ function manageNav(embed, current) {
     ['/m/', 'All pages'],
     ['/m/conversations', 'Conversations'],
     ['/m/workspaces', 'Workspaces'],
+    ['/m/specialists', 'Specialists'],
     ['/m/catalog', 'Skills, MCP & plugins'],
   ].filter(([href]) => href !== current)
   return `<nav class="links">${links.map(([href, title]) => `<a class="lnk" href="${href}">${title}</a>`).join('')} <a class="btn" href="/">Open Agent Cloud</a></nav>`
@@ -436,7 +445,7 @@ function workspacesPage(req, res, workspaces, notice = '') {
       return `<li><div><span class="name">${escapeHtml(plugin.name)}</span><p class="d">${escapeHtml((plugin.skills ?? []).join(', ') || 'No skills in this plugin')}</p></div>
 <form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="plugin"><input type="hidden" name="id" value="${escapeHtml(ws.id)}"><input type="hidden" name="plugin" value="${escapeHtml(plugin.name)}"><input type="hidden" name="on" value="${on ? 0 : 1}"><span class="state ${on ? 'on' : 'off'}">${on ? 'On' : 'Off'}</span><button type="submit">${on ? 'Turn off' : 'Turn on'}</button></form></li>`
     }).join('\n')
-    return `<section class="skills"><h3>Plugins</h3><p class="blurb">Turning a plugin on copies its skills into this workspace. MCP servers and hooks from the plugin apply with specialists in a later slice.</p><ul>${rows}</ul></section>`
+    return `<section class="skills"><h3>Plugins</h3><p class="blurb">Turning a plugin on copies its skills into this workspace. MCP servers, hooks and agents from the plugin apply to this workspace's specialists the next time Agent Cloud starts.</p><ul>${rows}</ul></section>`
   }
   const cards = workspaces.length === 0
     ? '<p class="empty">No workspaces yet. Create one below. Opening Agent Cloud also makes Home for a new person.</p>'
@@ -446,6 +455,10 @@ function workspacesPage(req, res, workspaces, notice = '') {
         : ''
       const specialist = ws.default_specialist ? escapeHtml(ws.default_specialist) : 'person default'
       const extras = ws.error ? '' : `${skillBlock(ws)}${pluginBlock(ws)}`
+      const mcpAllow = Array.isArray(ws.mcp?.allow) ? ws.mcp.allow.join(', ') : ''
+      const mcpChoices = Array.isArray(ws.catalog_mcp) && ws.catalog_mcp.length
+        ? `<p class="blurb">Catalog tools: ${ws.catalog_mcp.map((name) => escapeHtml(name)).join(', ')}</p>`
+        : ''
       return `<article class="card"${ws.color ? ` style="border-color:${escapeHtml(ws.color)}"` : ''}>
 <div class="top">${iconHtml(ws, embed)}<div><h2>${escapeHtml(ws.title)}</h2><p class="sub">${Number(ws.threads) || 0} ${(Number(ws.threads) || 0) === 1 ? 'thread' : 'threads'} · default specialist: ${specialist}</p></div></div>
 ${err}
@@ -453,9 +466,11 @@ ${err}
 <label>Title <input name="title" value="${escapeHtml(ws.title)}" maxlength="80" required></label>
 <label>Icon <input name="icon" value="${escapeHtml(ws.icon ?? '')}" maxlength="200" placeholder="emoji, icons/file.png, or catalog:name"></label>
 <label>Color <input name="color" value="${escapeHtml(ws.color ?? '')}" maxlength="7" placeholder="#2f6f4f"></label>
+<label>Default specialist <input name="default_specialist" value="${escapeHtml(ws.default_specialist ?? '')}" maxlength="80" placeholder="tax-assistant, or empty for the person default"></label>
+<label>Tools <input name="mcp_allow" value="${escapeHtml(mcpAllow)}" maxlength="400" placeholder="memory, notes"></label>
+${mcpChoices}
 <button type="submit">Save</button></form>
 ${extras}
-<p class="later">Tools and the default specialist for this workspace are edited in a later slice.</p>
 </article>`
     }).join('\n')
   res.writeHead(200, {
@@ -479,7 +494,7 @@ button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;backgr
 .skills ul{list-style:none;margin:0;padding:0}.skills li{display:flex;justify-content:space-between;gap:.8rem;align-items:flex-start;padding:.45rem 0;border-bottom:1px solid #f3f4f6}
 .name{font-weight:600}.slug{margin-left:.4rem;font-size:.75rem;color:#59636e}.d{margin:.15rem 0 0;color:#59636e;font-size:.85rem}
 .state{margin-right:.4rem;font-size:.8rem}.state.on{color:#116329}.state.off{color:#59636e}textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}</style></head>
-<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, skills and plugins are saved in each workspace.</p></div>
+<body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, default specialist, skills, plugins and tools are saved in each workspace.</p></div>
 ${manageNav(embed, '/m/workspaces')}</header>
 ${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
 ${cards}
@@ -539,6 +554,8 @@ async function handleWorkspaces(req, res, email, router) {
           title: (form.get('title') ?? '').trim(),
           icon: (form.get('icon') ?? '').trim(),
           color: (form.get('color') ?? '').trim(),
+          default_specialist: (form.get('default_specialist') ?? '').trim(),
+          mcp_allow: (form.get('mcp_allow') ?? '').trim(),
         })
         if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the workspace.')
       } else if (action === 'skill-save' || action === 'skill-remove' || action === 'skill-override') {
@@ -581,6 +598,134 @@ async function handleWorkspaces(req, res, email, router) {
   }
   if (list.state !== 'ready') return statusPage(req, res, list.state)
   return workspacesPage(req, res, list.workspaces)
+}
+
+function specialistsPage(req, res, specialists, workspaces = []) {
+  if (!(req.headers.accept ?? '').includes('text/html')) {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ specialists }) + '\n')
+    return
+  }
+  const embed = embedded(req)
+  const self = embed ? '/m/specialists?embed=1' : '/m/specialists'
+  const embedField = embed ? '<input type="hidden" name="embed" value="1">' : ''
+  const workspaceOptions = ['<option value="">Person (every workspace)</option>']
+    .concat(workspaces.map((ws) => `<option value="${escapeHtml(ws.id)}">${escapeHtml(ws.title)}</option>`))
+    .join('')
+  const cards = specialists.length === 0
+    ? '<p class="empty">No specialists yet. Create one below. A new thread uses the workspace default after Agent Cloud starts again.</p>'
+    : specialists.map((row) => {
+      const err = row.error
+        ? `<p class="err">settings file has an error${row.error.path ? ` (${escapeHtml(row.error.path)})` : ''}</p>`
+        : ''
+      const layer = row.workspace_title ? `${row.layer} · ${row.workspace_title}` : row.layer
+      const readonly = row.layer === 'catalog'
+      const fields = readonly
+        ? `<p class="d">${escapeHtml(row.description ?? '')}</p><p class="later">Catalog starters are read-only. Copy the fields into a person or workspace specialist to use one.</p>`
+        : `<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="save"><input type="hidden" name="name" value="${escapeHtml(row.name)}"><input type="hidden" name="workspace_id" value="${escapeHtml(row.workspace_id ?? '')}">
+<label>Title <input name="title" value="${escapeHtml(row.title)}" maxlength="80" required></label>
+<label>Description <input name="description" value="${escapeHtml(row.description ?? '')}" maxlength="400"></label>
+<label>Persona <textarea name="persona" rows="4" maxlength="16000">${escapeHtml(row.persona ?? '')}</textarea></label>
+<label>Model <input name="model" value="${escapeHtml(row.model ?? '')}" maxlength="120"></label>
+<label>Icon <input name="icon" value="${escapeHtml(row.icon ?? '')}" maxlength="200"></label>
+<label>Skills allow <input name="skills_allow" value="${escapeHtml((row.skills?.allow ?? []).join(', '))}" maxlength="400" placeholder="pdf, xlsx"></label>
+<label>Skills deny <input name="skills_deny" value="${escapeHtml((row.skills?.deny ?? []).join(', '))}" maxlength="400"></label>
+<label>Tools <input name="mcp_allow" value="${escapeHtml((row.mcp?.allow ?? []).join(', '))}" maxlength="400" placeholder="memory"></label>
+<label>Plugins <input name="plugins_allow" value="${escapeHtml((row.plugins?.allow ?? []).join(', '))}" maxlength="400"></label>
+<label>Delegates to <input name="delegates_to" value="${escapeHtml((row.delegates_to ?? []).join(', '))}" maxlength="400" placeholder="researcher"></label>
+<button type="submit">Save</button></form>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="remove"><input type="hidden" name="name" value="${escapeHtml(row.name)}"><input type="hidden" name="workspace_id" value="${escapeHtml(row.workspace_id ?? '')}"><button type="submit">Remove</button></form>`
+      return `<article class="card"><div class="top"><div><h2>${escapeHtml(row.title)}</h2><p class="sub">${escapeHtml(row.name)} · ${escapeHtml(layer)}</p></div></div>${err}${fields}</article>`
+    }).join('\n')
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'",
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Specialists · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.25rem;flex-wrap:wrap}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
+nav.links{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
+a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff}
+.card,form.create{background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:1rem 1.1rem;margin:0 0 1rem}
+.top h2{margin:0;font-size:1.1rem}
+label{display:block;margin:.45rem 0;color:#59636e;font-size:.85rem}input,select,textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}
+button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;background:#1f2328;color:#fff;font:inherit}
+.err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty,.d{color:#59636e}</style></head>
+<body><main><header><div><h1>Specialists</h1><p class="sub">A specialist is the role a thread runs as. Saving writes specialist.&lt;name&gt;.yaml. The preset applies the next time Agent Cloud starts.</p></div>
+${manageNav(embed, '/m/specialists')}</header>
+${cards}
+<form class="create" method="post" action="${self}">${embedField}<input type="hidden" name="action" value="save">
+<h2>Create a specialist</h2>
+<label>Name <input name="name" maxlength="64" required placeholder="tax-assistant"></label>
+<label>Title <input name="title" maxlength="80" required placeholder="Tax assistant"></label>
+<label>Where <select name="workspace_id">${workspaceOptions}</select></label>
+<label>Description <input name="description" maxlength="400"></label>
+<label>Persona <textarea name="persona" rows="4" maxlength="16000" placeholder="You are a careful tax assistant..."></textarea></label>
+<label>Skills allow <input name="skills_allow" maxlength="400" placeholder="pdf, xlsx"></label>
+<label>Tools <input name="mcp_allow" maxlength="400" placeholder="memory"></label>
+<label>Delegates to <input name="delegates_to" maxlength="400" placeholder="researcher"></label>
+<button type="submit">Create</button></form>
+</main></body></html>\n`)
+}
+
+async function handleSpecialists(req, res, email, router) {
+  const send = (status, text) => {
+    res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`${text}\n`)
+  }
+  if (req.method !== 'GET' && req.method !== 'POST') return send(405, 'Method not allowed')
+  if (req.method === 'POST') {
+    if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the specialists page.')
+    const raw = await readSmallBody(req, 32 * 1024)
+    const form = new URLSearchParams(raw)
+    const action = form.get('action') || ''
+    const embed = form.get('embed') === '1' || embedded(req)
+    const back = embed ? '/m/specialists?embed=1' : '/m/specialists'
+    const name = (form.get('name') ?? '').trim()
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) return send(400, 'Name must be kebab-case.')
+    try {
+      if (action === 'save' || action === 'remove') {
+        const got = await router.saveSpecialist(email, {
+          name,
+          title: (form.get('title') ?? '').trim(),
+          description: (form.get('description') ?? '').trim(),
+          persona: form.get('persona') ?? '',
+          model: (form.get('model') ?? '').trim(),
+          icon: (form.get('icon') ?? '').trim(),
+          skills_allow: (form.get('skills_allow') ?? '').trim(),
+          skills_deny: (form.get('skills_deny') ?? '').trim(),
+          mcp_allow: (form.get('mcp_allow') ?? '').trim(),
+          plugins_allow: (form.get('plugins_allow') ?? '').trim(),
+          delegates_to: (form.get('delegates_to') ?? '').trim(),
+          workspace_id: (form.get('workspace_id') ?? '').trim() || undefined,
+          action,
+        })
+        if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the specialist.')
+      } else {
+        return send(400, 'Bad request')
+      }
+    } catch (err) {
+      console.error(`access-gate: userd: ${err.message}`)
+      return statusPage(req, res, 'failed')
+    }
+    res.writeHead(303, { location: back, 'cache-control': 'no-store' })
+    return res.end()
+  }
+  let list
+  let spaces
+  try {
+    list = await router.specialists(email)
+    spaces = await router.workspaces(email)
+  } catch (err) {
+    console.error(`access-gate: userd: ${err.message}`)
+    return statusPage(req, res, 'failed')
+  }
+  if (list.state !== 'ready') return statusPage(req, res, list.state)
+  const workspaces = spaces.state === 'ready' ? spaces.workspaces : []
+  return specialistsPage(req, res, list.specialists, workspaces)
 }
 
 // ---- catalog page (docs/dsh_specs/dsh-workspaces-specialists.md, catalogd) --
@@ -1209,7 +1354,8 @@ async function handleCatalog(req, res, email, router, catalog) {
 /** Our own pages; DSH has no route under /m, and the gate never passes one to it. */
 export const MANAGE_PAGES = [
   ['/m/conversations', 'Conversations', 'Every conversation you had in Agent Cloud, grouped by workspace.'],
-  ['/m/workspaces', 'Workspaces', 'Create and edit projects: title, icon, color, skills, plugins, and thread counts.'],
+  ['/m/workspaces', 'Workspaces', 'Create and edit projects: title, icon, color, default specialist, skills, plugins, tools, and thread counts.'],
+  ['/m/specialists', 'Specialists', 'Create and edit the roles a thread can run as: persona, skills, tools, and delegation.'],
   ['/m/catalog', 'Skills, MCP & plugins', 'What the platform catalog offers your agents, and which skills are on for you.'],
 ]
 
@@ -1302,6 +1448,9 @@ export function start(cfg = config()) {
     }
     if (multi && (path === '/m/workspaces' || path === '/m/workspaces/icon')) {
       return handleWorkspaces(req, res, email, router)
+    }
+    if (multi && path === '/m/specialists') {
+      return handleSpecialists(req, res, email, router)
     }
     if (multi && path === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog)
     if (ours) return notFound(res)

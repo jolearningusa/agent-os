@@ -105,6 +105,12 @@ unset CATALOGD_TOKEN
 if [ -n "$catalog_plugin_patch" ]; then
   echo "dsh-entrypoint: catalog harness plugin patch ${catalog_plugin_patch}" >&2
 fi
+# W3: specialist presets rendered by userd into the person's DSH home.
+specialists_patch=""
+if [ -s "${DSH_HOME}/agent-os-specialists.patch.yml" ]; then
+  specialists_patch="${DSH_HOME}/agent-os-specialists.patch.yml"
+  echo "dsh-entrypoint: specialists patch ${specialists_patch}" >&2
+fi
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 
 # Run from /workspace so the agent's default working directory is the
@@ -120,6 +126,7 @@ exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   ${catalog_patch:+--patch "$catalog_patch"} \
   ${catalog_plugin_patch:+--patch "$catalog_plugin_patch"} \
   ${discover_patch:+--patch "$discover_patch"} \
+  ${specialists_patch:+--patch "$specialists_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"
