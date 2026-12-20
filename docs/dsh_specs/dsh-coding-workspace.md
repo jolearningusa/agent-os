@@ -132,8 +132,9 @@ OpenCode Console; reading `opencode.json` or `.opencode/agents` from repos
 4. The agent has `lsp` (go to definition, references, symbols, diagnostics),
    `enter_worktree`/`exit_worktree`, watchable terminals, and the change
    request panel (GitHub PRs) from DSH's existing bundles.
-5. Pushing and opening a PR use a short-lived GitHub token that the guard
-   plugin hands to `git`/`gh` through a credential helper, never a file.
+5. Pushing and opening a PR use a short-lived GitHub token that the GitHub
+   App connector hands to `git` (credential helper) and `gh` (wrapper), never
+   a file. See [GitHub access (CW4)](#github-access-cw4).
 
 ## Interfaces
 
@@ -242,13 +243,100 @@ Defaults for coding workspaces:
 | opaque code (`run_code`, `workflow`, `terminal_*`) | allow in the sandbox; deny on the DSH host until sandboxd |
 | `webfetch` | allow-list (package registries, docs) as in the egress rules |
 
+### GitHub access (CW4)
+
+DSH has a connector framework (Plugins page accounts, credential store,
+sign-in flows) and connectors for Feishu, DingTalk, WeCom, Linear, Notion and
+Tencent, but **no GitHub connector**. Its only GitHub piece,
+`dsh-experimental-forge-github` (PR panel), runs `gh` with every variable
+named `*TOKEN*`, `*KEY*`, `*SECRET*` or `*PASSWORD*` removed and expects
+`gh auth login`; its `ghCommand` option can point to a wrapper. So a
+`GH_TOKEN` in the container would not reach it, and `gh auth login` would put
+a long-lived token in a file.
+
+We therefore write a general DSH harness plugin, the **GitHub App
+connector** (`@jolearningusa/dsh-github-app`), specified in llm-agents
+[`docs/specs/github-app-connector.md`](https://github.com/jolearningusa/llm-agents/blob/main/docs/specs/github-app-connector.md)
+and published to the community from there. It serves tokens over a Unix
+socket in the person's container to a Git credential helper and a `gh`
+wrapper. Agent OS runs it in its `broker` mode: the App's private key stays
+in one platform service and never enters a person's container.
+
+```text
+person's DSH container                         platform network
+  git ──credential helper──┐
+  gh (wrapper) ────────────┼─► plugin socket ──► github-broker ──► GitHub API
+  forge-github (ghCommand) ┘   (in DSH host)      (App key)        POST /app/installations/{id}/access_tokens
+                                                     │
+                                                     └─► userd: is <repo> in one of this person's coding workspaces?
+```
+
+**`github-broker` service** (new, Node, no dependencies, in `docker/platform/`):
+
+- Holds `GITHUB_APP_ID` and the private key from a file mounted only into it
+  (`${AGENT_OS_DATA}/secrets/github-app.pem`, `0400`).
+- Joins each person's network like `model-proxy` (`USERD_ATTACH` gains
+  `<stack>-github-broker:github-broker`).
+- `POST /github/token {host, repository, permissions?}` with
+  `Authorization: Bearer aosg1.<user-id>.<mac>` (an HMAC of the user id, like
+  the model token, so no table). It asks `userd` for the person's coding
+  workspaces and refuses repositories that none of them lists
+  (`403 github-app/not-allowed`). Otherwise it mints a token narrowed to that
+  repository and the default permissions (contents and pull requests write;
+  metadata, checks, actions, statuses read) and answers
+  `{token, expires_at, actor}`. Tokens are cached in memory per repository.
+- `GET /v1/status` for the connector's check. Logs: user id, repository,
+  status, timings; never tokens.
+
+**What `userd` renders for a coding workspace** (CW4 adds these to the CW1
+rows):
+
+```yaml
+- id: github-app
+  name: '@jolearningusa/dsh-github-app'
+  config:
+    connections:
+      - id: agent-os
+        host: github.com
+        mode: broker
+        owners: ['*']
+        brokerUrl: http://github-broker:8080/github/token
+        brokerTokenRef: AGENT_OS_GITHUB_BROKER_TOKEN   # container env, value aosg1.<id>.<mac>
+- name: '@deepseek-ai/dsh-experimental-forge-github'
+  config:
+    hosts: [github.com]
+    ghCommand: /usr/local/bin/gh                     # the connector's wrapper
+```
+
+The `dsh-dev` image installs the real `gh` in `/usr/bin`, links the wrapper to
+`/usr/local/bin/gh`, and sets the credential helper in `/etc/gitconfig`, so
+nothing is written to the person's home. CW2's clone step uses the same
+broker.
+
+**Owner setup (once):** create a GitHub App in the jolearningusa org (webhook
+off; Contents and Pull requests read/write; Metadata, Checks, Actions, Commit
+statuses read; only this account), generate a private key, install it on the
+repositories agents may use, copy the key to
+`${AGENT_OS_DATA}/secrets/github-app.pem` on the server and set
+`GITHUB_APP_ID` in `~/agent-os/.env`. An App owned by someone else (such as
+the Claude GitHub App already on the org) cannot be used: we need the private
+key. Step-by-step text with screenshots lives in the connector spec.
+
+**Who the commits and PRs belong to:** installation tokens act as
+`<app>[bot]`; the commit author is still the name and email `userd` sets in
+the workspace's Git config. PRs under the person's own GitHub login need the
+connector's `user` mode (device flow), which is a later slice (open
+question 3).
+
 ## Boundaries: security, privacy, data
 
 - No token in any file under `DSH_HOME` or `/workspace`: model keys, MCP
   headers and GitHub tokens are answered from the guard plugin's memory.
-- GitHub access (decided 2026-12-19): a platform GitHub App. `userd` mints
-  an installation token per repo on demand, 1 hour lifetime, scoped to that
-  repository. People never paste personal tokens.
+- GitHub access (decided 2026-12-19): a platform GitHub App. The
+  `github-broker` service mints an installation token per repo on demand,
+  1 hour lifetime, scoped to that repository, and only for repositories in
+  one of the person's coding workspaces. People never paste personal tokens.
+  Details in [GitHub access (CW4)](#github-access-cw4).
 - A coding workspace's tools can't read another workspace's folder
   (`external_directory` deny) or the person's DSH home.
 - Logs stay content-free (ids, repo names, commit SHAs, timings).
@@ -307,6 +395,10 @@ there is one code path.
 - AC-5: `grep -r` for the model key and GitHub token over `DSH_HOME` and
   `/workspace` finds nothing after a push.
 - AC-6: A general (non-coding) workspace shows none of the coding bundles.
+- AC-7: From a coding workspace thread, `git push` and `gh pr create` to a
+  repository in that workspace succeed with no prompt, and the PR panel shows
+  the PR. `github-broker` refuses a repository that is in none of the person's
+  coding workspaces and a bearer computed for another user id.
 
 ## Verification
 
@@ -327,7 +419,7 @@ using `lsp` and the change request panel.
 | CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
 | CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection |
 | CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
-| CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub App credential helper |
+| CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub through the GitHub App connector (llm-agents GA1-GA3) and the `github-broker` service |
 | CW5 | Move tool execution into sandboxd; DSH image back to slim |
 | Later | Dev-server preview links for web apps through the gate |
 
@@ -346,3 +438,5 @@ login) are deferred to a later slice, after CW5.
    skills)? Proposal: AGENTS.md and `.claude/skills` only at first.
 2. Turn on `subagent-oar` so the coder can hand a task to Claude Code, Codex
    or OpenCode when the person has those accounts?
+3. GitHub identity: PRs as `<app>[bot]` (broker with installation tokens,
+   proposed first) or as the person (connector `user` mode, later)?
