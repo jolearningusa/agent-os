@@ -68,6 +68,21 @@ services:
       start_period: 60s
     logging: *default-logging
 
+  # Coding workspaces image (docs/dsh_specs/dsh-coding-workspace.md, CW1): the
+  # DSH image plus toolchains and language servers. Not a running service of
+  # its own: userd starts a person's container from this image instead of
+  # `dsh` when they have a coding workspace. Built with the multiuser profile
+  # (`docker compose --profile multiuser build dsh-dev`).
+  dsh-dev:
+    image: ${STACK:-agent-os}-dsh-dev:local
+    profiles: ["multiuser"]
+    build:
+      context: .
+      dockerfile: docker/dsh/Dockerfile.dev
+      args:
+        DSH_IMAGE: ${STACK:-agent-os}-dsh:local
+    logging: *default-logging
+
   # Access gate: the tunnel's only way in to DSH. Checks the Cloudflare
   # Access login (signed JWT, allowed email domain) on every request and
   # logs the browser in to DSH, so no DSH token link is needed. Runs from the
@@ -141,6 +156,9 @@ services:
       PLATFORM_USERS_DIR: ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}
       PLATFORM_ALLOWED_EMAILS: ${PLATFORM_ALLOWED_EMAILS:-}
       USERD_IMAGE: ${STACK:-agent-os}-dsh:local
+      # Image for people with a coding workspace (docs/dsh_specs/dsh-coding-workspace.md).
+      # Built by the dsh-dev service in this file.
+      USERD_IMAGE_DEV: ${STACK:-agent-os}-dsh-dev:local
       USERD_MAX_RUNNING: ${USERD_MAX_RUNNING:-8}
       USERD_IDLE_MINUTES: ${USERD_IDLE_MINUTES:-30}
       USERD_CPUS: ${USERD_CPUS:-2}

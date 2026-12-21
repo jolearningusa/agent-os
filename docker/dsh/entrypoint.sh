@@ -123,6 +123,14 @@ if [ -s "${DSH_HOME}/agent-os-specialists.patch.yml" ]; then
   specialists_patch="${DSH_HOME}/agent-os-specialists.patch.yml"
   echo "dsh-entrypoint: specialists patch ${specialists_patch}" >&2
 fi
+# CW1: coding bundles (LSP, worktrees/change requests, persistent terminals)
+# rendered by userd when the person has a coding workspace. Absent for a
+# person with only general workspaces, so none of those rows load (AC-6).
+coding_patch=""
+if [ -s "${DSH_HOME}/agent-os-coding.patch.yml" ]; then
+  coding_patch="${DSH_HOME}/agent-os-coding.patch.yml"
+  echo "dsh-entrypoint: coding bundles patch ${coding_patch}" >&2
+fi
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 
 # Run from /workspace so the agent's default working directory is the
@@ -139,6 +147,7 @@ exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   ${catalog_plugin_patch:+--patch "$catalog_plugin_patch"} \
   ${discover_patch:+--patch "$discover_patch"} \
   ${specialists_patch:+--patch "$specialists_patch"} \
+  ${coding_patch:+--patch "$coding_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"

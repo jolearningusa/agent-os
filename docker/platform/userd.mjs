@@ -25,9 +25,10 @@ import { nestConversations } from './delegation.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
 import {
-  applyAllWorkspacePlugins, createWorkspace, listWorkspaces, saveWorkspaceSkill,
+  applyAllWorkspacePlugins, createWorkspace, hasCodingWorkspace, listWorkspaces, saveWorkspaceSkill,
   seedHomeWorkspace, setWorkspacePlugin, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
+import { writeCodingPatch } from './coding.mjs'
 import { listSpecialists, saveSpecialist, updateWorkspaceSpecialistSettings, writeSpecialistsPatch } from './specialists.mjs'
 
 const env = (name, fallback) => {
@@ -44,6 +45,10 @@ export function config() {
     token: env('USERD_TOKEN'),
     usersDir: env('PLATFORM_USERS_DIR'),
     image: env('USERD_IMAGE', 'agent-os-dsh:local'),
+    // The dsh-dev image (docs/dsh_specs/dsh-coding-workspace.md): toolchains and
+    // language servers. Used instead of `image` when the person has a coding
+    // workspace, else the slim image. Empty: always the slim image.
+    imageDev: process.env.USERD_IMAGE_DEV ?? '',
     stack: env('USERD_STACK', DEFAULT_STACK),
     dockerSocket: env('DOCKER_SOCKET', '/var/run/docker.sock'),
     maxRunning: Number(env('USERD_MAX_RUNNING', '8')),
@@ -224,6 +229,19 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     try { return browserSecret(readFileSync(join(homeOf(id), '.credentials.yaml'), 'utf8')) } catch { return undefined }
   }
 
+  /** Image for a person's container: dsh-dev when they have a coding workspace, else the slim image. */
+  const imageFor = (id) => {
+    if (!cfg.imageDev) return cfg.image
+    const coding = hasCodingWorkspace({ home: homeOf(id), workspaceRoot: workspaceRootOf(cfg.usersDir, id) })
+    return coding ? cfg.imageDev : cfg.image
+  }
+
+  /** Render (or remove) the coding bundles patch in the person's DSH home. */
+  const refreshCodingPatch = (id) => writeCodingPatch({
+    home: homeOf(id),
+    workspaceRoot: workspaceRootOf(cfg.usersDir, id),
+  })
+
   const CATALOG_MOUNT = '/opt/agent-os/catalog'
   const CATALOG_SKILLS = '/data/dsh-home/.catalog-skills'
   const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
@@ -348,8 +366,9 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const tokenHost = catalogTokenHost(id)
     const base = cfg.modelProxyUrl.replace(/\/$/, '')
     const membership = teamsFor(registry.emailFor(id), readTeams(cfg.usersDir))
+    const image = imageFor(id)
     return {
-      Image: cfg.image,
+      Image: image,
       Env: [
         'DSH_HOME=/data/dsh-home',
         'DSH_PORT=3080',
@@ -372,7 +391,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
           `OLLAMA_API_KEY=${modelToken(cfg.modelProxySecret, id)}`,
         ] : [],
       ],
-      Labels: { 'agent-os.role': 'user-dsh', 'agent-os.stack': stack, 'agent-os.user': id, 'agent-os.image': cfg.image },
+      Labels: { 'agent-os.role': 'user-dsh', 'agent-os.stack': stack, 'agent-os.user': id, 'agent-os.image': image },
       Healthcheck: {
         Test: ['CMD', 'node', '/usr/local/lib/dsh-healthcheck.mjs'],
         Interval: 10e9, Timeout: 5e9, Retries: 5, StartPeriod: 120e9, StartInterval: 1e9,
@@ -444,10 +463,11 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       workspaceRoot: workspaceRootOf(cfg.usersDir, id),
       catalogDir: cfg.catalogDir,
     })
+    refreshCodingPatch(id)
     await docker.createContainer(name, containerConfig(id))
     await docker.startContainer(name)
     await attachShared(id)
-    log(`userd: started ${name} (${cfg.image})`)
+    log(`userd: started ${name} (${imageFor(id)})`)
   }
 
   async function state(id) {
@@ -544,7 +564,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   }
 
-  function createWorkspaceOf(email, title, icon) {
+  function createWorkspaceOf(email, title, icon, coding = {}) {
     const who = personHome(email)
     if (who.error) return who
     if (!who.id) return { error: 'no_workspace' }
@@ -553,6 +573,10 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
       title,
       icon,
+      kind: coding.kind,
+      repos: coding.repos,
+      toolchains: coding.toolchains,
+      lsp: coding.lsp,
     })
     if (!out.error) {
       writeSpecialistsPatch({
@@ -560,6 +584,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
         catalogDir: cfg.catalogDir,
       })
+      refreshCodingPatch(who.id)
     }
     return out
   }
@@ -578,6 +603,10 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       color: fields.color,
       default_specialist: fields.default_specialist,
       mcp_allow: fields.mcp_allow,
+      kind: fields.kind,
+      repos: fields.repos,
+      toolchains: fields.toolchains,
+      lsp: fields.lsp,
     })
     if (!out.error) {
       writeSpecialistsPatch({
@@ -585,6 +614,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
         catalogDir: cfg.catalogDir,
       })
+      refreshCodingPatch(who.id)
     }
     return out
   }
@@ -774,7 +804,12 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       }
       if (req.method === 'POST' && url.pathname === '/workspaces') {
         const body = JSON.parse((await readBody(req)) || '{}')
-        const out = createWorkspaceOf(body.email, body.title, body.icon)
+        const out = createWorkspaceOf(body.email, body.title, body.icon, {
+          kind: body.kind,
+          repos: body.repos,
+          toolchains: body.toolchains,
+          lsp: body.lsp,
+        })
         const status = out.error === 'not_invited' ? 403 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
         return sendJson(res, status, out)
       }
@@ -862,6 +897,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   setTimeout(reap, 2000).unref()
   setInterval(reap, 30000).unref()
   userd.server.listen(cfg.port, () => {
-    console.log(`userd: listening on :${cfg.port}, stack ${cfg.stack}, image ${cfg.image}, max ${cfg.maxRunning} running, idle ${cfg.idleMs / 60000} min, users in ${cfg.usersDir}`)
+    console.log(`userd: listening on :${cfg.port}, stack ${cfg.stack}, image ${cfg.image}${cfg.imageDev ? ` (coding: ${cfg.imageDev})` : ''}, max ${cfg.maxRunning} running, idle ${cfg.idleMs / 60000} min, users in ${cfg.usersDir}`)
   })
 }
