@@ -1,9 +1,9 @@
 # Our own login: Google, Tailscale and a user database
 
-Status: Draft (G1 + G2 implemented) · Owner: Claude (thread "Design Google login for agent-os") ·
-Related: [Deploy DSH to a home server](dsh-server-deploy.md) (Cloudflare Access
-login today), [One DSH per person](dsh-per-user.md) (`userd`, registry),
-[Staging copy of the platform](dsh-staging.md) (Tailscale login today),
+Status: Draft (G1 + G2 implemented; G3 + G4 config ready, owner deploys) · Owner: Claude (thread "Design Google login for agent-os") ·
+Related: [Deploy DSH to a home server](dsh-server-deploy.md) (our own login
+after G4), [One DSH per person](dsh-per-user.md) (`userd`, registry),
+[Staging copy of the platform](dsh-staging.md) (tailnet entrance),
 [Multi-user agent platform on DSH](dsh-multi-user-platform.md) (layer 1,
 gateway), [DSH sandboxes, shared sessions and the security
 manager](dsh-sandboxes-sharing-security.md) (Postgres)
@@ -210,11 +210,27 @@ invite|disable|enable <email>`, `list`, `domains`,
 `AUTH_INVITE_EMAILS`, `AUTH_ADMIN_EMAILS`) only add.
 
 Gate configuration: `GATE_AUTH=platform` enables the two entrances;
-`GATE_AUTH=access` and `tailscale` stay until rollout step 4. New `.env`
-entries: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (secret),
-`AUTH_PUBLIC_URL` (for the redirect URI), `AUTHD_TOKEN`, `AUTH_STATE_SECRET`,
-`POSTGRES_PASSWORD`, `AUTHD_DB_PASSWORD` (secrets, created by `deploy.sh` like
-`USERD_TOKEN`), `GATE_TAILNET_PORT`.
+`GATE_AUTH=access` and `tailscale` stay in the code for rollback until the
+owner completes step 4. New `.env` entries: `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET` (secret), `AUTH_PUBLIC_URL` (for the redirect URI),
+`AUTHD_TOKEN`, `AUTH_STATE_SECRET`, `POSTGRES_PASSWORD`, `AUTHD_DB_PASSWORD`
+(secrets, created by `deploy.sh` like `USERD_TOKEN`), `GATE_TAILNET_PORT`.
+
+As built (G3 + G4 config): `compose.tailscale.yaml` is replaced by a live
+platform overlay `compose.platform.yaml`: one `access-gate` in `platform`
+mode serves both entrances. The public listener (8080) stays behind the
+Cloudflare Tunnel but no longer checks a Cloudflare Access JWT — the gate's
+public entrance handles Google sign-in. The tailnet listener (8081) is
+published on the host's loopback (`127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}`)
+for `tailscale serve`, so the same gate, userd registry and person id serve
+both addresses. `AUTH_ALLOWED_DOMAINS` and `AUTH_ADMIN_EMAILS` seed authd on
+live (as staging already does). `deploy.sh` stops requiring the three
+`ACCESS_*` keys when the live platform overlay is active, waits for both the
+public gate and the tailnet port, and prints the tailnet URL. The Cloudflare
+Access application, the tunnel's public hostname and the Google OAuth client
+are one-time owner steps in the dashboard (see the server-deploy spec); the
+code paths themselves remain until a later cleanup so `--ref` rollback keeps
+working.
 
 As built (G2): the gate proxies `/__auth/*` verbatim to `authd` on the public
 entrance only, and answers other public requests from `agentos_session` —
@@ -306,14 +322,24 @@ real Google account and screenshots of the login page.
    token endpoint); a real Google account, the login-page screenshots and the
    live 302/401 checks remain deployment verification for the owner.
 3. **G3**: Live gets the tailnet entrance too (`tailscale serve` on the
-   server).
+   server). As built: one gate in `platform` mode publishes its tailnet
+   listener on the host loopback; `compose.platform.yaml` replaces the old
+   second-gate tailscale overlay. The owner adds the Tailscale Service and
+   points it at the loopback port; the repo change is the overlay + deploy
+   checks + docs.
 4. **G4**: Turn off the Cloudflare Access application for the hostname; drop
-   `GATE_AUTH=access` and `tailscale` code paths.
+   `GATE_AUTH=access` and `tailscale` code paths. As built (config half): live
+   no longer requires `ACCESS_*`, and the public entrance behind the tunnel
+   uses Google sign-in. The owner deletes the Access application and keeps the
+   Google OAuth client in the dashboard. The code paths stay for rollback and
+   are removed in a later cleanup PR once the owner confirms the cutover.
 5. **G5** (later): `/m/admin/users` page; the session indexer moves into the
    same Postgres instance.
 
 Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
-(staging); `authd` and `postgres` can stay running unused.
+(staging), or deploy the previous `--ref` with `compose.tailscale.yaml`;
+`authd` and `postgres` can stay running unused. Turning Cloudflare Access back
+on is a dashboard step for the owner.
 
 ## Open questions
 

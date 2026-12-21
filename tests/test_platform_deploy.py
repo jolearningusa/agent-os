@@ -106,6 +106,25 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("looks like the tunnel ID", self.text)
         self.assertNotIn('echo "$token"', self.text)
 
+    def test_platform_overlay_skips_access_keys_and_checks_google(self):
+        # G4: the public entrance uses Google sign-in; Cloudflare Access is off.
+        self.assertIn("compose.platform.yaml", self.text)
+        self.assertIn("live_platform()", self.text)
+        self.assertIn("for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET AUTH_PUBLIC_URL AUTH_ALLOWED_DOMAINS", self.text)
+        validation = self.text[self.text.index("if staging_over_tailscale; then"):self.text.index("if [ \"$multiuser\" = 1 ]")]
+        platform_block = validation[validation.index("if live_platform; then"):validation.index("else", validation.index("if live_platform; then"))]
+        self.assertIn("ACCESS", platform_block)  # comment that they are unused
+        self.assertNotIn("die \"COMPOSE_PROFILES has tunnel but $key", platform_block)
+        self.assertIn("for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN", validation[validation.index("else", validation.index("if live_platform; then")):])
+
+    def test_live_platform_requires_admin_login_and_probes_tailnet(self):
+        self.assertIn(
+            'the live platform overlay needs GATE_ALLOWED_LOGINS', self.text
+        )
+        self.assertIn("if live_platform || live_over_tailscale; then", self.text)
+        self.assertIn("(tailnet entrance) -> $code", self.text)
+        self.assertIn("Public address: $url", self.text)
+
     def test_refuses_local_changes_and_deploys_detached(self):
         self.assertIn("git status --porcelain --untracked-files=no --ignore-submodules=all", self.text)
         self.assertIn("git checkout --quiet --detach FETCH_HEAD", self.text)

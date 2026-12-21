@@ -151,27 +151,36 @@ class ComposeNamesTest(unittest.TestCase):
             indexer['depends_on']['session-db-init']['condition'], 'service_completed_successfully'
         )
 
-    def test_tailscale_overlay_adds_a_second_live_gate(self):
-        cfg = self.config(overlay='compose.tailscale.yaml', GATE_ALLOWED_LOGINS='me@example.com')
+    def test_platform_overlay_uses_one_gate_for_both_entrances(self):
+        cfg = self.config(overlay='compose.platform.yaml', GATE_ALLOWED_LOGINS='me@example.com')
         svc = cfg['services']
-        gate, ts = svc['access-gate'], svc['access-gate-tailscale']
-        # The Cloudflare gate is unchanged: Access mode, no host port.
-        self.assertNotIn('GATE_AUTH', gate['environment'])
-        self.assertNotIn('ports', gate)
-        self.assertEqual(ts['container_name'], 'agent-os-access-gate-tailscale')
-        self.assertEqual(ts['environment']['GATE_AUTH'], 'tailscale')
-        self.assertEqual(ts['environment']['GATE_ALLOWED_LOGINS'], 'me@example.com')
+        gate = svc['access-gate']
+        # One gate in platform mode: public listener stays on the network for
+        # the tunnel; the tailnet listener reaches the host loopback only.
+        self.assertEqual(gate['environment']['GATE_AUTH'], 'platform')
         self.assertEqual(
-            [(p['host_ip'], p['target'], p['published']) for p in ts['ports']],
-            [('127.0.0.1', 8080, '3182')],
+            [(p['host_ip'], p['target'], p['published']) for p in gate['ports']],
+            [('127.0.0.1', 8081, '3182')],
         )
-        self.assertEqual(ts['image'], gate['image'])
-        self.assertTrue(ts['read_only'])
-        self.assertEqual(ts['cap_drop'], ['ALL'])
-        self.assertEqual(list(ts['networks']), ['agent-os'])
-        self.assertIn(
-            'agent-os-access-gate-tailscale:gateway-tailscale',
-            svc['userd']['environment']['USERD_ATTACH'].split(),
+        self.assertNotIn('access-gate-tailscale', svc)
+        self.assertIn('agent-os-access-gate:gateway', svc['userd']['environment']['USERD_ATTACH'].split())
+        # authd seeds the domain and the owner's login as admin on live.
+        self.assertEqual(svc['authd']['environment']['AUTH_ALLOWED_DOMAINS'], 'jolearning.com')
+        self.assertEqual(svc['authd']['environment']['AUTH_ADMIN_EMAILS'], 'me@example.com')
+        self.assertTrue(gate['read_only'])
+        self.assertEqual(gate['cap_drop'], ['ALL'])
+        self.assertEqual(list(gate['networks']), ['agent-os'])
+
+    def test_platform_overlay_uses_the_configured_tailnet_host_port(self):
+        cfg = self.config(
+            overlay='compose.platform.yaml',
+            GATE_ALLOWED_LOGINS='me@example.com',
+            GATE_TAILSCALE_HOST_PORT='3199',
+        )
+        gate = cfg['services']['access-gate']
+        self.assertEqual(
+            [(p['host_ip'], p['target'], p['published']) for p in gate['ports']],
+            [('127.0.0.1', 8081, '3199')],
         )
 
 
