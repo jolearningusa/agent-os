@@ -61,6 +61,29 @@ class DshDockerTest(unittest.TestCase):
         for source, _ in mounts:
             self.assertTrue(source.startswith("./.local/docker/"), source)
 
+    def test_session_database_is_not_the_login_database(self):
+        # docs/dsh_specs/dsh-login.md: agentos_auth and agentos_sessions live
+        # on separate instances, with separate volumes and admin passwords.
+        login = self.service_block("postgres")
+        session = self.service_block("session-postgres")
+        init = self.service_block("session-db-init")
+        indexer = self.service_block("session-indexer")
+        self.assertIn("POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}", login)
+        self.assertNotIn("SESSION_POSTGRES_PASSWORD", login)
+        self.assertIn('profiles: ["session-index"]', session)
+        self.assertIn("POSTGRES_PASSWORD: ${SESSION_POSTGRES_PASSWORD:-}", session)
+        self.assertIn("session-pg-data:/var/lib/postgresql/data", session)
+        self.assertNotIn("- pg-data:/", session)
+        self.assertNotIn("ports:", session)
+        self.assertIn("PGHOST: session-postgres", init)
+        self.assertIn("PGPASSWORD: ${SESSION_POSTGRES_PASSWORD:-}", init)
+        self.assertNotIn("PGHOST: postgres", init)
+        self.assertIn("PGHOST: session-postgres", indexer)
+        self.assertNotIn("PGHOST: postgres", indexer)
+        self.assertNotIn("SESSION_POSTGRES_PASSWORD", indexer)
+        self.assertIn("  session-pg-data:", self.compose)
+        self.assertIn("internal: true", self.compose)
+
     def test_only_userd_gets_the_docker_socket_and_only_in_multiuser(self):
         self.assertEqual(self.compose.count("docker.sock"), 2)  # host:container, one line
         userd = self.service_block("userd")

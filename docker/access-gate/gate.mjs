@@ -157,6 +157,7 @@ export function tailscaleLogin(req, allowedLogins) {
 export function authdClient(cfg, fetchImpl = fetch, ttlMs = 60000) {
   const cache = new Map()
   const names = new Map()
+  const roles = new Map()
   async function tailnetUser(req) {
     const login = String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()
     if (!login) return 'deny:no-tailscale-login'
@@ -170,14 +171,17 @@ export function authdClient(cfg, fetchImpl = fetch, ttlMs = 60000) {
     })
     if (res.status === 403) return 'deny:not-invited'
     if (!res.ok) throw new Error(`authd ${res.status}`)
-    const { email, display_name: name } = await res.json()
+    const { email, display_name: name, role } = await res.json()
     if (typeof email !== 'string' || !email.includes('@')) throw new Error('authd: bad answer')
-    if (cache.size > 1000) { cache.clear(); names.clear() }
+    if (cache.size > 1000) { cache.clear(); names.clear(); roles.clear() }
     cache.set(login, { email, until: Date.now() + ttlMs })
     names.set(email, typeof name === 'string' ? name : null)
+    if (role === 'admin' || role === 'member') roles.set(email, role)
     return email
   }
   tailnetUser.nameOf = (email) => names.get(email) ?? null
+  /** Cached role for the account menu / admin page; null when unknown. */
+  tailnetUser.roleOf = (email) => roles.get(email) ?? null
 
   /**
    * Platform mode, public entrance: resolve the signed-in session cookie.
@@ -198,15 +202,38 @@ export function authdClient(cfg, fetchImpl = fetch, ttlMs = 60000) {
     })
     if (res.status === 404) return 'deny:no-session'
     if (!res.ok) throw new Error(`authd ${res.status}`)
-    const { email, display_name: name } = await res.json()
+    const { email, display_name: name, role } = await res.json()
     if (typeof email !== 'string' || !email.includes('@')) throw new Error('authd: bad answer')
-    if (cache.size > 1000) { cache.clear(); names.clear() }
+    if (cache.size > 1000) { cache.clear(); names.clear(); roles.clear() }
     cache.set(`session:${hash}`, { email, until: Date.now() + ttlMs })
     names.set(email, typeof name === 'string' ? name : null)
+    if (role === 'admin' || role === 'member') roles.set(email, role)
     return email
   }
   tailnetUser.publicUser = publicUser
   return tailnetUser
+}
+
+/** Call authd's admin API (G5). The signed-in actor travels in the body so
+ *  authd — the only holder of the user table — enforces the admin role;
+ *  a forged request from the browser cannot name a different actor. */
+export function adminClient(cfg, fetchImpl = fetch) {
+  const call = async (path, actor, extra = {}) => {
+    const res = await fetchImpl(`${cfg.authdUrl}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cfg.authdToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ actor, ...extra }),
+    })
+    let body = {}
+    try { body = await res.json() } catch { /* non-JSON error */ }
+    return { status: res.status, body }
+  }
+  return {
+    list: (actor) => call('/admin/list', actor),
+    invite: (actor, email, role) => call('/admin/invite', actor, { email, role }),
+    setStatus: (actor, email, enable) => call(enable ? '/admin/enable' : '/admin/disable', actor, { email }),
+    allowDomain: (actor, domain, allow) => call(allow ? '/admin/allow-domain' : '/admin/disallow-domain', actor, { domain }),
+  }
 }
 
 /** Proxy /__auth/* (browser sign-in, callback, logout) to authd, verbatim. */
@@ -490,7 +517,7 @@ function iconHtml(ws, embed) {
   return '<span class="ico">📁</span>'
 }
 
-function manageNav(embed, current) {
+function manageNav(embed, current, role) {
   if (embed) return ''
   const links = [
     ['/m/', 'All pages'],
@@ -498,8 +525,9 @@ function manageNav(embed, current) {
     ['/m/workspaces', 'Workspaces'],
     ['/m/specialists', 'Specialists'],
     ['/m/catalog', 'Skills, MCP & plugins'],
-  ].filter(([href]) => href !== current)
-  return `<nav class="links">${links.map(([href, title]) => `<a class="lnk" href="${href}">${title}</a>`).join('')} <a class="btn" href="/">Open Agent Cloud</a></nav>`
+  ]
+  if (role === 'admin' || current === ADMIN_PATH) links.push([ADMIN_PATH, 'Users'])
+  return `<nav class="links">${links.filter(([href]) => href !== current).map(([href, title]) => `<a class="lnk" href="${href}">${title}</a>`).join('')} <a class="btn" href="/">Open Agent Cloud</a></nav>`
 }
 
 /** The person's conversation list: an HTML page for a browser, JSON otherwise. */
@@ -1519,16 +1547,19 @@ export const MANAGE_PAGES = [
   ['/m/workspaces', 'Workspaces', 'Create and edit projects: title, icon, color, default specialist, skills, plugins, tools, and thread counts.'],
   ['/m/specialists', 'Specialists', 'Create and edit the roles a thread can run as: persona, skills, tools, and delegation.'],
   ['/m/catalog', 'Skills, MCP & plugins', 'What the platform catalog offers your agents, and which skills are on for you.'],
+  ['/m/admin/users', 'Users', 'Invite people, change their roles, and manage the domains allowed to sign in. Admins only.'],
 ]
+export const ADMIN_PATH = '/m/admin/users'
 
 /** Old addresses of these pages, kept working with a redirect. */
 const MOVED = { '/__gate/conversations': '/m/conversations', '/__gate/catalog': '/m/catalog' }
 
-/** The /m/ index: one card per page. */
-export function manageIndex(req, res) {
+/** The /m/ index: one card per page. Admin-only pages are hidden from members. */
+export function manageIndex(req, res, role) {
   const embed = embedded(req)
   const suffix = embed ? '?embed=1' : ''
-  const cards = MANAGE_PAGES.map(([href, title, text]) => `<a class="card" href="${href}${suffix}"><span class="h">${escapeHtml(title)}</span><span class="p">${escapeHtml(text)}</span></a>`).join('\n')
+  const pages = MANAGE_PAGES.filter(([href]) => href !== ADMIN_PATH || role === 'admin')
+  const cards = pages.map(([href, title, text]) => `<a class="card" href="${href}${suffix}"><span class="h">${escapeHtml(title)}</span><span class="p">${escapeHtml(text)}</span></a>`).join('\n')
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
@@ -1544,6 +1575,101 @@ a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.5rem .9rem;bor
 .card:hover{border-color:#8c959f}.h{display:block;font-weight:600;margin-bottom:.3rem}.p{color:#59636e;font-size:.9rem;line-height:1.4}</style></head>
 <body><main><header><div><h1>Manage Agent Cloud</h1><p class="sub">Your pages beside Agent Cloud.</p></div>${embed ? '' : '<a class="btn" href="/">Open Agent Cloud</a>'}</header>
 <div class="grid">${cards}</div></main></body></html>\n`)
+}
+
+// ---- admin page: /m/admin/users (docs/dsh_specs/dsh-login.md, G5) ----------
+
+/** Render the users and domains from authd. Exported for tests. */
+export function usersPage(req, res, data, role, status = 200) {
+  const embed = embedded(req)
+  const self = ADMIN_PATH + (embed ? '?embed=1' : '')
+  const users = Array.isArray(data?.users) ? data.users : []
+  const domains = Array.isArray(data?.domains) ? data.domains : []
+  const date = (v) => v ? new Date(v).toISOString().slice(0, 10) : '—'
+  const rows = users.map((u) => {
+    const email = escapeHtml(u.email)
+    const isAdmin = u.role === 'admin'
+    const enabled = u.status === 'active'
+    const promote = isAdmin ? '' : `<form method="post" action="${self}"><input type="hidden" name="action" value="invite"><input type="hidden" name="email" value="${email}"><input type="hidden" name="role" value="admin"><button type="submit">Make admin</button></form>`
+    const demote = isAdmin ? `<form method="post" action="${self}"><input type="hidden" name="action" value="invite"><input type="hidden" name="email" value="${email}"><input type="hidden" name="role" value="member"><button type="submit">Make member</button></form>` : ''
+    const toggle = `<form method="post" action="${self}"><input type="hidden" name="action" value="${enabled ? 'disable' : 'enable'}"><input type="hidden" name="email" value="${email}"><button type="submit">${enabled ? 'Disable' : 'Enable'}</button></form>`
+    return `<tr><td>${email}</td><td>${escapeHtml(u.role)}</td><td>${escapeHtml(u.status)}</td><td>${date(u.last_login_at)}</td><td class="a">${toggle}${promote}${demote}</td></tr>`
+  }).join('\n')
+  const domainRows = domains.length
+    ? domains.map((d) => `<li><span>${escapeHtml(d)}</span><form method="post" action="${self}"><input type="hidden" name="action" value="disallow-domain"><input type="hidden" name="domain" value="${escapeHtml(d)}"><button type="submit">Remove</button></form></li>`).join('\n')
+    : '<li class="none">No allowed domains.</li>'
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'self'; base-uri 'none'",
+    'x-content-type-options': 'nosniff',
+  })
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Users · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:60rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+header{margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0}h2{font-size:1.1rem;margin:2rem 0 .75rem}
+table{border-collapse:collapse;width:100%;background:#fff;border:1px solid #e5e8eb;border-radius:.6rem;overflow:hidden}th,td{text-align:left;padding:.5rem .7rem;border-bottom:1px solid #eef0f2}th{color:#59636e;font-weight:600}td.a{white-space:nowrap}td.a form,li form{display:inline-block;margin-right:.35rem}
+button{font:inherit;font-size:.85rem;padding:.3rem .55rem;border:1px solid #d0d7de;border-radius:.4rem;background:#fff;cursor:pointer}button:hover{border-color:#8c959f}
+form.invite,form.domain{margin:.75rem 0;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}input{padding:.4rem .55rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit}
+ul{list-style:none;padding:0;margin:0;background:#fff;border:1px solid #e5e8eb;border-radius:.6rem}li{display:flex;justify-content:space-between;align-items:center;padding:.5rem .7rem;border-bottom:1px solid #eef0f2}li.none{color:#59636e}
+.links{margin-bottom:1rem}.links a{margin-right:1rem;color:#0969da}.err{background:#ffebe9;color:#cf222e;padding:.6rem .8rem;border-radius:.4rem;margin-bottom:1rem}
+@media(prefers-color-scheme:dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}table,ul,button,input{background:#161b22;border-color:#30363d;color:#e6edf3}th,.sub{color:#8b949e}td,li{border-color:#21262d}.links a{color:#58a6ff}}</style></head>
+<body><main>${manageNav(embed, ADMIN_PATH, role)}${data?.error ? `<p class="err">${escapeHtml(data.error)}</p>` : ''}
+<header><div><h1>Users &amp; access</h1><p class="sub">Signed-in people and the domains allowed to join. Changes take effect immediately.</p></div></header>
+<h2>People</h2><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last signed in</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+<form class="invite" method="post" action="${self}"><input type="hidden" name="action" value="invite"><input type="email" name="email" placeholder="person@example.com" required maxlength="320"><select name="role"><option value="member">Member</option><option value="admin">Admin</option></select><button type="submit">Invite / update</button></form>
+<h2>Allowed domains</h2><ul>${domainRows}</ul>
+<form class="domain" method="post" action="${self}"><input type="hidden" name="action" value="allow-domain"><input name="domain" placeholder="example.com" required maxlength="253"><button type="submit">Allow domain</button></form>
+</main></body></html>\n`)
+}
+
+/** GET renders the admin page; POST applies one action then redirects. */
+async function handleAdmin(req, res, email, cfg, admin) {
+  const send = (status, text) => {
+    res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`${text}\n`)
+  }
+  if (!admin) return statusPage(req, res, 'failed')
+  if (req.method === 'POST') {
+    if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the users page.')
+    const raw = await readSmallBody(req, 8192)
+    const form = new URLSearchParams(raw)
+    const action = form.get('action') ?? ''
+    const embed = form.get('embed') === '1' || embedded(req)
+    const back = ADMIN_PATH + (embed ? '?embed=1' : '')
+    const field = (name) => (form.get(name) ?? '').trim()
+    let r
+    switch (action) {
+      case 'invite':
+        r = await admin.invite(email, field('email'), field('role') === 'admin' ? 'admin' : 'member')
+        break
+      case 'disable':
+      case 'enable':
+        r = await admin.setStatus(email, field('email'), action === 'enable')
+        break
+      case 'allow-domain':
+        r = await admin.allowDomain(email, field('domain'), true)
+        break
+      case 'disallow-domain':
+        r = await admin.allowDomain(email, field('domain'), false)
+        break
+      default:
+        return send(400, 'Bad request')
+    }
+    if (r.status === 200) {
+      res.writeHead(303, { location: back, 'cache-control': 'no-store' })
+      return res.end()
+    }
+    // Show a short error on the page rather than silently ignoring it, with
+    // authd's status (403 for a non-admin, 400 for bad input, 5xx on failure).
+    const code = r.status === 403 ? 403 : r.status >= 500 ? 503 : 400
+    return usersPage(req, res, { ...r.body, error: `Could not save: ${r.body?.error ?? r.status}` }, cfg.tailnetUser?.roleOf?.(email), code)
+  }
+  if (req.method !== 'GET') return send(405, 'Method not allowed')
+  const listed = await admin.list(email)
+  if (listed.status === 403) return send(403, 'Forbidden: admins only.')
+  if (listed.status !== 200) return statusPage(req, res, 'failed')
+  return usersPage(req, res, listed.body, cfg.tailnetUser?.roleOf?.(email))
 }
 
 function notFound(res) {
@@ -1570,6 +1696,8 @@ export function start(cfg = config()) {
     const client = authdClient(cfg)
     cfg = { ...cfg, tailnetUser: client, publicUser: client.publicUser }
   }
+  // Admin API (G5): only exists in platform mode, where authd holds the users.
+  const admin = cfg.authMode === 'platform' ? adminClient(cfg) : undefined
   const server = http.createServer()
   // Which entrance a request came through: the listener it reached, never a header.
   const tailnetServer = cfg.authMode === 'platform' ? http.createServer() : undefined
@@ -1618,10 +1746,14 @@ export function start(cfg = config()) {
     }
     // Our pages: never DSH's. Only in per-person mode.
     const ours = path === '/m' || path.startsWith('/m/')
+    const role = cfg.tailnetUser?.roleOf?.(email) ?? null
+    // Admin page needs authd (platform mode), not userd. Authd re-checks the
+    // actor's role on every call, so the gate's cached role is only for UI.
+    if (admin && path === ADMIN_PATH) return handleAdmin(req, res, email, cfg, admin)
     if (ours && !multi) return notFound(res)
     if (ours && (path === '/m' || path === '/m/')) {
       if (req.method !== 'GET') return notFound(res)
-      return manageIndex(req, res)
+      return manageIndex(req, res, role)
     }
     if (multi && req.method === 'GET' && path === '/m/conversations') {
       let list

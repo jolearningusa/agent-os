@@ -19,6 +19,8 @@ services:
     environment:
       AUTH_ALLOWED_DOMAINS: ${AUTH_ALLOWED_DOMAINS:-jolearning.com}
       AUTH_ADMIN_EMAILS: ${GATE_ALLOWED_LOGINS:-}
+  session-postgres:
+    profiles: !override ["multiuser"]
   session-db-init:
     profiles: !override ["multiuser"]
     environment:

@@ -233,15 +233,18 @@ retrieve their own permitted message text and cannot retrieve the other's,
 and that test secrets in excluded or redacted payloads never reach API
 responses, database rows, or operational logs.
 
-**Slice T1b (staging integration).** Define the indexer and its database
-provisioning job in the platform Compose. The staging overlay enables both
-with the multiuser profile. The production deployment keeps them disabled.
-Use the existing staging Postgres instance with a separate
-`agentos_sessions` database and `session_indexer` role. The provisioning job
-creates the database and role on an existing or empty Postgres volume. The
-indexer runs with the application role. It never receives the Postgres
-administrator or `authd` credentials. Both its port and Postgres remain
-unpublished.
+**Slice T1b (staging integration).** Define the indexer, its dedicated
+`session-postgres` instance and the database provisioning job in the platform
+Compose. The staging overlay enables all three with the multiuser profile. The
+production deployment keeps them disabled. Use a **separate Postgres
+instance** with its own `session-pg-data` volume, admin password and internal
+`session-db` network; `agentos_sessions` is its only database and
+`session_indexer` its only application role (user decision, 2026-12-20).
+authd's login database (`postgres`, `agentos_auth`, role `authd`) stays on the
+other instance. The provisioning job creates the database and role on an
+existing or empty session Postgres volume. The indexer runs with the
+application role. It never receives either Postgres administrator password or
+`authd` credentials. Neither its port nor either Postgres is published.
 
 An operator enrolls the stable platform IDs of two synthetic test accounts
 in the staging session-index owner file and assigns each a separate API
@@ -253,12 +256,13 @@ continues to use the existing personal list, which reads from disk.
 For staging acceptance, create a marked session on each account and keep an
 unmarked session as a negative case. Compare each account's session ID and
 human-message count with its own `/m/conversations` results. Stop staging
-Postgres, append a complete synthetic test event to a registered source log
-while the database is down, and start Postgres. Verify the indexer catches
-up exactly once, and check that neither test owner can query the other's
-session. Use the staging Postgres instance only. Its login service also
-depends on that database, so accept a brief staging login outage during this
-test and verify login and personal-list access after recovery.
+`session-postgres`, append a complete synthetic test event to a registered
+source log while the database is down, and start `session-postgres`. Verify
+the indexer catches up exactly once, and check that neither test owner can
+query the other's session. Use that instance only. authd's login database is
+a separate instance, so **no login outage is expected**: verify sign-in and
+personal-list access while the session database is down, and again after
+recovery.
 
 To pause ingestion, stop the staging indexer with the same Compose overlay.
 Its derived rows and the original logs remain available for recovery. A
@@ -384,7 +388,8 @@ appears raw in the local session log, which stays inside the control plane.
 
 Added to the compose file from the DSH compose work. Any published host
 ports bind `127.0.0.1`. The session database pilot publishes neither its API
-nor its database port.
+nor its database port; the session index uses its own Postgres instance,
+separate from the login database.
 
 | Service | Image | Networks | Volumes | Notes |
 |---|---|---|---|---|
@@ -393,9 +398,10 @@ nor its database port.
 | `sandbox-*` | `agentos/sandbox` | `sandbox-net` (internal) | `workspaces` subpath | Created by `sandboxd`, not by compose. |
 | `egress-proxy` | `agentos/egress-proxy` | `sandbox-net`, `public` | policy file, vault | Allow-list, credential injection. |
 | `privacy-gateway` | `agentos/privacy-gateway` | `control`, `public` | vault | Holds model API key. |
-| `postgres` | `postgres:17` | `control` | `pg-data` | Sessions index, shares, token vault. |
+| `postgres` | `postgres:17` | `control` | `pg-data` | Login database (`agentos_auth`), shares, token vault. |
+| `session-postgres` | `postgres:17` | `session-db` (internal) | `session-pg-data` | Session index only (`agentos_sessions`). Separate instance, volume and admin credentials. |
 | `minio` | `minio/minio` | `control` | `artifacts` | Artifacts, snapshots. |
-| `session-indexer` | `agentos/session-indexer` | `control` | Per-owner DSH homes (read-only) | Enabled by the staging overlay. Imports marked test sessions into its own database and serves an internal session API. |
+| `session-indexer` | `agentos/session-indexer` | `session-db` | Per-owner DSH homes (read-only) | Enabled by the staging overlay. Imports marked test sessions into its own database and serves an internal session API. |
 | `share-relay` | `agentos/share-relay` | `control`, `public` | — | Only service reachable by other people. |
 
 ## Where DSH needs patches

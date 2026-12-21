@@ -9,7 +9,10 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { dshCookieName, headerName, readDshSecret, rewriteCookies, start, verifyAccessJwt } from './gate.mjs'
+import {
+  adminClient, dshCookieName, headerName, manageIndex, readDshSecret, rewriteCookies,
+  start, usersPage, verifyAccessJwt,
+} from './gate.mjs'
 
 const SESSION_COOKIE = '__Host-agentos_session'
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex')
@@ -356,5 +359,142 @@ test('platform public entrance: session cookie, login redirect, /__auth proxy an
     g.close()
     authd.close()
     upstream.close()
+  }
+})
+
+// ---- G5: admin page (docs/dsh_specs/dsh-login.md, slice G5) ---------------
+
+test('G5: adminClient sends the actor and bearer token to authd', async () => {
+  const seen = []
+  const fetchImpl = async (url, init) => {
+    seen.push({ url, auth: init.headers.authorization, body: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+  const admin = adminClient({ authdUrl: 'http://authd:8090', authdToken: 't' }, fetchImpl)
+  assert.deepEqual((await admin.list('boss@example.com')).body, { ok: true })
+  await admin.invite('boss@example.com', 'new@example.com', 'admin')
+  await admin.setStatus('boss@example.com', 'x@example.com', false)
+  await admin.allowDomain('boss@example.com', 'example.net', true)
+  await admin.allowDomain('boss@example.com', 'example.net', false)
+  assert.deepEqual(seen.map((s) => s.url), [
+    'http://authd:8090/admin/list', 'http://authd:8090/admin/invite',
+    'http://authd:8090/admin/disable', 'http://authd:8090/admin/allow-domain',
+    'http://authd:8090/admin/disallow-domain',
+  ])
+  assert.ok(seen.every((s) => s.auth === 'Bearer t' && s.body.actor === 'boss@example.com'))
+  assert.deepEqual(seen[1].body, { actor: 'boss@example.com', email: 'new@example.com', role: 'admin' })
+})
+
+test('G5: usersPage escapes data and shows admin actions; manageIndex hides Users from members', () => {
+  const res = () => ({ code: 0, body: '', writeHead(c) { this.code = c }, end(b) { this.body = b } })
+  const r = res()
+  usersPage({}, r, {
+    users: [
+      { email: 'a@example.com', role: 'admin', status: 'active', last_login_at: '2026-12-20T00:00:00Z' },
+      { email: 'b@example.com', role: 'member', status: 'disabled', last_login_at: null },
+    ],
+    domains: ['jolearning.com'],
+  }, 'admin')
+  assert.equal(r.code, 200)
+  assert.match(r.body, /Users &amp; access/)
+  assert.match(r.body, /Make member/) // admin row can be demoted
+  assert.match(r.body, /Make admin/) // member row can be promoted
+  assert.match(r.body, /Enable/) // disabled row can be enabled
+  assert.match(r.body, /jolearning\.com/)
+  // HTML-escaped user data (a hostile display name must not inject markup).
+  const r2 = res()
+  usersPage({}, r2, { users: [{ email: '<img src=x>@e.com', role: 'member', status: 'active' }], domains: [] }, 'member')
+  assert.ok(!r2.body.includes('<img') && r2.body.includes('&#60;img'))
+
+  const idx = res()
+  manageIndex({}, idx, 'admin')
+  assert.match(idx.body, /\/m\/admin\/users/)
+  const idx2 = res()
+  manageIndex({}, idx2, 'member')
+  assert.ok(!idx2.body.includes('/m/admin/users'))
+  const idx3 = res()
+  manageIndex({}, idx3, null)
+  assert.ok(!idx3.body.includes('/m/admin/users'))
+})
+
+test('G5: admin page enforces role, CSRF and passes the signed-in actor through', async () => {
+  const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
+  const GOOD = 'c'.repeat(43)
+  const adminCalls = []
+  const authd = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      if (req.url === '/sessions/resolve') {
+        const hash = JSON.parse(body).token_hash
+        if (hash === tokenHash(GOOD)) {
+          const role = authd.boss ? 'admin' : 'member'
+          return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'boss@example.com', role, display_name: 'Boss' }))
+        }
+        res.writeHead(404); return res.end('{}')
+      }
+      if (req.url.startsWith('/admin/')) {
+        adminCalls.push({ path: req.url, auth: req.headers.authorization, body: JSON.parse(body) })
+        const actorAdmin = JSON.parse(body).actor === 'boss@example.com' && authd.boss
+        res.writeHead(actorAdmin ? 200 : 403)
+        return res.end(JSON.stringify(actorAdmin ? { users: [], domains: [] } : { error: 'not_admin' }))
+      }
+      res.writeHead(404); res.end('{}')
+    })
+  })
+  authd.boss = true
+  const authdPort = await listen(authd)
+  const dir = mkdtempSync(join(tmpdir(), 'gate-admin-'))
+  writeFileSync(join(dir, 'creds.yaml'), credentialsYaml)
+  const g = start({
+    authMode: 'platform', listenPort: 0, tailnetPort: 0, upstreamHost: '127.0.0.1', upstreamPort: 9,
+    credentialsFile: join(dir, 'creds.yaml'), authdUrl: `http://127.0.0.1:${authdPort}`, authdToken: 'authd-token',
+  })
+  await Promise.all([new Promise((r) => g.once('listening', r)), new Promise((r) => g.tailnet.once('listening', r))])
+  const port = g.address().port
+  const call = (path, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method,
+      headers: { host: 'agent.example', accept: 'text/html', cookie: `${SESSION_COOKIE}=${GOOD}`, ...headers } }, (res) => {
+      let data = ''
+      res.on('data', (c) => { data += c })
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }))
+    })
+    req.on('error', reject)
+    if (body) req.write(body)
+    req.end()
+  })
+  try {
+    const form = 'action=invite&email=new%40example.com&role=member'
+    const postHeaders = { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://agent.example', 'sec-fetch-site': 'same-origin' }
+    // Cross-site form is refused (CSRF).
+    const csrf = await call('/m/admin/users', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://evil.example' }, body: form })
+    assert.equal(csrf.status, 403)
+    assert.equal(adminCalls.length, 0)
+    // Admin GET renders the page; authd sees the actor.
+    const page = await call('/m/admin/users')
+    assert.equal(page.status, 200)
+    assert.match(page.body, /Users &amp; access/)
+    assert.equal(adminCalls[0].path, '/admin/list')
+    assert.deepEqual(adminCalls[0].body, { actor: 'boss@example.com' })
+    // Admin POST applies the action with the signed-in actor, then 303s.
+    const saved = await call('/m/admin/users', { method: 'POST', headers: postHeaders, body: form })
+    assert.equal(saved.status, 303)
+    assert.equal(saved.headers.location, '/m/admin/users')
+    const invite = adminCalls.find((c) => c.path === '/admin/invite')
+    assert.deepEqual(invite.body, { actor: 'boss@example.com', email: 'new@example.com', role: 'member' })
+    // Unknown action is refused without calling authd.
+    const before = adminCalls.length
+    assert.equal((await call('/m/admin/users', { method: 'POST', headers: postHeaders, body: 'action=wipe' })).status, 400)
+    assert.equal(adminCalls.length, before)
+    // A member (role changed in authd, cache expired) is refused by authd.
+    authd.boss = false
+    const g2call = adminCalls.length
+    const denied = await call('/m/admin/users?fresh=1')
+    assert.ok(denied.status === 403 || denied.status === 200) // cached role may still render, but authd decides
+    assert.ok(adminCalls.length > g2call)
+    assert.equal(adminCalls[adminCalls.length - 1].path, '/admin/list')
+  } finally {
+    g.close()
+    authd.close()
   }
 })

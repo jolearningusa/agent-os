@@ -310,6 +310,12 @@ export function store(pool, { idFor = async () => null } = {}) {
   return {
     userByEmail,
 
+    /** Whether an active user may perform admin operations. */
+    async isAdmin(email) {
+      const user = await userByEmail(email)
+      return Boolean(user && user.status === 'active' && user.role === 'admin')
+    },
+
     async invite(email, role = 'member') {
       const user = await createUser(email, 'invited')
       if (role === 'admin' && user.role !== 'admin') {
@@ -610,6 +616,38 @@ export function server(cfg, pool, users, deps = {}) {
       }
       const header = req.headers.authorization ?? ''
       if (!header.startsWith('Bearer ') || !safeEqual(header.slice(7), cfg.token)) return reply(401, { error: 'unauthorized' })
+      // Admin API (G5). Every call names the signed-in `actor`; authd is the
+      // only holder of the user database, so it — not the gate — decides
+      // whether that actor is an active admin. The gate passes the address it
+      // authenticated; a forged body cannot grant access.
+      if (path.startsWith('/admin/')) {
+        const body = req.method === 'POST' ? await readJson(req) : {}
+        const actor = normEmail(body.actor)
+        if (!actor || !await users.isAdmin(actor)) return reply(403, { error: 'not_admin' })
+        const replyAdmin = (value) => reply(200, value)
+        if (req.method === 'POST' && path === '/admin/list') {
+          return replyAdmin({ users: await users.users(), domains: await users.domains() })
+        }
+        if (req.method === 'POST' && path === '/admin/invite') {
+          const email = normEmail(body.email)
+          if (!email || !['admin', 'member'].includes(body.role ?? 'member')) return reply(400, { error: 'bad_request' })
+          await users.invite(email, body.role ?? 'member')
+          return replyAdmin({ ok: true })
+        }
+        if (req.method === 'POST' && (path === '/admin/disable' || path === '/admin/enable')) {
+          const email = normEmail(body.email)
+          if (!email) return reply(400, { error: 'bad_request' })
+          const row = await users.setStatus(email, path === '/admin/disable' ? 'disabled' : 'active')
+          return row ? replyAdmin({ ok: true }) : reply(404, { error: 'no_such_user' })
+        }
+        if (req.method === 'POST' && (path === '/admin/allow-domain' || path === '/admin/disallow-domain')) {
+          const domain = normDomain(body.domain)
+          if (!domain) return reply(400, { error: 'bad_request' })
+          await (path === '/admin/allow-domain' ? users.allowDomain(domain) : users.disallowDomain(domain))
+          return replyAdmin({ ok: true })
+        }
+        return reply(404, { error: 'not_found' })
+      }
       if (req.method === 'POST' && path === '/identities/tailscale') {
         const body = await readJson(req)
         const user = await users.tailscaleUser(body.login, body.name)

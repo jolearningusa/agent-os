@@ -106,7 +106,7 @@ has_profile() {
 watched_services() {
   if has_profile multiuser; then
     echo userd model-proxy catalogd postgres authd
-    staging_over_tailscale && echo session-indexer
+    staging_over_tailscale && echo session-postgres session-indexer
     ollama_on && echo ollama
     has_profile tunnel && echo access-gate
     has_profile tunnel && live_over_tailscale && echo access-gate-tailscale
@@ -340,6 +340,9 @@ if has_profile multiuser; then
   set_env AUTHD_TOKEN "$(openssl rand -hex 32)"
   set_env PLATFORM_AUTHD_URL "http://authd:8090"
   if staging_over_tailscale; then
+    # The session index has its own Postgres instance, volume and admin
+    # password; the login database's POSTGRES_PASSWORD never reaches it.
+    set_env SESSION_POSTGRES_PASSWORD "$(openssl rand -hex 32)"
     set_env SESSION_INDEX_DB_PASSWORD "$(openssl rand -hex 32)"
     set_env SESSION_INDEX_OWNERS_FILE "$data/session-index-owners.json"
     index_owners=$(env_value SESSION_INDEX_OWNERS_FILE)

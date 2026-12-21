@@ -117,6 +117,16 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertNotIn("die \"COMPOSE_PROFILES has tunnel but $key", platform_block)
         self.assertIn("for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN", validation[validation.index("else", validation.index("if live_platform; then")):])
 
+    def test_staging_gives_the_session_database_its_own_secret(self):
+        # The session index has a separate Postgres instance; its admin
+        # password is never the login database's POSTGRES_PASSWORD.
+        self.assertIn(
+            'set_env SESSION_POSTGRES_PASSWORD "$(openssl rand -hex 32)"', self.text
+        )
+        self.assertIn(
+            "staging_over_tailscale && echo session-postgres session-indexer", self.text
+        )
+
     def test_live_platform_requires_admin_login_and_probes_tailnet(self):
         self.assertIn(
             'the live platform overlay needs GATE_ALLOWED_LOGINS', self.text

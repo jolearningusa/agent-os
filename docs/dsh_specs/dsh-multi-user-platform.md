@@ -96,7 +96,7 @@ Non-goals:
                  dsh-home-<user>/sessions (JSONL)
                         │ read-only
                         ▼
-                 session-indexer ─► postgres (sessions, users, teams)
+                 session-indexer ─► session-postgres (session index, separate instance)
                                 ─► minio (artifacts, workspace snapshots)
 ```
 
@@ -284,7 +284,8 @@ Multi-user changes:
 
 | Data | Where | Backup |
 |---|---|---|
-| Users, teams, gateway sessions, session index, shares | `postgres` volume `pg-data` | Nightly `pg_dump` copied off the host (zhao5's `backup-production.sh` pattern) |
+| Users, teams, gateway sessions, shares | `postgres` volume `pg-data` | Nightly `pg_dump` copied off the host (zhao5's `backup-production.sh` pattern) |
+| Session index (imported conversations) | `session-postgres` volume `session-pg-data` | Nightly `pg_dump` copied off the host; separate instance, so index downtime never stops sign-in |
 | Chat history (source of truth) | `dsh-home-<user_id>` | Nightly snapshot to MinIO, copied off the host |
 | Files the agent works on | `ws-<user_id>` | Nightly `tar.zst` to MinIO `agentos-workspaces/<user_id>/`, keep 7 |
 | Artifacts | MinIO `agentos-artifacts` | Mirrored off the host weekly (for example to the Mac or a cloud bucket) |
