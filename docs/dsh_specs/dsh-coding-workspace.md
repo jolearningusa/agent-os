@@ -417,7 +417,9 @@ has a **People** card. Access is set per platform:
   Connect, the connector calls `GET /user` and
   `GET /user/memberships/orgs/<org>` with the person's own token; a login that
   is not an active member is refused (`403 github-app/not-org-member`) and
-  the grant is dropped from DSH's credential store. Needs the connector
+  the grant is dropped from DSH's credential store. Private org membership is only
+  visible with the organization permission Members: read, so the manifest
+  asks for it. Needs the connector
   option `requireOrgMember` (llm-agents GA4 follow-up).
 - **Changes:** adding a person takes effect on their next DSH start; the page
   offers **Apply now**, which restarts that person's DSH (open turns are
@@ -451,7 +453,8 @@ never calls them, so a tailnet-only address works):
   "default_events": [],
   "default_permissions": {
     "contents": "write", "pull_requests": "write", "metadata": "read",
-    "checks": "read", "actions": "read", "statuses": "read"
+    "checks": "read", "actions": "read", "statuses": "read",
+    "members": "read"
   }
 }
 ```
