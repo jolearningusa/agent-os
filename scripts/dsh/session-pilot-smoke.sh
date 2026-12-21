@@ -3,12 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=pilot
 compose_files=(-f compose.session-pilot.yaml)
+db_service=postgres
 services=(postgres session-indexer)
 database=session_pilot
 if [[ ${1:-} == --staging ]]; then
   mode=staging
   compose_files=(-f compose.yaml -f compose.staging.yaml --profile multiuser)
-  services=(session-indexer)
+  # Two Postgres instances: `postgres` is authd's login database, only
+  # `session-postgres` holds the imported conversation index.
+  db_service=session-postgres
+  services=(postgres session-postgres session-db-init session-indexer)
   database=agentos_sessions
 elif (( $# )); then
   echo "usage: $0 [--staging]" >&2
@@ -24,7 +28,8 @@ export STACK="$project" PLATFORM_USERS_DIR="$SESSION_PILOT_INPUT"
 export SESSION_INDEX_OWNERS_FILE="$SESSION_PILOT_OWNERS" OLLAMA_REPLICAS=0
 if [[ $mode == staging ]]; then
   export POSTGRES_PASSWORD="$(openssl rand -hex 32)" AUTHD_DB_PASSWORD="$(openssl rand -hex 32)"
-  export SESSION_INDEX_DB_PASSWORD="$(openssl rand -hex 32)" LIVE_NETWORK="$project-unused-live"
+  export SESSION_POSTGRES_PASSWORD="$(openssl rand -hex 32)" \
+    SESSION_INDEX_DB_PASSWORD="$(openssl rand -hex 32)" LIVE_NETWORK="$project-unused-live"
 fi
 
 pilot() {
@@ -63,8 +68,9 @@ verify() {
 
 fixture seed
 if [[ $mode == staging ]]; then
-  # Start the platform database first, then provision the index on the existing volume.
-  pilot up -d --wait postgres
+  # Start the session database first, then provision the index on its existing
+  # volume (bootstrap.sh handles both new and existing volumes).
+  pilot up -d --wait session-postgres
 fi
 pilot up --build -d "${services[@]}"
 verify history
@@ -80,17 +86,21 @@ fixture offline
 pilot start session-indexer
 verify restart
 
-pilot stop postgres
+pilot stop "$db_service"
 fixture databaseOffline
 verify databaseUnavailable
-pilot start postgres
+pilot start "$db_service"
 verify databaseRestart
 
 if [[ $mode == staging ]]; then verify parity; fi
 verify privacy
 
+db_sql() {
+  pilot exec -T "$1" psql -XAt --username postgres --dbname "${2:-postgres}" \
+    --set ON_ERROR_STOP=1 -c "$3"
+}
 sql() {
-  pilot exec -T postgres psql -XAt --username postgres --dbname "$database" --set ON_ERROR_STOP=1 -c "$1"
+  db_sql "$db_service" "$database" "$1"
 }
 if [[ $(sql "SELECT count(*) FROM session_pilot.sessions") != 4 ]]; then
   echo "Unexpected session row count" >&2
@@ -107,12 +117,15 @@ if grep -Eq 'tok_|@example.invalid|hidden-thought|tool-secret|unmarked-body' "$r
 fi
 echo "PASS privacy: 4 database sessions, zero seeded secret markers in stored messages or service logs"
 if [[ $mode == staging ]]; then
-  if [[ $(sql "SELECT has_database_privilege('session_indexer', 'agentos_auth', 'CONNECT')") != f ||
-        $(sql "SELECT has_database_privilege('authd', 'agentos_sessions', 'CONNECT')") != f ]]; then
-    echo "Database roles can cross the service boundary" >&2
+  # Separate instances: neither has the other's role or database at all.
+  if [[ $(db_sql session-postgres postgres "SELECT count(*) FROM pg_roles WHERE rolname='authd'") != 0 ||
+        $(db_sql session-postgres postgres "SELECT count(*) FROM pg_database WHERE datname='agentos_auth'") != 0 ||
+        $(db_sql postgres postgres "SELECT count(*) FROM pg_roles WHERE rolname='session_indexer'") != 0 ||
+        $(db_sql postgres postgres "SELECT count(*) FROM pg_database WHERE datname='agentos_sessions'") != 0 ]]; then
+    echo "Session and login databases are not separated" >&2
     exit 1
   fi
-  echo "PASS database roles: authd and session_indexer cannot connect to each other's databases"
+  echo "PASS separation: two Postgres instances, no shared roles or databases"
 fi
 
 old_cursor=$(verify cursorBefore)

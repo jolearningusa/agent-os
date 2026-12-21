@@ -112,10 +112,14 @@ only reachable from the owner's tailnet.
 
 ## Session indexing
 
-The staging multiuser stack starts `session-indexer` and its one-shot database
-provisioning job from the platform Compose. The indexer shares staging's
-Postgres instance with `authd`, using the separate `agentos_sessions` database
-and role. The owner allowlist starts empty. See the
+The staging multiuser stack starts `session-postgres`, its one-shot database
+provisioning job and `session-indexer` from the platform Compose. The indexer
+does **not** share authd's Postgres: `session-postgres` is a second instance
+with its own `session-pg-data` volume, `SESSION_POSTGRES_PASSWORD` admin
+password, internal `session-db` network, `agentos_sessions` database and
+`session_indexer` role. Neither database publishes a port; the indexer gets
+only the application password, never an admin one. The owner allowlist starts
+empty. See the
 [session store spec](dsh-sandboxes-sharing-security.md#component-2-shared-session-and-artifact-store)
 for the isolation and recovery acceptance criteria.
 
@@ -134,12 +138,14 @@ Ask each test account to send a first message beginning with `[synthetic]`.
 Check the same ID and prompt count in the private index API and that
 account's `/m/conversations`. Record only the test results, with no tokens
 or session text. To exercise database downtime, use `docker compose stop
-postgres` in the staging checkout, append a synthetic event to a dedicated
-test fixture log with no active DSH writer, and run `docker compose start
-postgres`. Verify the
-session count catches up once and both users can sign in again. The
-standalone check `bash scripts/dsh/session-pilot-smoke.sh --staging`
-exercises this database and filesystem layout in a temporary project.
+session-postgres` in the staging checkout, append a synthetic event to a
+dedicated test fixture log with no active DSH writer, and run `docker compose
+start session-postgres`. Verify the session count catches up once **and that
+both users can still sign in while the session database is down**: authd's
+`postgres` is a separate instance and stays up. That uninterrupted sign-in
+is the point of the separation. The standalone check
+`bash scripts/dsh/session-pilot-smoke.sh --staging` exercises this database
+and filesystem layout in a temporary project.
 
 ## Interfaces
 

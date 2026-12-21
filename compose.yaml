@@ -274,9 +274,9 @@ services:
     logging: *default-logging
 
   # ---- login (docs/dsh_specs/dsh-login.md) ----------------------------------
-  # One Postgres for the platform; each service gets its own database and
-  # role (authd: agentos_auth). No published port: admins use
-  # `docker compose exec postgres psql -U postgres`.
+  # Login database only (authd: agentos_auth, role authd). The session index
+  # has its own instance, session-postgres, further down. No published port:
+  # admins use `docker compose exec postgres psql -U postgres`.
   postgres:
     image: postgres:17
     profiles: ["multiuser"]
@@ -346,25 +346,49 @@ services:
       start_period: 10s
     logging: *default-logging
 
+  # Session index and login data stay on separate Postgres instances: the
+  # platform's `postgres` holds agentos_auth (users, identities, sessions),
+  # this one holds agentos_sessions (imported conversation index). Different
+  # volume, admin password, network and roles; neither port is published.
   # The staging overlay enables these for its multiuser project.
+  session-postgres:
+    image: postgres:17
+    profiles: ["session-index"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${SESSION_POSTGRES_PASSWORD:-}
+    volumes:
+      - session-pg-data:/var/lib/postgresql/data
+    security_opt:
+      - no-new-privileges:true
+    networks: [session-db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    stop_grace_period: 30s
+    logging: *default-logging
+
   session-db-init:
     image: postgres:17
     profiles: ["session-index"]
     entrypoint: ["/bin/sh", "/opt/session-db/bootstrap.sh"]
     environment:
-      PGHOST: postgres
+      PGHOST: session-postgres
       PGUSER: postgres
-      PGPASSWORD: ${POSTGRES_PASSWORD:-}
+      PGPASSWORD: ${SESSION_POSTGRES_PASSWORD:-}
       SESSION_INDEX_DB_PASSWORD: ${SESSION_INDEX_DB_PASSWORD:-}
     volumes:
       - ./docker/session-indexer/bootstrap.sh:/opt/session-db/bootstrap.sh:ro
     depends_on:
-      postgres:
+      session-postgres:
         condition: service_healthy
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    networks: [agent-os]
+    networks: [session-db]
     logging: *default-logging
 
   session-indexer:
@@ -376,7 +400,7 @@ services:
     restart: unless-stopped
     user: "1000:1000"
     environment:
-      PGHOST: postgres
+      PGHOST: session-postgres
       PGDATABASE: agentos_sessions
       PGUSER: session_indexer
       PGPASSWORD: ${SESSION_INDEX_DB_PASSWORD:-}
@@ -384,14 +408,14 @@ services:
       - ${PLATFORM_USERS_DIR:-/var/lib/agent-os/users}:/homes:ro
       - ${SESSION_INDEX_OWNERS_FILE:-./docker/session-indexer/empty-owners.json}:/run/secrets/owners:ro
     depends_on:
-      postgres:
+      session-postgres:
         condition: service_healthy
       session-db-init:
         condition: service_completed_successfully
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    networks: [agent-os]
+    networks: [session-db]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 10s
@@ -458,7 +482,13 @@ services:
 networks:
   agent-os:
     name: ${STACK:-agent-os}
+  # Only the session index and its database can reach each other. Nothing on
+  # this network can reach the login database or the public edge.
+  session-db:
+    name: ${STACK:-agent-os}-session-db
+    internal: true
 
 volumes:
   ollama-models:
   pg-data:
+  session-pg-data:

@@ -1,6 +1,6 @@
 # Our own login: Google, Tailscale and a user database
 
-Status: Draft (G1 + G2 + G5 implemented; G3 + G4 config ready, owner deploys) · Owner: Claude (thread "Design Google login for agent-os") ·
+Status: Draft (G1 + G2 + G5 implemented; G3 + G4 config ready, owner deploys; session index on its own Postgres) · Owner: Claude (thread "Design Google login for agent-os") ·
 Related: [Deploy DSH to a home server](dsh-server-deploy.md) (our own login
 after G4), [One DSH per person](dsh-per-user.md) (`userd`, registry),
 [Staging copy of the platform](dsh-staging.md) (tailnet entrance),
@@ -51,7 +51,7 @@ and both mapped to one user record in Postgres.
 | DSH login | `vendor/dsh` (`browser-auth.ts`) | Single owner: a launch-token link, then a v1 browser-session cookie signed with the secret in `<DSH home>/.credentials.yaml`. No OIDC. |
 | access-gate | `docker/access-gate/gate.mjs` | `GATE_AUTH=access`: verifies the Cloudflare Access JWT; `GATE_AUTH=tailscale`: trusts `Tailscale-User-Login`. Then replaces DSH cookies with one it signs, sets `X-Agent-OS-User`, and (per-person mode) asks `userd` for the person's container. |
 | Users | `userd` `users/registry.json` | Email to id (`u` + 12 base32). `PLATFORM_ALLOWED_EMAILS` can narrow who gets a workspace. |
-| Postgres | [PR 125](https://github.com/jolearningusa/agent-os/pull/125) (open) | Standalone pilot (`compose.session-pilot.yaml`) for the session index; not in `compose.yaml`. |
+| Postgres | [PR 125](https://github.com/jolearningusa/agent-os/pull/125) | Standalone pilot (`compose.session-pilot.yaml`) for the session index; later integrated with the platform on a dedicated `session-postgres` instance. |
 | zhao5 Google login | `jolearningusa/zhao5` | Authorization code + PKCE + nonce, HMAC-signed short-lived state, `prompt=select_account`, `return_to` sanitized, `identity_accounts` keyed by provider + subject, `auth_sessions` storing only a token hash. |
 
 ## Scope and non-goals
@@ -60,10 +60,13 @@ In scope: a new `authd` service and a shared `postgres` service; a Google
 sign-in flow; a session cookie; the gate's two entrances; an invite list;
 logout; importing today's registry so ids do not change.
 
-Not in scope: other providers, team management, the session index tables (PR
-125's work moves into the same Postgres instance, in its own database). An
-admin CLI came first; the `/m/admin/users` page (G5) now covers the same
-invite / role / domain operations in the browser.
+Not in scope: other providers, team management, the session index tables. PR
+125's indexer keeps its own Postgres instance (`session-postgres`, database
+`agentos_sessions`, role `session_indexer`) with its own volume, credentials
+and internal network — the login database is never shared with imported
+conversation data (user decision, 2026-12-20). An admin CLI came first; the
+`/m/admin/users` page (G5) now covers the same invite / role / domain
+operations in the browser.
 
 ## Architecture
 
@@ -86,9 +89,14 @@ authd ─► postgres (database agentos_auth, role authd)
   and, for every other request, asks `authd` who the session belongs to
   (cached for 60 seconds per session hash).
 - **`postgres`** (`postgres:17`, `multiuser` profile, volume `pg-data`, no
-  published port). One instance for the platform; each service gets its own
-  database and role. The session indexer joins later with
-  `agentos_sessions`.
+  published port). Holds only `agentos_auth` for `authd`; nobody else
+  connects to it.
+- **`session-postgres`** (`postgres:17`, `session-index` profile, volume
+  `session-pg-data`, internal `session-db` network, its own admin password).
+  Holds only `agentos_sessions` for the session indexer. A second instance,
+  not a second database on `postgres`: the two share no volume, network,
+  role or credential. Both are unpublished. The staging overlay enables it;
+  live does not.
 - **`userd`** is unchanged in the first slices: the gate still sends it the
   person's email. `authd` reuses the registry's ids so folders and containers
   keep their names.
@@ -349,9 +357,12 @@ real Google account and screenshots of the login page.
    are removed in a later cleanup PR once the owner confirms the cutover.
 5. **G5**: `/m/admin/users` page. As built: an admin-only page in the gate
    backed by authd's HTTP admin API, with the actor's role re-checked by authd
-   on every call (see "As built (G5)"). The session indexer already moved into
-   the same Postgres instance in PR 125 (`agentos_sessions`, its own database).
-   A `/m/admin/users` smoke test and the authd admin API tests run offline.
+   on every call (see "As built (G5)"). As built (data separation, user
+   decision 2026-12-20): the PR 125 session indexer stays on its own
+   `session-postgres` instance instead of joining authd's `postgres`;
+   `agentos_sessions`, its role, volume, network and admin password are all
+   separate. A `/m/admin/users` smoke test and the authd admin API tests run
+   offline.
 
 Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
 (staging), or deploy the previous `--ref` with `compose.tailscale.yaml`;

@@ -129,23 +129,47 @@ class ComposeNamesTest(unittest.TestCase):
                 list(svc[name]['networks']), ['agent-os'], f'{name} stays off the live network'
             )
 
-    def test_session_indexer_only_starts_in_staging(self):
+    def test_session_index_has_its_own_postgres(self):
         live = self.config()
-        self.assertNotIn('session-indexer', live['services'])
-        self.assertNotIn('session-db-init', live['services'])
+        for name in ('session-indexer', 'session-db-init', 'session-postgres'):
+            self.assertNotIn(name, live['services'])
         staging = self.config(
             overlay='compose.staging.yaml', STACK='agent-os-staging', OLLAMA_REPLICAS='0'
         )
         services = staging['services']
         indexer = services['session-indexer']
-        self.assertEqual(indexer['environment']['PGHOST'], services['authd']['environment']['PGHOST'])
+        session_pg = services['session-postgres']
+        # Two instances, not two databases on one: authd stays on `postgres`.
+        self.assertEqual(services['authd']['environment']['PGHOST'], 'postgres')
+        self.assertEqual(indexer['environment']['PGHOST'], 'session-postgres')
+        self.assertEqual(
+            services['session-db-init']['environment']['PGHOST'], 'session-postgres'
+        )
+        self.assertNotEqual(
+            indexer['environment']['PGHOST'], services['authd']['environment']['PGHOST']
+        )
+        self.assertEqual(
+            services['session-db-init']['depends_on']['session-postgres']['condition'],
+            'service_healthy',
+        )
+        self.assertEqual(
+            indexer['depends_on']['session-postgres']['condition'], 'service_healthy'
+        )
         self.assertEqual(indexer['environment']['PGDATABASE'], 'agentos_sessions')
         self.assertEqual(indexer['environment']['PGUSER'], 'session_indexer')
         self.assertEqual(indexer['environment']['SESSION_INDEX_MODE'], 'staging')
+        # Own volume and an internal network; neither database publishes a port.
+        self.assertEqual([v['source'] for v in session_pg['volumes']], ['session-pg-data'])
+        self.assertEqual(list(session_pg['networks']), ['session-db'])
+        self.assertEqual(list(indexer['networks']), ['session-db'])
+        self.assertEqual(list(services['postgres']['networks']), ['agent-os'])
+        self.assertTrue(staging['networks']['session-db']['internal'])
+        self.assertNotIn('ports', session_pg)
         self.assertNotIn('ports', indexer)
         self.assertNotIn('ports', services['postgres'])
-        self.assertNotIn('POSTGRES_PASSWORD', indexer['environment'])
-        self.assertNotIn('AUTHD_DB_PASSWORD', indexer['environment'])
+        # The indexer holds only its application password, never an admin one.
+        for key in ('POSTGRES_PASSWORD', 'AUTHD_DB_PASSWORD', 'SESSION_POSTGRES_PASSWORD'):
+            self.assertNotIn(key, indexer['environment'])
         self.assertTrue(all(mount['read_only'] for mount in indexer['volumes']))
         self.assertEqual(
             indexer['depends_on']['session-db-init']['condition'], 'service_completed_successfully'
