@@ -377,6 +377,15 @@ directly. Nobody copies an ID or a `.pem` by hand. The owner still clicks on
 github.com three times (create, enable device flow, install), because GitHub
 asks the org owner to confirm each of those itself.
 
+Prior art: Anthropic's [claude-code-action](https://github.com/anthropics/claude-code-action)
+(MIT) ships the same first half, a static page (`docs/create-app.html`) that
+POSTs `github-app-manifest.json` to GitHub. Its `redirect_url` points back to
+GitHub, so its users still download the `.pem` and install the App by hand.
+We reuse that form pattern; the callback, code exchange, storage and the
+device-flow and install checks below are ours. Claude Code's
+`/install-github-app` installs Anthropic's own Claude App, whose Client ID
+and key we cannot have, so it does not apply.
+
 **Page:** `/m/admin/github`, listed on `/m/` only for people whose authd role
 is `admin`; `userd` answers `403` to everyone else. It shows the stack
 (`agent-os` or `agent-os-staging`) and one card with three steps, each with
