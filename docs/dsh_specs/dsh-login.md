@@ -1,6 +1,6 @@
 # Our own login: Google, Tailscale and a user database
 
-Status: Draft (G1 + G2 implemented; G3 + G4 config ready, owner deploys) · Owner: Claude (thread "Design Google login for agent-os") ·
+Status: Draft (G1 + G2 + G5 implemented; G3 + G4 config ready, owner deploys) · Owner: Claude (thread "Design Google login for agent-os") ·
 Related: [Deploy DSH to a home server](dsh-server-deploy.md) (our own login
 after G4), [One DSH per person](dsh-per-user.md) (`userd`, registry),
 [Staging copy of the platform](dsh-staging.md) (tailnet entrance),
@@ -60,9 +60,10 @@ In scope: a new `authd` service and a shared `postgres` service; a Google
 sign-in flow; a session cookie; the gate's two entrances; an invite list;
 logout; importing today's registry so ids do not change.
 
-Not in scope: other providers, team management, admin web pages (a CLI first;
-a `/m/admin/users` page is a later slice), the session index tables (PR 125's
-work moves into the same Postgres instance later, in its own database).
+Not in scope: other providers, team management, the session index tables (PR
+125's work moves into the same Postgres instance, in its own database). An
+admin CLI came first; the `/m/admin/users` page (G5) now covers the same
+invite / role / domain operations in the browser.
 
 ## Architecture
 
@@ -209,6 +210,19 @@ invite|disable|enable <email>`, `list`, `domains`,
 `allow-domain|disallow-domain <domain>`. Start-up seeds (`AUTH_ALLOWED_DOMAINS`,
 `AUTH_INVITE_EMAILS`, `AUTH_ADMIN_EMAILS`) only add.
 
+As built (G5): the admin work is also a browser page, `/m/admin/users`, linked
+from the `/m/` index for admins only. The gate renders it and posts form
+changes to a new authd HTTP admin API: `POST /admin/list|invite|disable|enable|
+allow-domain|disallow-domain`. Every call carries the `actor` the gate
+authenticated, and authd — the only holder of the user table — re-checks that
+the actor is an active admin before any write, so a forged body cannot grant
+access. The gate sends only authenticated identities as `actor`, requires a
+same-origin form post (CSRF), caches the actor's role for the UI only, and
+never exposes the CLI or the database. The page lists people (role, status,
+last sign-in) with invite / promote / demote / disable / enable actions and
+the allowed-domain list with add / remove; changes take effect immediately.
+The CLI stays for break-glass use.
+
 Gate configuration: `GATE_AUTH=platform` enables the two entrances;
 `GATE_AUTH=access` and `tailscale` stay in the code for rollback until the
 owner completes step 4. New `.env` entries: `GOOGLE_CLIENT_ID`,
@@ -333,8 +347,11 @@ real Google account and screenshots of the login page.
    uses Google sign-in. The owner deletes the Access application and keeps the
    Google OAuth client in the dashboard. The code paths stay for rollback and
    are removed in a later cleanup PR once the owner confirms the cutover.
-5. **G5** (later): `/m/admin/users` page; the session indexer moves into the
-   same Postgres instance.
+5. **G5**: `/m/admin/users` page. As built: an admin-only page in the gate
+   backed by authd's HTTP admin API, with the actor's role re-checked by authd
+   on every call (see "As built (G5)"). The session indexer already moved into
+   the same Postgres instance in PR 125 (`agentos_sessions`, its own database).
+   A `/m/admin/users` smoke test and the authd admin API tests run offline.
 
 Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
 (staging), or deploy the previous `--ref` with `compose.tailscale.yaml`;

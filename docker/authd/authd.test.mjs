@@ -252,6 +252,58 @@ test('HTTP: bearer required, tailscale lookup, session resolve, health', { skip 
   }
 })
 
+test('G5: admin HTTP API checks the actor role and manages users and domains', { skip }, async () => {
+  const boss = await users.invite('boss@jolearning.com', 'admin')
+  const member = await users.invite('member@jolearning.com')
+  // A signed-in admin is active; the gate only sends actors it authenticated.
+  await users.setStatus('boss@jolearning.com', 'active')
+  await users.setStatus('member@jolearning.com', 'active')
+  assert.equal(boss.role, 'admin')
+  assert.equal(member.role, 'member')
+  const srv = server({ token: 'secret-token' }, pool, users)
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${srv.address().port}`
+  const call = (path, body, token = 'secret-token') => fetch(base + path, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  try {
+    // No actor / non-admin / bad token are all refused before any write.
+    assert.equal((await call('/admin/list', {})).status, 403)
+    assert.equal((await call('/admin/list', { actor: 'member@jolearning.com' })).status, 403)
+    assert.equal((await call('/admin/list', { actor: 'boss@jolearning.com' }, 'wrong')).status, 401)
+    const listed = await call('/admin/list', { actor: 'boss@jolearning.com' })
+    assert.equal(listed.status, 200)
+    const data = await listed.json()
+    assert.ok(Array.isArray(data.users) && data.users.some((u) => u.email === 'boss@jolearning.com'))
+    assert.ok(data.domains.includes('jolearning.com'))
+    // Invite with a normalizer-safe email and role.
+    const invited = await call('/admin/invite', { actor: 'boss@jolearning.com', email: ' New@Example.org ', role: 'member' })
+    assert.equal(invited.status, 200)
+    assert.equal((await users.userByEmail('new@example.org')).role, 'member')
+    assert.equal((await call('/admin/invite', { actor: 'boss@jolearning.com', email: 'x@y.com', role: 'root' })).status, 400)
+    // Disable revokes sessions; enable restores status.
+    assert.equal((await call('/admin/disable', { actor: 'boss@jolearning.com', email: 'new@example.org' })).status, 200)
+    assert.equal((await users.userByEmail('new@example.org')).status, 'disabled')
+    assert.equal((await call('/admin/enable', { actor: 'boss@jolearning.com', email: 'new@example.org' })).status, 200)
+    assert.equal((await users.userByEmail('new@example.org')).status, 'active')
+    assert.equal((await call('/admin/disable', { actor: 'boss@jolearning.com', email: 'ghost@x.com' })).status, 404)
+    // Domains: add then remove.
+    assert.equal((await call('/admin/allow-domain', { actor: 'boss@jolearning.com', domain: 'Example.net' })).status, 200)
+    assert.ok((await users.domains()).includes('example.net'))
+    assert.equal((await call('/admin/disallow-domain', { actor: 'boss@jolearning.com', domain: 'example.net' })).status, 200)
+    assert.ok(!(await users.domains()).includes('example.net'))
+    assert.equal((await call('/admin/allow-domain', { actor: 'boss@jolearning.com', domain: 'localhost' })).status, 400)
+    // A non-admin cannot write anything.
+    assert.equal((await call('/admin/invite', { actor: 'member@jolearning.com', email: 'z@y.com' })).status, 403)
+    assert.equal((await call('/admin/disable', { actor: 'member@jolearning.com', email: 'boss@jolearning.com' })).status, 403)
+    // Unknown admin route.
+    assert.equal((await call('/admin/wipe', { actor: 'boss@jolearning.com' })).status, 404)
+  } finally {
+    srv.close()
+  }
+})
+
 test('HTTP: database down answers 503 on health and lookups', { skip }, async () => {
   const dead = new pg.Pool({ host: socket(), port: 1, user: 'authd', database: 'agentos_auth', connectionTimeoutMillis: 500 })
   const srv = server({ token: 't' }, dead, store(dead))
