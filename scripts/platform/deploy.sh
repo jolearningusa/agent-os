@@ -94,6 +94,9 @@ live_platform() { case ":$(env_value COMPOSE_FILE):" in *:compose.platform.yaml:
 # for rollback by --ref. Do not enable both overlays at once.
 live_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.tailscale.yaml:*) return 0 ;; esac; return 1; }
 
+# CLOUDFLARED_REPLICAS=0: no Cloudflare Tunnel, the tailnet entrance only.
+tunnel_on() { [ "$(env_value CLOUDFLARED_REPLICAS)" != 0 ]; }
+
 # 0 on a second copy of the stack (staging): it runs no Ollama of its own.
 ollama_on() { [ "$(env_value OLLAMA_REPLICAS)" != 0 ]; }
 
@@ -290,6 +293,10 @@ if live_platform || live_over_tailscale; then
   # Both live entrances use authd; the owner's login is seeded as admin.
   [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "the live platform overlay needs GATE_ALLOWED_LOGINS (Tailscale logins made admin) in .env"
 fi
+if live_platform && ! tunnel_on; then
+  # Tailnet only: no tunnel, so no tunnel token and no Google client needed.
+  echo "Cloudflare Tunnel off (CLOUDFLARED_REPLICAS=0): tailnet entrance only"
+else
 case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
   *" tunnel "*)
     # Check the token's shape without printing it. A common mistake is the
@@ -314,6 +321,7 @@ case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
     fi
     ;;
 esac
+fi
 fi
 if [ "$multiuser" = 1 ]; then
   enable_multiuser

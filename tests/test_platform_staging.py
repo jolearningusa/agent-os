@@ -33,7 +33,7 @@ class ComposeNamesTest(unittest.TestCase):
         base = {
             k: v
             for k, v in os.environ.items()
-            if k not in ('STACK', 'OLLAMA_REPLICAS', 'COMPOSE_FILE')
+            if k not in ('STACK', 'OLLAMA_REPLICAS', 'COMPOSE_FILE', 'CLOUDFLARED_REPLICAS')
         }
         out = subprocess.run(
             [
@@ -138,7 +138,9 @@ class ComposeNamesTest(unittest.TestCase):
         )
         services = staging['services']
         indexer = services['session-indexer']
-        self.assertEqual(indexer['environment']['PGHOST'], services['authd']['environment']['PGHOST'])
+        self.assertEqual(
+            indexer['environment']['PGHOST'], services['authd']['environment']['PGHOST']
+        )
         self.assertEqual(indexer['environment']['PGDATABASE'], 'agentos_sessions')
         self.assertEqual(indexer['environment']['PGUSER'], 'session_indexer')
         self.assertEqual(indexer['environment']['SESSION_INDEX_MODE'], 'staging')
@@ -163,7 +165,9 @@ class ComposeNamesTest(unittest.TestCase):
             [('127.0.0.1', 8081, '3182')],
         )
         self.assertNotIn('access-gate-tailscale', svc)
-        self.assertIn('agent-os-access-gate:gateway', svc['userd']['environment']['USERD_ATTACH'].split())
+        self.assertIn(
+            'agent-os-access-gate:gateway', svc['userd']['environment']['USERD_ATTACH'].split()
+        )
         # authd seeds the domain and the owner's login as admin on live.
         self.assertEqual(svc['authd']['environment']['AUTH_ALLOWED_DOMAINS'], 'jolearning.com')
         self.assertEqual(svc['authd']['environment']['AUTH_ADMIN_EMAILS'], 'me@example.com')
@@ -181,6 +185,22 @@ class ComposeNamesTest(unittest.TestCase):
         self.assertEqual(
             [(p['host_ip'], p['target'], p['published']) for p in gate['ports']],
             [('127.0.0.1', 8081, '3199')],
+        )
+
+    def test_live_can_run_on_the_tailnet_entrance_only(self):
+        on = self.config(overlay='compose.platform.yaml', GATE_ALLOWED_LOGINS='me@example.com')
+        self.assertEqual(on['services']['cloudflared']['deploy']['replicas'], 1)
+        off = self.config(
+            overlay='compose.platform.yaml',
+            GATE_ALLOWED_LOGINS='me@example.com',
+            CLOUDFLARED_REPLICAS='0',
+        )
+        svc = off['services']
+        self.assertEqual(svc['cloudflared']['deploy']['replicas'], 0)
+        # The gate still runs, tailnet listener on the host loopback only.
+        self.assertEqual(
+            [(p['host_ip'], p['target']) for p in svc['access-gate']['ports']],
+            [('127.0.0.1', 8081)],
         )
 
 
@@ -268,6 +288,15 @@ class DeployTest(unittest.TestCase):
         )
         skip = text.index('if staging_over_tailscale; then')
         self.assertLess(skip, text.index('CLOUDFLARE_TUNNEL_TOKEN is empty'))
+
+    def test_tailnet_only_live_needs_no_tunnel_token_or_google_client(self):
+        text = DEPLOY.read_text(encoding='utf-8')
+        self.assertIn('tunnel_on() { [ "$(env_value CLOUDFLARED_REPLICAS)" != 0 ]; }', text)
+        skip = text.index('if live_platform && ! tunnel_on; then')
+        self.assertLess(skip, text.index('CLOUDFLARE_TUNNEL_TOKEN is empty'))
+        self.assertLess(skip, text.index('compose.platform.yaml with tunnel needs $key'))
+        # GATE_ALLOWED_LOGINS (the admin seed) is still checked before it.
+        self.assertLess(text.index('the live platform overlay needs GATE_ALLOWED_LOGINS'), skip)
 
 
 class ScriptsTest(unittest.TestCase):

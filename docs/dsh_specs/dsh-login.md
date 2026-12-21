@@ -336,6 +336,16 @@ real Google account and screenshots of the login page.
 5. **G5** (later): `/m/admin/users` page; the session indexer moves into the
    same Postgres instance.
 
+**Tailnet only (owner, 2026-12-21).** The owner chose to run live on the
+tailnet entrance alone for now and drop the Cloudflare entrance. With
+`compose.platform.yaml`, `CLOUDFLARED_REPLICAS=0` in `.env` runs no tunnel;
+`deploy.sh` then needs no `CLOUDFLARE_TUNNEL_TOKEN` and no Google client
+(`GOOGLE_*`, `AUTH_PUBLIC_URL`), only `GATE_ALLOWED_LOGINS`. The gate's public
+listener keeps running inside the network with nothing in front of it, and
+answers 503 on `/__auth/*` until Google is configured. People sign in with
+their Tailscale login (`@jolearning.com`, or an invite in authd). Turning
+the tunnel back on is `CLOUDFLARED_REPLICAS=1` plus the G2 Google settings.
+
 Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
 (staging), or deploy the previous `--ref` with `compose.tailscale.yaml`;
 `authd` and `postgres` can stay running unused. Turning Cloudflare Access back
