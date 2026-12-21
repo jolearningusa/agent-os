@@ -1,11 +1,11 @@
 // Coding bundles for coding workspaces (docs/dsh_specs/dsh-coding-workspace.md,
-// slice CW1).
+// slices CW1 and CW4).
 //
 // DSH has one config tree per container, not per workspace, so the coding rows
-// (LSP servers, worktrees and change requests, persistent terminals) are
-// rendered into one patch when at least one of the person's workspaces has
-// `kind: coding`. A person without one (AC-6) gets no file and the entrypoint
-// passes no `--patch`.
+// (LSP servers, worktrees and change requests, persistent terminals, GitHub
+// App connector) are rendered into one patch when at least one of the person's
+// workspaces has `kind: coding`. A person without one (AC-6) gets no file and
+// the entrypoint passes no `--patch`.
 //
 // The patch is plain YAML (no `!!js` tags): DSH's restricted parser rejects
 // tags and the terminal bundle's Windows shell list is the only default we
@@ -16,6 +16,44 @@ import { delimiter, join } from 'node:path'
 import { hostDirFor, readManifest, readRegistry } from './workspaces.mjs'
 
 export const CODING_PATCH_NAME = 'agent-os-coding.patch.yml'
+/** Documented placeholder until the operator sets a real public Client ID. */
+export const GITHUB_APP_CLIENT_ID_PLACEHOLDER = 'GITHUB_APP_CLIENT_ID'
+export const GITHUB_APP_PACKAGE = '@jolearningusa/dsh-github-app'
+export const GITHUB_CONNECTION_ID = 'agent-os'
+export const GITHUB_ACCOUNT_KEY = `${GITHUB_APP_PACKAGE}#${GITHUB_CONNECTION_ID}`
+export const GH_COMMAND = '/usr/local/bin/gh'
+
+const CLIENT_ID_RE = /^[A-Za-z0-9._-]{1,80}$/
+const SECRET_VALUE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bghs_[A-Za-z0-9_]+\b|\bghu_[A-Za-z0-9_]+\b|\bghp_[A-Za-z0-9_]+\b|\bghr_[A-Za-z0-9_]+\b/
+
+/**
+ * Public GitHub App Client ID for the rendered connection. Empty, the
+ * documented placeholder, or a value that looks like a secret falls back to
+ * the placeholder. The Client ID is public; this never writes a token.
+ */
+export function resolveGithubClientId(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (value === '' || value === GITHUB_APP_CLIENT_ID_PLACEHOLDER) return GITHUB_APP_CLIENT_ID_PLACEHOLDER
+  if (SECRET_VALUE.test(value) || !CLIENT_ID_RE.test(value)) return GITHUB_APP_CLIENT_ID_PLACEHOLDER
+  return value
+}
+
+/** The user-mode GitHub App connector row for Agent OS. */
+export function githubAppRow(clientId = GITHUB_APP_CLIENT_ID_PLACEHOLDER) {
+  return {
+    id: 'github-app',
+    name: GITHUB_APP_PACKAGE,
+    config: {
+      connections: [{
+        id: GITHUB_CONNECTION_ID,
+        host: 'github.com',
+        mode: 'user',
+        owners: ['*'],
+        clientId: resolveGithubClientId(clientId),
+      }],
+    },
+  }
+}
 
 /** Language servers we know how to start, keyed by the manifest toolchain. */
 export const LSP_SERVERS = {
@@ -61,7 +99,11 @@ export const FORGE_ROWS = [
   { id: 'worktree', name: '@deepseek-ai/dsh-experimental-worktree' },
   { id: 'tool-worktree', name: '@deepseek-ai/dsh-experimental-tool-worktree' },
   { id: 'forge', name: '@deepseek-ai/dsh-experimental-forge' },
-  { id: 'forge-github', name: '@deepseek-ai/dsh-experimental-forge-github' },
+  {
+    id: 'forge-github',
+    name: '@deepseek-ai/dsh-experimental-forge-github',
+    config: { hosts: ['github.com'], ghCommand: GH_COMMAND },
+  },
   { id: 'forge-gitlab', name: '@deepseek-ai/dsh-forge-gitlab' },
   { id: 'forge-session', name: '@deepseek-ai/dsh-experimental-forge-session' },
   { id: 'forge-panel', name: '@deepseek-ai/dsh-experimental-client-ui-forge' },
@@ -119,8 +161,9 @@ function codingWorkspaces({ home, workspaceRoot }) {
  * @param {string} opts.home person's DSH home
  * @param {string} opts.workspaceRoot person's /workspace root
  * @param {(command: string) => boolean} [opts.hasCommand] how the image is probed
+ * @param {string} [opts.clientId] public GitHub App Client ID, or the placeholder
  */
-export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExists }) {
+export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExists, clientId } = {}) {
   const workspaces = codingWorkspaces({ home, workspaceRoot })
   if (workspaces.length === 0) return []
 
@@ -144,6 +187,7 @@ export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExi
     insert.push({ id: 'lsp-stdio', name: '@deepseek-ai/dsh-lsp-stdio', config: { servers } })
     insert.push({ id: 'tool-lsp', name: '@deepseek-ai/dsh-tool-lsp' })
   }
+  insert.push(githubAppRow(clientId))
   insert.push(...structuredClone(FORGE_ROWS))
   insert.push(...structuredClone(TERMINAL_ROWS))
   return [{ insert }]
@@ -214,9 +258,9 @@ export function dumpCodingPatch(rows) {
  * Write or remove `<home>/agent-os-coding.patch.yml`. Returns the path when
  * the file exists afterwards, or '' when it was removed (no coding workspaces).
  */
-export function writeCodingPatch({ home, workspaceRoot, hasCommand } = {}) {
+export function writeCodingPatch({ home, workspaceRoot, hasCommand, clientId } = {}) {
   const file = join(home, CODING_PATCH_NAME)
-  const rows = renderCodingPatch({ home, workspaceRoot, hasCommand })
+  const rows = renderCodingPatch({ home, workspaceRoot, hasCommand, clientId })
   if (rows.length === 0) {
     if (existsSync(file)) rmSync(file, { force: true })
     return ''

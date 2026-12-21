@@ -444,5 +444,81 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
         )
 
 
+class DshCodingWorkspaceCw4Test(unittest.TestCase):
+    """Coding workspaces, slice CW4 (docs/dsh_specs/dsh-coding-workspace.md)."""
+
+    def setUp(self):
+        self.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        self.entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
+        self.dev = DOCKERFILE_DEV.read_text(encoding="utf-8")
+        self.wrapper = (ROOT / "docker" / "dsh" / "gh-wrapper.sh").read_text(encoding="utf-8")
+        self.gitconfig = (ROOT / "docker" / "dsh" / "github.gitconfig").read_text(encoding="utf-8")
+
+    def test_image_ships_the_github_app_loader(self):
+        self.assertIn("docker/platform/dsh-github-app.mjs", self.dockerfile)
+        self.assertIn("docker/platform/coding.mjs", self.dockerfile)
+
+    def test_entrypoint_prepares_the_github_app_plugin(self):
+        text = self.entrypoint
+        self.assertIn("dsh-github-app.mjs prepare", text)
+        self.assertIn("GitHub actions fail closed", text)
+        self.assertLess(
+            text.index("agent-os-coding.patch.yml"),
+            text.index("dsh-github-app.mjs prepare"),
+        )
+        subprocess.run(["sh", "-n", str(ENTRYPOINT)], check=True)
+
+    def test_dsh_dev_wraps_gh_and_sets_the_credential_helper(self):
+        text = self.dev
+        self.assertIn("COPY --chmod=0755 docker/dsh/gh-wrapper.sh /usr/local/bin/gh", text)
+        self.assertIn("COPY --chmod=0644 docker/dsh/github.gitconfig /etc/gitconfig", text)
+        self.assertIn("DSH_GITHUB_APP_REAL_GH=/usr/bin/gh", text)
+        self.assertIn("/usr/bin/gh --version", text)
+        self.assertLess(text.index("/usr/bin/gh --version"), text.index("/usr/local/bin/gh"))
+        self.assertIn("github-app", self.wrapper)
+        self.assertIn("DSH_GITHUB_APP_REAL_GH", self.wrapper)
+        self.assertIn("connect GitHub on the DSH Plugins page", self.wrapper)
+        self.assertIn("dsh-github-app", self.gitconfig)
+        self.assertIn("credential", self.gitconfig)
+        self.assertNotIn("ghp_", self.wrapper)
+        self.assertNotIn("ghp_", self.gitconfig)
+        subprocess.run(["sh", "-n", str(ROOT / "docker" / "dsh" / "gh-wrapper.sh")], check=True)
+
+    def test_gh_wrapper_fails_closed_when_the_plugin_is_missing(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "PATH": os.environ["PATH"],
+                "DSH_GITHUB_APP_PLUGIN": str(Path(tmp) / "missing-plugin"),
+            }
+            out = subprocess.run(
+                ["sh", str(ROOT / "docker" / "dsh" / "gh-wrapper.sh"), "pr", "list"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn("not connected", out.stderr)
+            self.assertIn("Plugins page", out.stderr)
+            self.assertEqual(out.stdout, "")
+
+    def test_llm_agents_pin_includes_the_github_app_plugin(self):
+        plugin = ROOT / "llm-agents" / "catalog" / "harness-plugins" / "github-app" / "package.json"
+        if not plugin.is_file():
+            self.skipTest("llm-agents submodule not checked out")
+        manifest = json.loads(plugin.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["name"], "@jolearningusa/dsh-github-app")
+        index = json.loads((ROOT / "llm-agents" / "catalog" / "index.json").read_text(encoding="utf-8"))
+        names = [row.get("name") for row in index.get("plugins", index.get("entries", []))]
+        if not names:
+            # The catalog index lists harness plugins under a plugins array of objects.
+            blob = json.dumps(index)
+            self.assertIn("@jolearningusa/dsh-github-app", blob)
+            self.assertIn("f1656fda634efd682088c93f0fed37f9ce3f3ce7", blob)
+        else:
+            self.assertIn("@jolearningusa/dsh-github-app", names)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -75,6 +75,9 @@ export function config() {
     catalogUrl: process.env.CATALOGD_URL ?? '',
     // Admin bearer for catalogd. Written to a file bind, never to DSH's environment.
     catalogToken: process.env.CATALOGD_TOKEN ?? '',
+    // Public GitHub App Client ID (docs/dsh_specs/dsh-coding-workspace.md, CW4).
+    // Empty keeps the documented placeholder. Never a private key or token.
+    githubClientId: process.env.GITHUB_APP_CLIENT_ID ?? '',
   }
 }
 
@@ -240,6 +243,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const refreshCodingPatch = (id) => writeCodingPatch({
     home: homeOf(id),
     workspaceRoot: workspaceRootOf(cfg.usersDir, id),
+    clientId: cfg.githubClientId,
   })
 
   const CATALOG_MOUNT = '/opt/agent-os/catalog'

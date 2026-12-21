@@ -126,10 +126,18 @@ fi
 # CW1: coding bundles (LSP, worktrees/change requests, persistent terminals)
 # rendered by userd when the person has a coding workspace. Absent for a
 # person with only general workspaces, so none of those rows load (AC-6).
+# CW4: load @jolearningusa/dsh-github-app only when that coding patch exists.
 coding_patch=""
 if [ -s "${DSH_HOME}/agent-os-coding.patch.yml" ]; then
   coding_patch="${DSH_HOME}/agent-os-coding.patch.yml"
   echo "dsh-entrypoint: coding bundles patch ${coding_patch}" >&2
+fi
+if [ -f /usr/local/lib/platform/dsh-github-app.mjs ]; then
+  if node /usr/local/lib/platform/dsh-github-app.mjs prepare; then
+    :
+  else
+    echo "dsh-entrypoint: github-app prepare failed; GitHub actions fail closed" >&2
+  fi
 fi
 echo "dsh-entrypoint: binding ${bind_host}:${DSH_PORT}; open ${public_url}" >&2
 
