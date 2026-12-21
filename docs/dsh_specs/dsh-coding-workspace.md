@@ -668,9 +668,9 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   one of those commands is on PATH (`git` and `gh` included: the build fails
   if either is missing) and that `typescript-language-server --version`,
   `rust-analyzer --version`, `clangd --version`, `git --version`,
-  `gh --version` and `pyright-langserver --help` exit 0. CW1 installs the
-  real `gh` only; the connector's wrapper at `/usr/local/bin/gh`, the
-  credential helper in `/etc/gitconfig` and `ghCommand` are CW4.
+  `gh --version` and `pyright-langserver --help` exit 0. CW1 installed the
+  real `gh` only. CW4 adds the wrapper at `/usr/local/bin/gh`, the
+  credential helper in `/etc/gitconfig`, and `ghCommand`.
   `scripts/platform/deploy.sh` restarts containers on an old `dsh-dev` image
   after `docker compose up --build`, like it does for the slim image.
 - **Tests** (`docker/platform/coding.test.mjs`, `tests/test_dsh_docker.py`
@@ -680,6 +680,44 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   the entrypoint passing the patch last only when the file exists. Building
   the image and running the bundles in a container (AC-2, AC-3, AC-6 in a
   live DSH) needs a build on a machine with Docker and is recorded in the PR.
+
+### Implementation: CW4
+
+Decided while building CW4 (2026-12-21); CW4a (`/m/admin/github`) is not in
+this slice.
+
+- **Plugin pin.** The `llm-agents` submodule is pinned at
+  `f4be9a22a15cfa37372957323fad6c1ca3cba167`, which includes
+  `@jolearningusa/dsh-github-app`. The catalog index pin for that plugin is
+  `f1656fda634efd682088c93f0fed37f9ce3f3ce7`. The person's container loads
+  the plugin from the mounted catalog checkout
+  (`/opt/agent-os/catalog/repo/catalog/harness-plugins/github-app`).
+- **Load.** `docker/platform/dsh-github-app.mjs prepare` runs from the
+  entrypoint. When `<DSH_HOME>/agent-os-coding.patch.yml` is present, it adds
+  the bundle to the web profile and symlinks the catalog package, the same
+  pattern as `dsh-catalog`. A general-only person has no coding patch, so
+  the bundle is removed and the Plugins page has no GitHub account (AC-6).
+- **Rendered rows.** `userd` writes the `github-app` insert (`id: agent-os`,
+  `mode: user`, `owners: ['*']`, public `clientId`) and sets
+  `forge-github` `ghCommand` to `/usr/local/bin/gh`. The account key is
+  `@jolearningusa/dsh-github-app#agent-os`, title **GitHub App: Agent OS**.
+- **Client ID.** `userd` reads `GITHUB_APP_CLIENT_ID` when that variable is
+  in its environment. Empty, the documented placeholder, or a value that
+  looks like a token falls back to `GITHUB_APP_CLIENT_ID`. No real Client ID
+  is stored in this repository. Compose does not pass the variable yet
+  (open PR 147 owns `compose.yaml`). Until a real public Client ID is
+  rendered, the plugin treats the connection as misconfigured and Git/`gh`
+  fail closed.
+- **`dsh-dev`.** Real `gh` stays at `/usr/bin/gh`. `/usr/local/bin/gh` is
+  the wrapper. `/etc/gitconfig` sets the credential helper. The wrapper
+  points `DSH_GITHUB_APP_REAL_GH` at `/usr/bin/gh` so it cannot recurse.
+  A missing plugin or grant fails closed with a message to connect on the
+  Plugins page.
+- **Tests.** `docker/platform/coding.test.mjs`,
+  `docker/platform/dsh-github-app.test.mjs`, and
+  `tests/test_dsh_docker.py` `DshCodingWorkspaceCw4Test`. A live GitHub
+  device login needs a real Client ID, device flow enabled on the App, and
+  the App installed on the repositories people may use.
 
 ## Rollout and rollback
 

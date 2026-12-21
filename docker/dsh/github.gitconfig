@@ -1,0 +1,6 @@
+# System Git config for dsh-dev. Spec: docs/dsh_specs/dsh-coding-workspace.md (CW4).
+# The credential helper asks the GitHub App connector for a short-lived token.
+# Nothing is written to the person's home. Tokens stay in DSH's credential store.
+[credential "https://github.com"]
+	helper = !"node" "/opt/agent-os/catalog/repo/catalog/harness-plugins/github-app/bin/dsh-github-app" credential
+	useHttpPath = true

@@ -58,6 +58,6 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 | [Conversation list (platform slice M2, first part)](dsh-conversation-list.md) | Accepted |
 | [Staging copy of the platform, deployed by GitHub](dsh-staging.md) | Accepted |
 | [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md) | Draft (W0 + W5 overlay + W1 + W2 workspace skills + W3 specialists + W4 delegation + W6 layered memory) |
-| [Coding workspaces (OpenCode-style coding environment)](dsh-coding-workspace.md) | Draft (CW1: dev image, coding manifest, coding bundles patch, image choice) |
+| [Coding workspaces (OpenCode-style coding environment)](dsh-coding-workspace.md) | Draft (CW1: dev image, coding manifest, coding bundles patch, image choice; CW4: GitHub App connector, Plugins page Connect) |
 | [Our own login: Google, Tailscale and a user database](dsh-login.md) | Draft |
 | [Bring your own compute: a person's DSH on their own devserver](dsh-byoc.md) | Draft |

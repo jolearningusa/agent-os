@@ -1,5 +1,5 @@
 # Coding workspaces image: the DSH image plus toolchains and language servers.
-# Spec: docs/dsh_specs/dsh-coding-workspace.md (CW1, "Dev image").
+# Spec: docs/dsh_specs/dsh-coding-workspace.md (CW1, "Dev image"; CW4 GitHub).
 #
 # userd starts a person's container from this image when they have at least
 # one coding workspace, and from the slim DSH image otherwise. The slim image
@@ -63,9 +63,19 @@ RUN for bin in git gh rg python3 uv cargo rustc \
  && rust-analyzer --version >/dev/null \
  && clangd --version >/dev/null \
  && git --version >/dev/null \
- && gh --version >/dev/null
+ && /usr/bin/gh --version >/dev/null
 # pyright-langserver has no --version flag; `--help` exits 0.
 RUN pyright-langserver --help >/dev/null
+
+# CW4: wrap gh and set the Git credential helper. Real gh stays in /usr/bin.
+# The wrapper and helper read the plugin from the catalog mount at runtime.
+COPY --chmod=0755 docker/dsh/gh-wrapper.sh /usr/local/bin/gh
+COPY --chmod=0644 docker/dsh/github.gitconfig /etc/gitconfig
+ENV DSH_GITHUB_APP_REAL_GH=/usr/bin/gh
+RUN test -x /usr/local/bin/gh \
+ && test -x /usr/bin/gh \
+ && grep -q 'github-app' /usr/local/bin/gh \
+ && grep -q 'dsh-github-app' /etc/gitconfig
 
 USER node
 WORKDIR /workspace

@@ -1,6 +1,6 @@
-// Tests for coding workspaces (docs/dsh_specs/dsh-coding-workspace.md, CW1):
-// manifest fields, the coding bundles patch, and userd's choice of the
-// dsh-dev image. No Docker: userd gets a fake Docker API.
+// Tests for coding workspaces (docs/dsh_specs/dsh-coding-workspace.md, CW1
+// and CW4): manifest fields, the coding bundles patch, GitHub App rows, and
+// userd's choice of the dsh-dev image. No Docker: userd gets a fake Docker API.
 //   node --test docker/platform/coding.test.mjs
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -8,7 +8,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import {
-  CODING_PATCH_NAME, commandExists, dumpCodingPatch, renderCodingPatch, writeCodingPatch,
+  CODING_PATCH_NAME, GH_COMMAND, GITHUB_ACCOUNT_KEY, GITHUB_APP_CLIENT_ID_PLACEHOLDER,
+  GITHUB_APP_PACKAGE, commandExists, dumpCodingPatch, renderCodingPatch,
+  resolveGithubClientId, writeCodingPatch,
 } from './coding.mjs'
 import { createUserd } from './userd.mjs'
 import {
@@ -164,9 +166,18 @@ test('no coding workspace renders no rows (AC-6); a coding one gets LSP, forge a
   const byId = Object.fromEntries(insert.map((row) => [row.id, row]))
   assert.deepEqual(Object.keys(byId), [
     'lsp', 'lsp-stdio', 'tool-lsp',
+    'github-app',
     'worktree', 'tool-worktree', 'forge', 'forge-github', 'forge-gitlab', 'forge-session', 'forge-panel',
     'optional-persistent-terminals',
   ])
+  assert.equal(byId['github-app'].name, GITHUB_APP_PACKAGE)
+  assert.equal(byId['github-app'].config.connections[0].id, 'agent-os')
+  assert.equal(byId['github-app'].config.connections[0].mode, 'user')
+  assert.deepEqual(byId['github-app'].config.connections[0].owners, ['*'])
+  assert.equal(byId['github-app'].config.connections[0].clientId, GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  assert.equal(byId['forge-github'].config.ghCommand, GH_COMMAND)
+  assert.deepEqual(byId['forge-github'].config.hosts, ['github.com'])
+  assert.equal(GITHUB_ACCOUNT_KEY, '@jolearningusa/dsh-github-app#agent-os')
   assert.equal(byId.lsp.name, '@deepseek-ai/dsh-lsp')
   assert.equal(byId['tool-lsp'].name, '@deepseek-ai/dsh-tool-lsp')
   assert.equal(byId['lsp-stdio'].name, '@deepseek-ai/dsh-lsp-stdio')
@@ -200,6 +211,7 @@ test('only toolchains the coding workspaces want, and only servers whose binary 
   assert.equal(ids.includes('lsp-stdio'), false)
   assert.equal(ids.includes('lsp'), false)
   assert.equal(ids.includes('forge-github'), true)
+  assert.equal(ids.includes('github-app'), true)
   assert.equal(ids.includes('optional-persistent-terminals'), true)
   // One server missing: the others still load (a missing command makes
   // dsh-lsp-stdio refuse every server).
@@ -239,6 +251,10 @@ test('the rendered patch is plain YAML: no tags, quoted where needed, parseable 
   assert.match(text, /^    - id: lsp$/m)
   assert.match(text, /^      name: "@deepseek-ai\/dsh-lsp"$/m)
   assert.match(text, /^    - id: optional-persistent-terminals$/m)
+  assert.match(text, /^    - id: github-app$/m)
+  assert.match(text, /clientId: GITHUB_APP_CLIENT_ID/)
+  assert.match(text, /ghCommand: \/usr\/local\/bin\/gh/)
+  assert.doesNotMatch(text, /ghp_|ghu_|ghs_|BEGIN .*PRIVATE KEY/)
   assert.doesNotMatch(text, /preferredShells/, 'no shell list: the default is a !!js expression')
   // Empty rows produce an empty file body, not "[]".
   assert.equal(dumpCodingPatch([]), '')
@@ -352,7 +368,11 @@ test('userd starts general-only people from the slim image and coding people fro
   assert.equal(c.Config.Labels['agent-os.image'], 'agent-os-dsh-dev:test')
   assert.equal(existsSync(join(personHome, CODING_PATCH_NAME)), true)
   const text = readFileSync(join(personHome, CODING_PATCH_NAME), 'utf8')
-  for (const id of ['forge-github', 'optional-persistent-terminals']) assert.match(text, new RegExp(`id: ${id}`))
+  for (const id of ['github-app', 'forge-github', 'optional-persistent-terminals']) {
+    assert.match(text, new RegExp(`id: ${id}`))
+  }
+  assert.match(text, /clientId: GITHUB_APP_CLIENT_ID/)
+  assert.match(text, /ghCommand: \/usr\/local\/bin\/gh/)
   assert.doesNotMatch(text, /!!/)
   // Without a dsh-dev image configured, the slim image is used and nothing changes.
   const slim = fixture({ imageDev: '' })
@@ -408,8 +428,11 @@ test('userd APIs accept the coding fields: POST /workspaces and /workspaces/upda
   const patch = readFileSync(join(home, CODING_PATCH_NAME), 'utf8')
   // The LSP rows only list servers whose binary is on the PATH of whoever
   // rendered the patch; forge and terminals are always there.
+  assert.match(patch, /id: github-app/)
   assert.match(patch, /id: forge-github/)
   assert.match(patch, /id: optional-persistent-terminals/)
+  assert.match(patch, /mode: user/)
+  assert.match(patch, /clientId: GITHUB_APP_CLIENT_ID/)
   if (commandExists('typescript-language-server')) assert.match(patch, /id: lsp-stdio/)
   assert.doesNotMatch(patch, /!!/)
 
@@ -431,4 +454,43 @@ test('userd APIs accept the coding fields: POST /workspaces and /workspaces/upda
   assert.equal(implicitUpdated.status, 200)
   assert.equal(existsSync(join(home, CODING_PATCH_NAME)), false, 'turning the last coding workspace back to general removes it')
   assert.equal(userd.containerConfig(id).Image, 'agent-os-dsh:test')
+})
+
+test('GitHub Client ID stays the placeholder unless a public id is supplied', () => {
+  assert.equal(resolveGithubClientId(undefined), GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  assert.equal(resolveGithubClientId(''), GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  assert.equal(resolveGithubClientId(GITHUB_APP_CLIENT_ID_PLACEHOLDER), GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  assert.equal(resolveGithubClientId('Iv1.abc123'), 'Iv1.abc123')
+  assert.equal(resolveGithubClientId('ghp_not_a_client_id'), GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  assert.equal(resolveGithubClientId('-----BEGIN PRIVATE KEY-----'), GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  assert.equal(resolveGithubClientId('has spaces'), GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+
+  const { home, root } = fresh()
+  createWorkspace({ home, workspaceRoot: root, title: 'Web app', kind: 'coding' })
+  const placeholder = renderCodingPatch({ home, workspaceRoot: root, hasCommand: () => false })
+  assert.equal(placeholder[0].insert.find((row) => row.id === 'github-app').config.connections[0].clientId,
+    GITHUB_APP_CLIENT_ID_PLACEHOLDER)
+  const rendered = renderCodingPatch({
+    home, workspaceRoot: root, hasCommand: () => false, clientId: 'Iv1.publicClient',
+  })
+  assert.equal(rendered[0].insert.find((row) => row.id === 'github-app').config.connections[0].clientId, 'Iv1.publicClient')
+  const text = dumpCodingPatch(rendered)
+  assert.match(text, /clientId: Iv1\.publicClient/)
+  assert.doesNotMatch(text, /ghp_|BEGIN /)
+})
+
+test('userd writes a public Client ID into the coding patch when configured', async () => {
+  const { userd, usersDir, settle } = fixture({ githubClientId: 'Iv1.publicClient' })
+  const person = await userd.ensure('dana-coding@example.com')
+  await settle()
+  const home = join(usersDir, person.id, 'home')
+  createWorkspace({
+    home, workspaceRoot: join(usersDir, person.id, 'workspace'), title: 'Code', kind: 'coding',
+  })
+  await userd.stop(person.id)
+  await userd.ensure('dana-coding@example.com')
+  await settle()
+  const text = readFileSync(join(home, CODING_PATCH_NAME), 'utf8')
+  assert.match(text, /clientId: Iv1\.publicClient/)
+  assert.doesNotMatch(text, /GITHUB_APP_CLIENT_ID/)
 })
