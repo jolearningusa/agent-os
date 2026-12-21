@@ -403,6 +403,36 @@ workspaces show "GitHub App not set up yet, ask an admin" instead of a
 Connect button. A `GITHUB_APP_CLIENT_ID` in the stack's `.env` (an App made
 by hand) is used only when no App is stored, and the page says so.
 
+**Who may connect GitHub (asked by the user 2026-12-21).** The same page
+has a **People** card. Access is set per platform:
+
+- **Who:** **Everyone** (default) or **Only these people**, a checkbox list
+  of authd users (email and name). Admins are not added automatically.
+- **Enforced by `userd`**, not by the browser: it renders the `github-app`
+  connection (and the `forge-github` row) only for people on the list. For
+  anyone else the DSH Plugins page shows no GitHub account, coding
+  workspaces say "GitHub is not enabled for you, ask an admin", and clone,
+  `git push` and `gh` fail closed exactly as before Connect.
+- **Optional GitHub check:** **Only GitHub members of `<org>`**. After
+  Connect, the connector calls `GET /user` and
+  `GET /user/memberships/orgs/<org>` with the person's own token; a login that
+  is not an active member is refused (`403 github-app/not-org-member`) and
+  the grant is dropped from DSH's credential store. Needs the connector
+  option `requireOrgMember` (llm-agents GA4 follow-up).
+- **Changes:** adding a person takes effect on their next DSH start; the page
+  offers **Apply now**, which restarts that person's DSH (open turns are
+  ended, as on any restart). Removing a person does the same, so their
+  container loses the connection at once. Their grant on GitHub stays until
+  it expires or they revoke it under GitHub Settings → Applications; with
+  the row gone, nothing in Agent OS can use it.
+- Stored in `github-app/app.json` as `access: { mode: everyone | listed,
+  users: [<authd user id>], requireOrgMember: bool }`. Logs record user ids
+  and the change, never emails.
+
+GitHub itself still limits each person to repositories that both they and
+the App's installation can reach, so the list decides *who* may connect and
+the installation decides *which* repositories.
+
 **Manifest** (built by `userd`; URLs are the platform's own address, for
 live the tailnet URL; GitHub only redirects the owner's browser there, it
 never calls them, so a tailnet-only address works):
@@ -565,6 +595,12 @@ there is one code path.
   and no response body, page or log line contains the `pem`,
   `client_secret` or the manifest `code`. A non-admin gets `403`; a
   `/created` call with a wrong or reused `state` is refused.
+- AC-9: With **Only these people** and person A listed, B not: A's DSH has
+  the GitHub account and can push; B's has none and `git clone` of a
+  private repo in B's coding workspace fails closed with the "not enabled"
+  message. Removing A with **Apply now** restarts A's DSH without the
+  connection. With **Only GitHub members of `<org>`**, a non-member's
+  Connect ends in `github-app/not-org-member`.
 
 ## Verification
 
@@ -649,7 +685,7 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
 | CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
 | CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection |
 | CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
-| CW4a | `/m/admin/github`: create the platform's GitHub App with the manifest flow, check device flow, record installations; `userd` renders the stored Client ID |
+| CW4a | `/m/admin/github`: create the platform's GitHub App with the manifest flow, check device flow, record installations, People allow-list (and optional org-member check); `userd` renders the stored Client ID only for allowed people |
 | CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub through the GitHub App connector in `user` mode (llm-agents GA1, GA2, GA4): Plugins page Connect, device flow, credential store |
 | CW5 | Move tool execution into sandboxd; DSH image back to slim |
 | Later | Dev-server preview links for web apps through the gate |
