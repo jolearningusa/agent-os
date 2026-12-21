@@ -354,14 +354,103 @@ enables device flow and issues user tokens; the private key is not copied
 into a person's container. A leaked key or Client ID is rotated on that App
 alone.
 
-**Owner setup (once per platform):** create a GitHub App in the jolearningusa
-org (webhook off; device flow on; Contents and Pull requests read/write;
-Metadata, Checks, Actions, Commit statuses read; only this account), install
-it on the repositories people may use, and put the App Client ID in platform
-config (`userd` renders it as `clientId`). People never receive the private
-key. An App owned by someone else (such as the Claude GitHub App already on
-the org) cannot be used: we need our own Client ID and install. Step-by-step
-text with screenshots lives in the connector spec.
+**Owner setup (once per platform):** the platform's owner creates the App
+from Agent OS itself, on `/m/admin/github` (CW4a, below). The App is
+created in the jolearningusa org with webhook off; Contents and Pull requests
+read/write; Metadata, Checks, Actions, Commit statuses read; installable
+only on this account. The owner then turns on device flow, installs it on
+the repositories people may use, and Agent OS keeps the Client ID in
+platform config (`userd` renders it as `clientId`). People never receive the
+private key. An App owned by someone else (such as the Claude GitHub App
+already on the org) cannot be used: we need our own Client ID and install.
+The manual steps in the connector spec stay as the fallback for a host
+without this page.
+
+#### Owner setup from the web app (CW4a)
+
+The user asked (2026-12-21) whether the App can be created from our web app
+instead of by hand on github.com. It can, with GitHub's
+[App Manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest):
+our page sends GitHub a description of the App, the owner confirms on
+github.com, and GitHub hands Agent OS the App's ID, Client ID and private key
+directly. Nobody copies an ID or a `.pem` by hand. The owner still clicks on
+github.com three times (create, enable device flow, install), because GitHub
+asks the org owner to confirm each of those itself.
+
+**Page:** `/m/admin/github`, listed on `/m/` only for people whose authd role
+is `admin`; `userd` answers `403` to everyone else. It shows the stack
+(`agent-os` or `agent-os-staging`) and one card with three steps, each with
+its state:
+
+| Step | Owner clicks | What happens | Done when |
+|---|---|---|---|
+| 1. Create | **Create GitHub App** (org field, default `jolearningusa`; name field, default `Agent OS` for live, `Agent OS staging` for staging) | Browser POSTs the manifest to `https://github.com/organizations/<org>/settings/apps/new?state=<state>`; owner may rename (App names are unique on GitHub) and clicks **Create GitHub App** there; GitHub redirects to `redirect_url?code=…&state=…`; `userd` checks `state` and calls `POST https://api.github.com/app-manifests/{code}/conversions` | Response stored; page shows App name, App ID, Client ID and a link to the App |
+| 2. Device flow | **Open App settings** (`https://github.com/organizations/<org>/settings/apps/<slug>`), tick **Enable Device Flow**, Save, then **Check** | `userd` sends `POST https://github.com/login/device/code` with the Client ID: `device_flow_disabled` means not yet; a code means on (the code is dropped, never shown or polled) | Check succeeds |
+| 3. Install | **Install on repositories** (`https://github.com/apps/<slug>/installations/new`); owner picks repositories on GitHub | GitHub redirects to `setup_url?installation_id=…&setup_action=install`; `userd` confirms the installation belongs to this App (`GET /app/installations/{id}` with an App JWT) and lists its repositories with an installation token | At least one installation; page lists its account and repositories, with **Change repositories** linking to the installation's GitHub settings |
+
+When all three are done, `userd` renders the stored Client ID into each
+person's `github-app` row on their next DSH start. Before that, coding
+workspaces show "GitHub App not set up yet, ask an admin" instead of a
+Connect button. A `GITHUB_APP_CLIENT_ID` in the stack's `.env` (an App made
+by hand) is used only when no App is stored, and the page says so.
+
+**Manifest** (built by `userd`; URLs are the platform's own address, for
+live the tailnet URL; GitHub only redirects the owner's browser there, it
+never calls them, so a tailnet-only address works):
+
+```json
+{
+  "name": "Agent OS",
+  "url": "<platform URL>",
+  "description": "Agent OS coding workspaces: clone, push and open PRs as the person who connected.",
+  "public": false,
+  "redirect_url": "<platform URL>/m/admin/github/created",
+  "setup_url": "<platform URL>/m/admin/github/installed",
+  "setup_on_update": true,
+  "request_oauth_on_install": false,
+  "hook_attributes": { "url": "<platform URL>/m/admin/github/webhook", "active": false },
+  "default_events": [],
+  "default_permissions": {
+    "contents": "write", "pull_requests": "write", "metadata": "read",
+    "checks": "read", "actions": "read", "statuses": "read"
+  }
+}
+```
+
+The manifest has no field for device flow, so step 2 stays a click on
+GitHub. Expiring user tokens (8 h, 6-month refresh) are on by default for new
+Apps, so there is nothing to set. Issues and Workflows permissions are left
+out; the owner can add them later on GitHub, and people are asked to accept
+the new permissions.
+
+**Where the result lives:** `userd` writes two files in its data directory,
+owned by its uid and mode `0600`:
+
+- `github-app/app.json`: org, App ID, slug, Client ID, HTML URL, installation
+  ids, creation time and the creating admin's user id. Not secret, but only
+  `userd` reads it.
+- `github-app/secret.json`: `pem`, `client_secret`, `webhook_secret` from the
+  conversion. Used only by `userd` to sign App JWTs for step 3 and status.
+  Never sent to a browser, a person's container, a log or the catalog. Not
+  needed by `user` mode itself; kept so the page can show installation
+  status and so a later `broker` host can reuse the App without a new key.
+
+**Safety rules:**
+
+- `state` is 32 random bytes, stored server-side with the admin's user id,
+  single use, valid 10 minutes. `/created` and `/installed` refuse a request
+  without a matching state or from another user (`/installed` binds the
+  installation only when the App record exists and the JWT check passes).
+- The `code` is exchanged at once (GitHub allows one hour) and never logged.
+  Logs carry stack, org, App ID, slug, installation ids and status codes only.
+- One App per platform: while an App is stored, **Create** is hidden. **Forget
+  this App** (with a typed confirmation) deletes both local files; it does
+  not delete the App on GitHub, and the page links to the App's Advanced
+  settings for that. Live and staging each have their own `userd` data, so
+  each gets its own App with its own key.
+- The page sets `Content-Security-Policy: form-action 'self' https://github.com`
+  so the manifest form can post to GitHub and nowhere else.
+- `userd` needs outbound HTTPS to `github.com` and `api.github.com`.
 
 **Who the commits and PRs belong to:** after Connect, GitHub sees the
 person's login. The commit author is still the name and email `userd` sets
@@ -424,6 +513,17 @@ there is one code path.
 - Language server missing from the image: `dsh-lsp-stdio` refuses to load
   *all* servers when one command is missing, so `userd` renders only servers
   whose binary is present in the image.
+- GitHub App not set up (no stored App, no `GITHUB_APP_CLIENT_ID`): no
+  `github-app` connection is rendered; coding workspaces say "ask an admin".
+- Manifest conversion fails (code older than an hour, reused, GitHub down):
+  nothing is stored; the page shows GitHub's status and a **Start again**
+  button. An App GitHub did create is then orphaned on GitHub; the page
+  links to the org's GitHub Apps list so the owner can delete it.
+- Device flow check says disabled after the owner saved: GitHub can take a
+  few seconds; **Check** can be pressed again.
+- Installation removed or suspended on GitHub: the status call returns
+  404/403; the page shows step 3 as not done, and Connect keeps working only
+  for repositories in installations that remain.
 - Guard plugin fails to load: `agent-loop` waits on it (as OpenCode does), so
   no agent runs rather than running unguarded.
 
@@ -449,6 +549,13 @@ there is one code path.
   workspace with no prompt; the PR panel shows the PR under the person's
   GitHub login. Before Connect, the same actions fail closed. The connector
   refuses a repository that is in none of the person's coding workspaces.
+- AC-8: On a stack with no App, an admin completes `/m/admin/github` steps
+  1-3 using only clicks on our page and on github.com: the page then shows
+  App ID, Client ID, device flow on and the installed repositories; a
+  person's next DSH start renders that Client ID; `secret.json` is `0600`
+  and no response body, page or log line contains the `pem`,
+  `client_secret` or the manifest `code`. A non-admin gets `403`; a
+  `/created` call with a wrong or reused `state` is refused.
 
 ## Verification
 
@@ -533,6 +640,7 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
 | CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
 | CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection |
 | CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
+| CW4a | `/m/admin/github`: create the platform's GitHub App with the manifest flow, check device flow, record installations; `userd` renders the stored Client ID |
 | CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub through the GitHub App connector in `user` mode (llm-agents GA1, GA2, GA4): Plugins page Connect, device flow, credential store |
 | CW5 | Move tool execution into sandboxd; DSH image back to slim |
 | Later | Dev-server preview links for web apps through the gate |
