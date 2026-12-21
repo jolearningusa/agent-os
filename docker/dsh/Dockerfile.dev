@@ -1,0 +1,72 @@
+# Coding workspaces image: the DSH image plus toolchains and language servers.
+# Spec: docs/dsh_specs/dsh-coding-workspace.md (CW1, "Dev image").
+#
+# userd starts a person's container from this image when they have at least
+# one coding workspace, and from the slim DSH image otherwise. The slim image
+# (docker/dsh/Dockerfile) stays the default for general workspaces.
+#
+# Build context is the repository root, like the DSH image. DSH itself is not
+# rebuilt here: this only adds layers on top of the built image.
+#
+#   docker compose --profile multiuser build dsh-dev
+#
+# Every command the coding bundles start is asserted at the end of the build
+# (git and gh, then the four language servers), so a broken layer fails the
+# build instead of a person's first LSP query.
+
+ARG DSH_IMAGE=agent-os-dsh:local
+FROM ${DSH_IMAGE}
+
+# rustup/cargo for the shared rust toolchain below.
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+USER root
+
+# git: worktrees and the forge bundle (the slim image already has it).
+# gh: GitHub CLI for the change-request panel (forge-github runs `gh`).
+# ripgrep: fast search for agents.
+# python3/pip/uv: Python toolchain.
+# build-essential/cmake/ninja/gdb/clangd: C and C++ toolchain and language server.
+# libstdc++-12-dev: headers clangd reads for the C++ standard library.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      git gh ripgrep python3 python3-pip python3-venv build-essential cmake ninja-build gdb clangd \
+ && rm -rf /var/lib/apt/lists/*
+
+# uv: Python package and project manager (the spec's Python toolchain).
+RUN pip3 install --no-cache-dir --break-system-packages uv
+
+# Node language server. Node 24 and pnpm are already in the DSH image.
+RUN npm install -g --no-fund --no-audit typescript-language-server typescript pyright
+
+# Rust stable toolchain with rust-analyzer. rustup refuses to run as root with
+# RUSTUP_HOME/CARGO_HOME pointing into a non-root-owned folder, and the
+# container runs as node, so install as root into /usr/local and make the
+# toolchain readable by node.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+ && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain stable \
+ && rustup component add rust-analyzer \
+ && rm -f /tmp/rustup-init.sh \
+ && chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+# Fail the build when a tool the coding bundles start is missing.
+# Spec: "git and gh are required in every coding container", language servers
+# listed in Verification.
+RUN for bin in git gh rg python3 uv cargo rustc \
+      typescript-language-server pyright-langserver rust-analyzer clangd \
+      gcc g++ cmake ninja gdb; do \
+      command -v "$bin" >/dev/null 2>&1 || { echo "dsh-dev: missing $bin" >&2; exit 1; }; \
+    done \
+ && typescript-language-server --version >/dev/null \
+ && rust-analyzer --version >/dev/null \
+ && clangd --version >/dev/null \
+ && git --version >/dev/null \
+ && gh --version >/dev/null
+# pyright-langserver has no --version flag; `--help` exits 0.
+RUN pyright-langserver --help >/dev/null
+
+USER node
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/dsh-entrypoint"]

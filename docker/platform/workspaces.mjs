@@ -24,8 +24,15 @@ const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const ALLOWED_TOP = new Set([
   'version', 'title', 'icon', 'color', 'model', 'inherit',
   'skills', 'plugins', 'harness_plugins', 'mcp', 'specialists',
+  'kind', 'repos', 'toolchains', 'lsp',
 ])
 const ICON_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.svg']
+// Coding workspaces (docs/dsh_specs/dsh-coding-workspace.md, CW1).
+export const WORKSPACE_KINDS = ['general', 'coding']
+export const TOOLCHAINS = ['node', 'python', 'rust', 'cpp']
+const REPO_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/
+const BRANCH_NAME = /^[A-Za-z0-9._/-]{1,100}$/
+const REPO_URL_BAD = /[\s'"]/
 
 const fail = (path, message) => ({ ok: false, path, message })
 
@@ -357,6 +364,53 @@ export function validateManifest(value) {
       }
     }
   }
+  if (value.kind !== undefined && !WORKSPACE_KINDS.includes(value.kind)) {
+    return fail('kind', `must be one of ${WORKSPACE_KINDS.join(', ')}`)
+  }
+  if (value.repos !== undefined) {
+    if (!Array.isArray(value.repos)) return fail('repos', 'must be a list')
+    if (value.repos.length > 32) return fail('repos', 'at most 32 repositories')
+    const names = new Set()
+    for (const [i, repo] of value.repos.entries()) {
+      if (!isPlainObject(repo)) return fail(`repos[${i}]`, 'must be a mapping')
+      for (const key of Object.keys(repo)) {
+        if (key !== 'name' && key !== 'url' && key !== 'branch') {
+          return fail(`repos[${i}].${key}`, 'unknown field')
+        }
+      }
+      if (typeof repo.name !== 'string' || !REPO_NAME.test(repo.name)) {
+        return fail(`repos[${i}].name`, 'must be a folder name: lowercase letters, digits and dashes')
+      }
+      if (names.has(repo.name)) return fail(`repos[${i}].name`, 'workspace/duplicate-repo-name')
+      names.add(repo.name)
+      if (typeof repo.url !== 'string' || repo.url.length < 1 || repo.url.length > 500
+        || REPO_URL_BAD.test(repo.url) || /^[a-z][a-z0-9+.-]*:(?!\/\/)/i.test(repo.url)) {
+        return fail(`repos[${i}].url`, 'must be a Git URL without whitespace')
+      }
+      if (repo.branch !== undefined) {
+        if (typeof repo.branch !== 'string' || !BRANCH_NAME.test(repo.branch) || repo.branch.includes('..')) {
+          return fail(`repos[${i}].branch`, 'must be a branch name')
+        }
+      }
+    }
+  }
+  if (value.toolchains !== undefined) {
+    if (!Array.isArray(value.toolchains)) return fail('toolchains', 'must be a list')
+    for (const [i, item] of value.toolchains.entries()) {
+      if (!TOOLCHAINS.includes(item)) return fail(`toolchains[${i}]`, `must be one of ${TOOLCHAINS.join(', ')}`)
+    }
+  }
+  if (value.lsp !== undefined) {
+    if (value.lsp === 'auto') {
+      // auto: servers for the detected toolchains
+    } else if (!Array.isArray(value.lsp)) {
+      return fail('lsp', 'must be auto or a list of toolchains')
+    } else {
+      for (const [i, item] of value.lsp.entries()) {
+        if (!TOOLCHAINS.includes(item)) return fail(`lsp[${i}]`, `must be one of ${TOOLCHAINS.join(', ')}`)
+      }
+    }
+  }
   return { ok: true, value }
 }
 
@@ -417,6 +471,19 @@ export function dumpManifest(manifest) {
       lines.push('  items:')
       for (const item of manifest.specialists.items) lines.push(`    - ${yamlScalar(item)}`)
     }
+  }
+  if (manifest.kind) lines.push(`kind: ${yamlScalar(manifest.kind)}`)
+  if (manifest.repos) {
+    lines.push('repos:')
+    for (const repo of manifest.repos) {
+      lines.push(`  - name: ${yamlScalar(repo.name)}`)
+      lines.push(`    url: ${yamlScalar(repo.url)}`)
+      if (repo.branch) lines.push(`    branch: ${yamlScalar(repo.branch)}`)
+    }
+  }
+  if (manifest.toolchains) lines.push(`toolchains: ${yamlList(manifest.toolchains)}`)
+  if (manifest.lsp !== undefined) {
+    lines.push(Array.isArray(manifest.lsp) ? `lsp: ${yamlList(manifest.lsp)}` : `lsp: ${yamlScalar(manifest.lsp)}`)
   }
   return `${lines.join('\n')}\n`
 }
@@ -906,6 +973,44 @@ function defaultSpecialist(manifest) {
   return manifest?.specialists?.default ?? null
 }
 
+/** Same options as createWorkspace, for the coding fields only. */
+function codingFields(value) {
+  return validateManifest({ version: 1, title: 'probe', ...value })
+}
+
+/** Same options as updateWorkspace, for the coding fields only. */
+function applyCodingFields(next, { kind, repos, toolchains, lsp }) {
+  if (kind !== undefined) {
+    if (kind === '' || kind === null) delete next.kind
+    else next.kind = String(kind)
+  }
+  for (const value of [repos, toolchains, lsp]) {
+    if (value !== undefined && next.kind !== 'coding') {
+      return fail('kind', 'repos, toolchains and lsp need kind: coding')
+    }
+  }
+  if (repos !== undefined) {
+    if (repos === null) delete next.repos
+    else if (!Array.isArray(repos)) return fail('repos', 'must be a list')
+    else {
+      next.repos = repos.map((repo) => (isPlainObject(repo)
+        ? Object.fromEntries(['name', 'url', 'branch'].filter((key) => repo[key] !== undefined).map((key) => [key, repo[key]]))
+        : repo))
+    }
+  }
+  if (toolchains !== undefined) {
+    if (toolchains === null || (Array.isArray(toolchains) && toolchains.length === 0)) delete next.toolchains
+    else if (typeof toolchains === 'string') next.toolchains = toolchains.split(/[\s,]+/).filter(Boolean)
+    else next.toolchains = toolchains
+  }
+  if (lsp !== undefined) {
+    if (lsp === null || lsp === '') delete next.lsp
+    else if (typeof lsp === 'string') next.lsp = lsp.trim()
+    else next.lsp = lsp
+  }
+  return { ok: true }
+}
+
 export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations = [] }) {
   const registry = readRegistry(home)
   const ids = registry.global?.workspaceIds ?? Object.keys(registry.tables?.workspaces ?? {})
@@ -930,6 +1035,10 @@ export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations 
       threads: threadCount(conversations, rec.path),
       default_specialist: read.error ? null : defaultSpecialist(manifest),
       path: rec.path,
+      kind: read.error ? 'general' : (manifest?.kind ?? 'general'),
+      repos: read.error ? [] : (manifest?.repos ?? []),
+      toolchains: read.error ? [] : (manifest?.toolchains ?? []),
+      lsp: read.error ? 'auto' : (manifest?.lsp ?? 'auto'),
       skills: manifest?.skills ?? null,
       plugins: manifest?.plugins ?? null,
       mcp: manifest?.mcp ?? null,
@@ -958,21 +1067,49 @@ function uniqueSlug(workspaceRoot, title) {
   return slug
 }
 
-export function createWorkspace({ home, workspaceRoot, title, icon, now = new Date().toISOString() }) {
+export function createWorkspace({
+  home, workspaceRoot, title, icon, kind, repos, toolchains, lsp, now = new Date().toISOString(),
+}) {
   const clean = String(title ?? '').trim()
   if (!clean || clean.length > TITLE_MAX) return { error: 'bad_request', message: 'title is required' }
   if (icon !== undefined && icon !== null && icon !== '') {
     const iconErr = checkIconValue(String(icon))
     if (iconErr) return { error: 'bad_request', message: iconErr.message, path: 'icon' }
   }
+  // Coding workspace (docs/dsh_specs/dsh-coding-workspace.md, CW1). A coding
+  // workspace may exist before its repositories are added (CW2), so repos is
+  // optional here; when given it is validated like any other manifest field.
+  const kindGiven = kind !== undefined && kind !== null && kind !== ''
+  const isCoding = kind === 'coding'
+  if (kindGiven && !isCoding && kind !== 'general') {
+    return { error: 'bad_request', message: `kind must be one of ${WORKSPACE_KINDS.join(', ')}`, path: 'kind' }
+  }
+  // The coding fields describe a coding workspace; a general one may not carry
+  // them (AC-6). `kind` may be omitted when any of them is given: that is a
+  // coding workspace too.
+  const codingGiven = [repos, toolchains, lsp].some((value) => value !== undefined)
+  if (codingGiven && kindGiven && !isCoding) {
+    return { error: 'bad_request', message: 'repos, toolchains and lsp need kind: coding', path: 'kind' }
+  }
+  const coding = isCoding || codingGiven
+  const manifest = { version: 1, title: clean, inherit: 'person' }
+  if (icon) manifest.icon = String(icon)
+  if (coding) {
+    manifest.kind = 'coding'
+    if (repos !== undefined) manifest.repos = repos
+    if (toolchains !== undefined) manifest.toolchains = toolchains
+    // A coding workspace gets `lsp: auto` unless it says otherwise (spec,
+    // Workspace manifest additions).
+    manifest.lsp = lsp !== undefined ? lsp : 'auto'
+  }
+  const valid = validateManifest(manifest)
+  if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
   mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 })
   const slug = uniqueSlug(workspaceRoot, clean)
   const host = join(workspaceRoot, slug)
   mkdirSync(join(host, '.dsh', 'skills'), { recursive: true, mode: 0o700 })
   mkdirSync(join(host, '.agent-os', 'memory'), { recursive: true, mode: 0o700 })
-  const manifest = { version: 1, title: clean, inherit: 'person' }
-  if (icon) manifest.icon = String(icon)
-  writeManifest(host, manifest)
+  writeManifest(host, valid.value)
   const registry = readRegistry(home)
   const id = randomUUID()
   registry.tables ??= { workspaces: {} }
@@ -989,10 +1126,20 @@ export function createWorkspace({ home, workspaceRoot, title, icon, now = new Da
   registry.global.workspaceIds.push(id)
   registry.global.initialized = true
   writeRegistry(home, registry)
-  return { id, title: clean, path: `/workspace/${slug}`, icon: manifest.icon ?? null }
+  const out = { id, title: clean, path: `/workspace/${slug}`, icon: manifest.icon ?? null }
+  if (coding) {
+    out.kind = 'coding'
+    out.repos = manifest.repos ?? []
+    out.toolchains = manifest.toolchains ?? []
+    out.lsp = manifest.lsp
+  }
+  return out
 }
 
-export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, default_specialist, mcp_allow, hasDefaultSpecialist }) {
+export function updateWorkspace({
+  home, workspaceRoot, id, title, icon, color, default_specialist, mcp_allow, hasDefaultSpecialist,
+  kind, repos, toolchains, lsp,
+}) {
   if (!WORKSPACE_ID.test(String(id ?? ''))) return { error: 'bad_request', message: 'unknown workspace' }
   const registry = readRegistry(home)
   const rec = registry.tables?.workspaces?.[id]
@@ -1045,6 +1192,12 @@ export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, d
     if (names.length) next.mcp = { allow: [...new Set(names)].sort() }
     else delete next.mcp
   }
+  const coding = applyCodingFields(next, { kind, repos, toolchains, lsp })
+  if (!coding.ok) return { error: 'bad_request', message: coding.message, path: coding.path }
+  // Explicit `general` is the default, so it is written as no field at all
+  // (dumpManifest would otherwise keep "kind: general" in the file).
+  if (next.kind === 'general') delete next.kind
+  if (next.kind === 'coding' && next.lsp === undefined) next.lsp = 'auto'
   const valid = validateManifest(next)
   if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
   writeManifest(host, valid.value)
@@ -1058,6 +1211,10 @@ export function updateWorkspace({ home, workspaceRoot, id, title, icon, color, d
     path: rec.path,
     default_specialist: next.specialists?.default ?? null,
     mcp: next.mcp ?? null,
+    kind: next.kind ?? 'general',
+    repos: next.repos ?? [],
+    toolchains: next.toolchains ?? [],
+    lsp: next.lsp ?? 'auto',
   }
 }
 
@@ -1074,6 +1231,11 @@ export function workspaceIcon({ home, workspaceRoot, catalogDir, id }) {
 
 export function workspaceRootOf(usersDir, id) {
   return join(usersDir, id, 'workspace')
+}
+
+/** True when at least one of the person's workspaces has `kind: coding`. */
+export function hasCodingWorkspace({ home, workspaceRoot }) {
+  return listWorkspaces({ home, workspaceRoot }).some((row) => row.kind === 'coding')
 }
 
 export { WORKSPACE_ID, readdirSync, relative, statSync }

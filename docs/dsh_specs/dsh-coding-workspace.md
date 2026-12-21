@@ -144,14 +144,14 @@ OpenCode Console; reading `opencode.json` or `.opencode/agents` from repos
 # /workspace/<slug>/.agent-os/workspace.yaml
 kind: coding                 # default: general
 repos:                       # one or more; each cloned to /workspace/<slug>/<name>/
-  - name: web                # folder name, [a-z0-9-]{1,40}, unique in the workspace
+  - name: web                # folder name, [a-z0-9][a-z0-9-]{0,39}, unique in the workspace
     url: https://github.com/<owner>/web.git
     branch: main
   - name: api
     url: https://github.com/<owner>/api.git
     branch: main
 toolchains: [node, python, rust, cpp]   # union over all repos, detected on create, editable
-lsp: auto                    # auto = servers for the detected toolchains
+lsp: auto                    # auto = servers for the detected toolchains (CW1: toolchains)
 specialists:
   default: coder
 ```
@@ -167,6 +167,21 @@ patch `userd` renders for coding workspaces.
 | Worktrees + change requests | `dsh-experimental-forge-bundle` (worktree runtime, `tool-worktree`, `forge-github`), `dsh-experimental-sandbox-policy-git` |
 | Long-running commands | `dsh-experimental-terminal-bundle` |
 | Delegating to another coding agent (later) | `dsh-experimental-subagent-oar` (registry includes `claude`, `codex`, `opencode`) |
+
+The patch we render expands the bundles into their own rows (`id` + `name`,
+the names in `vendor/dsh`); `worktree` loads `sandbox-policy-git` itself, so
+the sandbox-policy row of the forge bundle is not listed separately. What
+CW1 renders (one `insert` entry, in this order):
+
+| Row id | Package | Notes |
+|---|---|---|
+| `lsp`, `lsp-stdio`, `tool-lsp` | `@deepseek-ai/dsh-lsp`, `-lsp-stdio`, `-tool-lsp` | Only when at least one wanted server is installed; `lsp-stdio.config.servers` lists them |
+| `worktree`, `tool-worktree`, `forge`, `forge-github`, `forge-gitlab`, `forge-session`, `forge-panel` | `@deepseek-ai/dsh-experimental-worktree`, `-tool-worktree`, `-forge`, `-forge-github`, `@deepseek-ai/dsh-forge-gitlab`, `@deepseek-ai/dsh-experimental-forge-session`, `@deepseek-ai/dsh-experimental-client-ui-forge` | The forge bundle's rows; `forge-github` gets its `ghCommand` in CW4 |
+| `optional-persistent-terminals` | group (`cordis:group`, `group: true`, `isolate: {terminals: true}`) with `optional-terminal-registry` (`@deepseek-ai/dsh-terminal`), `optional-terminal-panel` (`@deepseek-ai/dsh-terminal-panel`), `optional-tool-terminal` (`@deepseek-ai/dsh-tool-terminal`) | None of the row ids exists in the web-app profile, so the insert never collides |
+
+The terminal panel's default `preferredShells` is a `!!js` expression and the
+restricted YAML parser rejects tags, so the rendered panel row has no `config`
+and the default (`[]`: the platform's shell) applies.
 
 LSP rows (example rendered for `toolchains: [node, python, rust, cpp]`):
 
@@ -425,6 +440,69 @@ grep -rl "$DEEPSEEK_API_KEY" /data/dsh-home /workspace || echo clean
 
 Plus Playwright screenshots of the New coding workspace form and a thread
 using `lsp` and the change request panel.
+
+### Implementation: CW1
+
+Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
+
+- **One config tree per container.** DSH has one profile per person, not per
+  workspace. The coding rows are therefore rendered into one file,
+  `<DSH_HOME>/agent-os-coding.patch.yml`, written by `userd`
+  (`docker/platform/coding.mjs`: `renderCodingPatch`, `writeCodingPatch`) on
+  container start and after any workspace create/update. A person with no
+  `kind: coding` workspace has no file and the entrypoint passes no `--patch`
+  (`${coding_patch:+--patch "$coding_patch"}`), so none of the rows load: that
+  is how AC-6 holds for a container that may hold both general and coding
+  workspaces. The flag comes after the specialists patch and before
+  `--host`. The file is plain YAML (no tags), written to a temp file and
+  renamed, mode `0600`, and removed when the last coding workspace turns
+  general (rollback: set `kind: general`).
+- **LSP servers.** `toolchains` is the set of languages a person's coding
+  workspaces want (`lsp: auto` adds nothing beyond it; a list such as
+  `lsp: [rust, python]` adds those). Only servers whose binary exists in the
+  container are listed (`typescript-language-server`, `pyright-langserver`,
+  `rust-analyzer`, `clangd`), because one missing command makes
+  `dsh-lsp-stdio` refuse every server. With no server installed the three LSP
+  rows are left out; the forge and terminal rows are still rendered.
+- **Manifest fields** (`docker/platform/workspaces.mjs`,
+  `schemas/workspace.schema.json`). `kind` is `general` (default; never
+  written to the file) or `coding`. `repos[].name` is
+  `^[a-z0-9][a-z0-9-]{0,39}$` (not starting with `-`), at most 32 repos,
+  `url` up to 500 characters without whitespace or quotes and with a
+  `scheme://` form, `branch` `[A-Za-z0-9._/-]{1,100}` without `..`; a
+  repeated name is `workspace/duplicate-repo-name`. `toolchains` and `lsp`
+  list only `node`, `python`, `rust`, `cpp`. A coding workspace created
+  without `lsp` gets `lsp: auto`. Creating/updating `kind: general` with
+  `repos`/`toolchains`/`lsp` is refused (`path: kind`); omitting `kind` while
+  giving any of them makes a coding workspace. `listWorkspaces` rows carry
+  `kind`, `repos`, `toolchains` and `lsp`; `POST /workspaces` and
+  `POST /workspaces/update` accept them.
+- **Image choice.** `USERD_IMAGE_DEV` (compose: `${STACK:-agent-os}-dsh-dev:local`)
+  is used by `userd` when a person has a coding workspace, else
+  `USERD_IMAGE`; empty `USERD_IMAGE_DEV` keeps the slim image always. The
+  choice is made when `userd` builds the container config, so it takes effect
+  at the person's next start; a running container is not replaced.
+- **`dsh-dev` image** (`docker/dsh/Dockerfile.dev`, compose service `dsh-dev`,
+  profile `multiuser`, no ports or mounts, built on top of the slim image):
+  apt `git gh ripgrep python3 python3-pip python3-venv build-essential cmake
+  ninja-build gdb clangd`; `uv` via pip; `typescript-language-server`,
+  `typescript`, `pyright` globally via npm; Rust stable via rustup in
+  `/usr/local` with the `rust-analyzer` component. The build asserts every
+  one of those commands is on PATH (`git` and `gh` included: the build fails
+  if either is missing) and that `typescript-language-server --version`,
+  `rust-analyzer --version`, `clangd --version`, `git --version`,
+  `gh --version` and `pyright-langserver --help` exit 0. CW1 installs the
+  real `gh` only; the connector's wrapper at `/usr/local/bin/gh`, the
+  credential helper in `/etc/gitconfig` and `ghCommand` are CW4.
+  `scripts/platform/deploy.sh` restarts containers on an old `dsh-dev` image
+  after `docker compose up --build`, like it does for the slim image.
+- **Tests** (`docker/platform/coding.test.mjs`, `tests/test_dsh_docker.py`
+  `DshCodingWorkspaceCw1Test`): manifest validation and round-trip, the
+  rendered rows with and without servers, the plain-YAML output, the patch
+  file's life cycle, `userd` choosing `dsh-dev` only for coding people, and
+  the entrypoint passing the patch last only when the file exists. Building
+  the image and running the bundles in a container (AC-2, AC-3, AC-6 in a
+  live DSH) needs a build on a machine with Docker and is recorded in the PR.
 
 ## Rollout and rollback
 

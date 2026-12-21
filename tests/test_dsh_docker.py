@@ -301,5 +301,148 @@ class DshDiscoverOverlayTest(unittest.TestCase):
             self.assertTrue((sub / "keep.lock").exists())
             self.assertIn("removed stale lock .credentials.yaml.lock", out.stderr)
 
+
+DOCKERFILE_DEV = ROOT / "docker" / "dsh" / "Dockerfile.dev"
+
+
+class DshCodingWorkspaceCw1Test(unittest.TestCase):
+    """Coding workspaces, slice CW1 (docs/dsh_specs/dsh-coding-workspace.md)."""
+
+    def setUp(self):
+        self.compose = COMPOSE.read_text(encoding="utf-8")
+        self.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        self.entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
+        self.dev = DOCKERFILE_DEV.read_text(encoding="utf-8")
+
+    def service_block(self, name):
+        match = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z-]+:\n|^\S)", self.compose)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
+    def test_image_ships_the_coding_patch_module(self):
+        self.assertIn("docker/platform/coding.mjs", self.dockerfile)
+
+    def test_entrypoint_passes_the_coding_patch_last_when_present(self):
+        text = self.entrypoint
+        self.assertIn("agent-os-coding.patch.yml", text)
+        self.assertIn('coding_patch="${DSH_HOME}/agent-os-coding.patch.yml"', text)
+        self.assertIn('${coding_patch:+--patch "$coding_patch"}', text)
+        # After the specialists patch, before the bind flags.
+        self.assertLess(
+            text.index('${specialists_patch:+--patch "$specialists_patch"}'),
+            text.index('${coding_patch:+--patch "$coding_patch"}'),
+        )
+        self.assertLess(
+            text.index('${coding_patch:+--patch "$coding_patch"}'),
+            text.index('--host "$bind_host"'),
+        )
+        subprocess.run(["sh", "-n", str(ENTRYPOINT)], check=True)
+
+    def test_entrypoint_passes_no_coding_patch_for_a_general_person(self):
+        # AC-6: without the file, the variable stays empty and the flag is
+        # dropped; the row is never handed to DSH for a general-only person.
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            args_log = Path(tmp) / "node-args"
+            for name, body in (
+                ("hostname", "echo 10.0.0.2"),
+                ("node", f'for a in "$@"; do echo "$a"; done >> "{args_log}"'),
+            ):
+                script = bin_dir / name
+                script.write_text(f"#!/bin/sh\n{body}\n")
+                script.chmod(0o755)
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "DSH_HOME": str(home),
+                "DSH_PORT": "3080",
+                "DSH_BIND_HOST": "10.0.0.2",
+                "DSH_CATALOG_PATCH": "",
+                "DSH_BUNDLED_SKILL_DIR": "",
+            }
+            out = subprocess.run(
+                ["sh", str(ENTRYPOINT)], env=env, capture_output=True, text=True, check=True
+            )
+            args = args_log.read_text(encoding="utf-8").splitlines()
+            self.assertNotIn("agent-os-coding.patch.yml", "\n".join(args))
+            self.assertNotIn("coding bundles patch", out.stderr)
+            # With the patch file present, it is the last --patch argument.
+            args_log.unlink()
+            (home / "agent-os-coding.patch.yml").write_text("- insert: []\n", encoding="utf-8")
+            out = subprocess.run(
+                ["sh", str(ENTRYPOINT)], env=env, capture_output=True, text=True, check=True
+            )
+            args = args_log.read_text(encoding="utf-8").splitlines()
+            patches = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--patch"]
+            self.assertTrue(patches and patches[-1].endswith("agent-os-coding.patch.yml"), patches)
+            self.assertIn("coding bundles patch", out.stderr)
+            self.assertLess(args.index("--patch"), args.index("--host"))
+            # It comes after the specialists patch when that one exists too.
+            args_log.unlink()
+            (home / "agent-os-specialists.patch.yml").write_text("- insert: []\n", encoding="utf-8")
+            subprocess.run(["sh", str(ENTRYPOINT)], env=env, capture_output=True, text=True, check=True)
+            args = args_log.read_text(encoding="utf-8").splitlines()
+            patches = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--patch"]
+            self.assertEqual([p.rsplit("agent-os-", 1)[1] for p in patches],
+                             ["specialists.patch.yml", "coding.patch.yml"])
+
+    def test_dsh_dev_image_has_the_toolchains_and_language_servers(self):
+        text = self.dev
+        self.assertRegex(text, r"(?m)^FROM \$\{DSH_IMAGE\}$")
+        self.assertRegex(text, r"(?m)^ARG DSH_IMAGE=")
+        for package in ("git", "gh", "ripgrep", "python3", "build-essential", "cmake", "ninja-build", "gdb", "clangd"):
+            self.assertRegex(text, rf"apt-get install[^\n]*\\?\n?(?:[^\n]*\n)*?[^\n]*\b{package}\b", package)
+        self.assertIn("uv", text)
+        self.assertIn("typescript-language-server", text)
+        self.assertIn("pyright", text)
+        self.assertIn("rust-analyzer", text)
+        # The build fails when a tool the coding bundles start is missing.
+        tools = (
+            "git", "gh", "typescript-language-server", "pyright-langserver", "rust-analyzer",
+            "clangd", "cargo", "rustc", "cmake", "ninja", "gdb", "uv",
+        )
+        for tool in tools:
+            self.assertIn(tool, text, tool)
+        self.assertIn('command -v "$bin"', text)
+        self.assertRegex(text, r"(?m)^USER node$")
+        self.assertRegex(text, r"(?m)^WORKDIR /workspace$")
+        self.assertIn("ENTRYPOINT [\"/usr/bin/tini\", \"--\", \"/usr/local/bin/dsh-entrypoint\"]", text)
+        # Everything the image adds is installed as root before switching back.
+        self.assertLess(text.index("USER root"), text.index("apt-get update"))
+        self.assertLess(text.index("apt-get update"), text.rindex("USER node"))
+
+    def test_compose_builds_dsh_dev_and_points_userd_at_it(self):
+        dev = self.service_block("dsh-dev")
+        self.assertIn("image: ${STACK:-agent-os}-dsh-dev:local", dev)
+        self.assertIn('profiles: ["multiuser"]', dev)
+        self.assertIn("dockerfile: docker/dsh/Dockerfile.dev", dev)
+        self.assertIn("DSH_IMAGE: ${STACK:-agent-os}-dsh:local", dev)
+        # Not a service of its own: no ports, no mounts, no docker socket.
+        for forbidden in ("ports:", "volumes:", "docker.sock", "healthcheck:"):
+            self.assertNotIn(forbidden, dev, forbidden)
+        userd = self.service_block("userd")
+        self.assertIn("USERD_IMAGE_DEV: ${STACK:-agent-os}-dsh-dev:local", userd)
+        self.assertIn("USERD_IMAGE: ${STACK:-agent-os}-dsh:local", userd)
+        # The slim image stays the default for general workspaces.
+        self.assertEqual(
+            self.service_block("dsh").split("image:")[1].splitlines()[0].strip(),
+            "${STACK:-agent-os}-dsh:local",
+        )
+
+    def test_deploy_restarts_coding_containers_when_dsh_dev_changed(self):
+        text = (ROOT / "scripts" / "platform" / "deploy.sh").read_text(encoding="utf-8")
+        multiuser = text[text.index("if has_profile multiuser; then"):]
+        self.assertIn('restart-stale-user-dsh.sh" "$(stack_name)-dsh:local" "$(stack_name)"', multiuser)
+        self.assertIn('docker image inspect "$(stack_name)-dsh-dev:local"', multiuser)
+        self.assertLess(
+            multiuser.index('restart-stale-user-dsh.sh" "$(stack_name)-dsh:local"'),
+            multiuser.index('restart-stale-user-dsh.sh" "$(stack_name)-dsh-dev:local"'),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
