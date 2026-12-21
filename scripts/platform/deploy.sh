@@ -87,7 +87,11 @@ stack_name() { local s; s="$(env_value STACK)"; echo "${s:-agent-os}"; }
 # Staging over Tailscale (compose.staging.yaml) instead of Cloudflare.
 staging_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.staging.yaml:*) return 0 ;; esac; return 1; }
 
-# Live site also on the tailnet (compose.tailscale.yaml): a second gate.
+# Live on our own login (compose.platform.yaml): one gate, two entrances.
+live_platform() { case ":$(env_value COMPOSE_FILE):" in *:compose.platform.yaml:*) return 0 ;; esac; return 1; }
+
+# Legacy live tailnet overlay (compose.tailscale.yaml): a second gate, kept
+# for rollback by --ref. Do not enable both overlays at once.
 live_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.tailscale.yaml:*) return 0 ;; esac; return 1; }
 
 # 0 on a second copy of the stack (staging): it runs no Ollama of its own.
@@ -174,13 +178,15 @@ report() {
     echo "Allowed Tailscale logins: GATE_ALLOWED_LOGINS in $dir/.env"
     return
   fi
-  if live_over_tailscale; then
+  if live_platform || live_over_tailscale; then
     local tport
     tport="$(env_value GATE_TAILSCALE_HOST_PORT)"; tport="${tport:-3182}"
     code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$tport/__gate/health" || true)"
-    echo "GET http://127.0.0.1:$tport/__gate/health (tailnet gate) -> $code"
+    echo "GET http://127.0.0.1:$tport/__gate/health (tailnet entrance) -> $code"
     url="$(env_value TAILSCALE_URL)"
     [ -n "$url" ] && echo "Tailnet address: $url"
+    url="$(env_value DSH_PUBLIC_URL)"
+    [ -n "$url" ] && echo "Public address: $url"
   fi
   if [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ]; then
     url="$(env_value DSH_PUBLIC_URL)"
@@ -251,10 +257,22 @@ DSH_WORKSPACE=$data/workspace
 # Public address behind Cloudflare Tunnel (see the spec); leave empty for SSH-tunnel use.
 DSH_PUBLIC_URL=
 DSH_TRUSTED_HOSTS=
-# Cloudflare Access login checked by the access-gate service (tunnel profile).
+# Cloudflare Access login (legacy access mode; unused with compose.platform.yaml).
 ACCESS_TEAM_DOMAIN=
 ACCESS_AUD=
 ACCESS_ALLOWED_EMAIL_DOMAIN=
+# Our own login (compose.platform.yaml, G3+G4): Google sign-in on the public
+# entrance and authd's tailnet entrance. Redirect URI is AUTH_PUBLIC_URL
+# plus /__auth/google/callback. Fill these before deploying the overlay.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+AUTH_PUBLIC_URL=
+AUTH_ALLOWED_DOMAINS=jolearning.com
+AUTH_ADMIN_EMAILS=
+# Tailnet entrance: published on the host loopback; tailscale serve points here.
+GATE_ALLOWED_LOGINS=
+GATE_TAILSCALE_HOST_PORT=3182
+TAILSCALE_URL=
 # Model provider. Put the key here on the server (see the spec). Leave the base
 # URL empty for DeepSeek's own API (DSH uses https://api.deepseek.com/anthropic).
 DEEPSEEK_BASE_URL=
@@ -265,11 +283,12 @@ EOF
 fi
 chmod 600 .env
 if staging_over_tailscale; then
-  # Staging: no Cloudflare; the gate trusts tailscale serve's login header.
+  # Staging: no Cloudflare; authd decides who comes in.
   [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "compose.staging.yaml needs GATE_ALLOWED_LOGINS (your Tailscale login) in .env"
 else
-if live_over_tailscale; then
-  [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "compose.tailscale.yaml needs GATE_ALLOWED_LOGINS (Tailscale logins allowed in) in .env"
+if live_platform || live_over_tailscale; then
+  # Both live entrances use authd; the owner's login is seeded as admin.
+  [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "the live platform overlay needs GATE_ALLOWED_LOGINS (Tailscale logins made admin) in .env"
 fi
 case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
   *" tunnel "*)
@@ -282,9 +301,17 @@ case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
       die "CLOUDFLARE_TUNNEL_TOKEN looks like the tunnel ID; use the long token after --token on the tunnel's install page"
     fi
     unset token
-    for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN; do
-      [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has tunnel but $key is empty (see the spec)"
-    done
+    if live_platform; then
+      # G4: Cloudflare Access is off. Google sign-in and the allowed domain
+      # are enforced by authd, so the ACCESS_* keys are not used.
+      for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET AUTH_PUBLIC_URL AUTH_ALLOWED_DOMAINS; do
+        [ -n "$(env_value "$key")" ] || die "compose.platform.yaml with tunnel needs $key in .env (see dsh-login.md)"
+      done
+    else
+      for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN; do
+        [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has tunnel but $key is empty (see the spec)"
+      done
+    fi
     ;;
 esac
 fi
