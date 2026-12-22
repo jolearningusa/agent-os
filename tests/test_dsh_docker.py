@@ -5,6 +5,7 @@ a Mac and recorded in the PR.
 """
 
 import json
+import os
 import re
 import shutil
 import struct
@@ -437,6 +438,40 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
         # Everything the image adds is installed as root before switching back.
         self.assertLess(text.index("USER root"), text.index("apt-get update"))
         self.assertLess(text.index("apt-get update"), text.rindex("USER node"))
+
+    def test_dsh_dev_build_starts_pyright_instead_of_asking_for_help(self):
+        # `pyright-langserver --help` exits 1, which broke every staging deploy.
+        self.assertNotRegex(self.dev, r"(?m)^RUN .*pyright-langserver --(help|version)")
+        self.assertIn("RUN node /usr/local/lib/check-lsp.mjs pyright-langserver --stdio", self.dev)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_check_lsp_passes_only_when_the_server_answers_initialize(self):
+        log = '{"jsonrpc":"2.0","method":"window/logMessage","params":{}}'
+        answer = '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+        error = '{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"no"}}'
+
+        def server(*messages: str) -> str:
+            framed = "".join(f"Content-Length: {len(m)}\r\n\r\n{m}" for m in messages)
+            return f"process.stdin.once('data', () => process.stdout.write({json.dumps(framed)}))"
+
+        cases = {
+            "answers after a log message": (server(log, answer), 0, ""),
+            "answers with an error": (server(error), 1, "initialize failed"),
+            "exits early": ("process.exit(0)", 1, "exited before answering"),
+            "is not a language server": ("console.log('hi\\r\\n\\r\\n')", 1, "not an LSP message"),
+            "never answers": ("setInterval(() => {}, 1000)", 1, "no answer in 1500 ms"),
+        }
+        for name, (script, code, message) in cases.items():
+            # Only the silent server should reach the short timeout.
+            timeout = "1500" if name == "never answers" else "30000"
+            with self.subTest(name):
+                out = subprocess.run(
+                    ["node", str(ROOT / "docker" / "dsh" / "check-lsp.mjs"), "node", "-e", script],
+                    env={**os.environ, "CHECK_LSP_TIMEOUT_MS": timeout},
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(out.returncode, code, out.stderr)
+                self.assertIn(message, out.stderr)
 
     def test_compose_builds_dsh_dev_and_points_userd_at_it(self):
         dev = self.service_block("dsh-dev")

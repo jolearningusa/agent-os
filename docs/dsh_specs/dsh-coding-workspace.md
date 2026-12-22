@@ -667,8 +667,10 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   `/usr/local` with the `rust-analyzer` component. The build asserts every
   one of those commands is on PATH (`git` and `gh` included: the build fails
   if either is missing) and that `typescript-language-server --version`,
-  `rust-analyzer --version`, `clangd --version`, `git --version`,
-  `gh --version` and `pyright-langserver --help` exit 0. CW1 installed the
+  `rust-analyzer --version`, `clangd --version`, `git --version` and
+  `gh --version` exit 0. `pyright-langserver` has no such flag, so the build
+  starts it with `--stdio` and requires an answer to an LSP `initialize`
+  request (`docker/dsh/check-lsp.mjs`). CW1 installed the
   real `gh` only. CW4 adds the wrapper at `/usr/local/bin/gh`, the
   credential helper in `/etc/gitconfig`, and `ghCommand`.
   `scripts/platform/deploy.sh` restarts containers on an old `dsh-dev` image
