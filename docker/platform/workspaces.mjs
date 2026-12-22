@@ -11,6 +11,7 @@ import {
   renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, normalize, relative, sep } from 'node:path'
+import { CODING_DEFAULT_SPECIALIST, CODING_SPECIALIST_NAMES, codingSpecialists } from './coding-presets.mjs'
 
 export const ICON_MAX_BYTES = 256 * 1024
 export const TITLE_MAX = 80
@@ -979,10 +980,28 @@ function codingFields(value) {
 }
 
 /** Same options as updateWorkspace, for the coding fields only. */
+/** True for the `specialists` fragment CW3 wrote itself (not a person's own). */
+function isPlatformCodingSpecialists(value) {
+  if (!isPlainObject(value)) return false
+  if (value.default !== undefined && value.default !== CODING_DEFAULT_SPECIALIST) return false
+  const items = value.items
+  if (!Array.isArray(items) || items.length !== CODING_SPECIALIST_NAMES.length) return false
+  return items.every((item, i) => item === `catalog:${CODING_SPECIALIST_NAMES[i]}`)
+}
+
 function applyCodingFields(next, { kind, repos, toolchains, lsp }) {
   if (kind !== undefined) {
     if (kind === '' || kind === null) delete next.kind
     else next.kind = String(kind)
+  }
+  // CW3: switching back to general drops the coding fields, including the
+  // coder/planner/reviewer starters we added, so AC-6 still holds. A person's
+  // own specialists survive (different default or a different items list).
+  if (kind === 'general' || kind === '' || kind === null) {
+    delete next.repos
+    delete next.toolchains
+    delete next.lsp
+    if (isPlatformCodingSpecialists(next.specialists)) delete next.specialists
   }
   for (const value of [repos, toolchains, lsp]) {
     if (value !== undefined && next.kind !== 'coding') {
@@ -1008,6 +1027,10 @@ function applyCodingFields(next, { kind, repos, toolchains, lsp }) {
     else if (typeof lsp === 'string') next.lsp = lsp.trim()
     else next.lsp = lsp
   }
+  // CW3: a coding workspace offers the coder/planner/reviewer catalog starters
+  // and starts threads as coder. Existing coding workspaces get them on their
+  // next edit; a manifest that already has specialists keeps its own choices.
+  if (next.kind === 'coding' && !next.specialists) next.specialists = codingSpecialists()
   return { ok: true }
 }
 
@@ -1151,7 +1174,8 @@ function uniqueSlug(workspaceRoot, title) {
 }
 
 export function createWorkspace({
-  home, workspaceRoot, title, icon, kind, repos, toolchains, lsp, now = new Date().toISOString(),
+  home, workspaceRoot, title, icon, kind, repos, toolchains, lsp, specialists,
+  now = new Date().toISOString(),
 }) {
   const clean = String(title ?? '').trim()
   if (!clean || clean.length > TITLE_MAX) return { error: 'bad_request', message: 'title is required' }
@@ -1184,6 +1208,9 @@ export function createWorkspace({
     // A coding workspace gets `lsp: auto` unless it says otherwise (spec,
     // Workspace manifest additions).
     manifest.lsp = lsp !== undefined ? lsp : 'auto'
+    // CW3: coder is the default specialist; the three catalog starters are
+    // offered to this workspace. A caller may supply its own specialists.
+    manifest.specialists = specialists ?? codingSpecialists()
   }
   const valid = validateManifest(manifest)
   if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
@@ -1222,6 +1249,7 @@ export function createWorkspace({
     out.repos = finalManifest.repos ?? []
     out.toolchains = finalManifest.toolchains ?? []
     out.lsp = finalManifest.lsp
+    out.default_specialist = finalManifest.specialists?.default ?? null
   }
   return out
 }

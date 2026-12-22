@@ -13,6 +13,7 @@
 // missing command makes `dsh-lsp-stdio` refuse to load every server.
 import { accessSync, constants, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import { guardRow } from './coding-guard.mjs'
 import { hostDirFor, readManifest, readRegistry } from './workspaces.mjs'
 
 export const CODING_PATCH_NAME = 'agent-os-coding.patch.yml'
@@ -162,8 +163,9 @@ function codingWorkspaces({ home, workspaceRoot }) {
  * @param {string} opts.workspaceRoot person's /workspace root
  * @param {(command: string) => boolean} [opts.hasCommand] how the image is probed
  * @param {string} [opts.clientId] public GitHub App Client ID, or the placeholder
+ * @param {string} [opts.guardPlugin] catalog guard bundle name, empty until it exists
  */
-export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExists, clientId } = {}) {
+export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExists, clientId, guardPlugin } = {}) {
   const workspaces = codingWorkspaces({ home, workspaceRoot })
   if (workspaces.length === 0) return []
 
@@ -187,6 +189,10 @@ export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExi
     insert.push({ id: 'lsp-stdio', name: '@deepseek-ai/dsh-lsp-stdio', config: { servers } })
     insert.push({ id: 'tool-lsp', name: '@deepseek-ai/dsh-tool-lsp' })
   }
+  // CW3: load the guard bundle only when the catalog actually provides one.
+  // The permission table and its decision function are in coding-guard.mjs;
+  // inserting a package that does not exist would make DSH fail to start.
+  if (guardPlugin) insert.push(guardRow(guardPlugin))
   insert.push(githubAppRow(clientId))
   insert.push(...structuredClone(FORGE_ROWS))
   insert.push(...structuredClone(TERMINAL_ROWS))
@@ -258,9 +264,9 @@ export function dumpCodingPatch(rows) {
  * Write or remove `<home>/agent-os-coding.patch.yml`. Returns the path when
  * the file exists afterwards, or '' when it was removed (no coding workspaces).
  */
-export function writeCodingPatch({ home, workspaceRoot, hasCommand, clientId } = {}) {
+export function writeCodingPatch({ home, workspaceRoot, hasCommand, clientId, guardPlugin } = {}) {
   const file = join(home, CODING_PATCH_NAME)
-  const rows = renderCodingPatch({ home, workspaceRoot, hasCommand, clientId })
+  const rows = renderCodingPatch({ home, workspaceRoot, hasCommand, clientId, guardPlugin })
   if (rows.length === 0) {
     if (existsSync(file)) rmSync(file, { force: true })
     return ''

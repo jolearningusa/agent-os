@@ -78,6 +78,9 @@ export function config() {
     // Public GitHub App Client ID (docs/dsh_specs/dsh-coding-workspace.md, CW4).
     // Empty keeps the documented placeholder. Never a private key or token.
     githubClientId: process.env.GITHUB_APP_CLIENT_ID ?? '',
+    // CW3: name of the catalog guard bundle. Empty until the catalog ships it,
+    // so no missing package is inserted into the coding patch.
+    guardPlugin: process.env.DSH_GUARD_PLUGIN ?? '',
   }
 }
 
@@ -244,6 +247,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     home: homeOf(id),
     workspaceRoot: workspaceRootOf(cfg.usersDir, id),
     clientId: cfg.githubClientId,
+    guardPlugin: cfg.guardPlugin,
   })
 
   const CATALOG_MOUNT = '/opt/agent-os/catalog'

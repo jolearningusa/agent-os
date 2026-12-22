@@ -331,6 +331,11 @@ An Agent OS owned Cordis plugin loaded through the profile's
   block a prompt that contains a secret and tell the user why. Rewriting
   prompts is done by Layer B, because DSH hooks can only block them.
 
+The coding-workspace mapping (tool → permission), defaults and decision
+function live in `docker/platform/coding-guard.mjs` (CW3 of the coding
+workspaces spec). The bundle consumes that table instead of keeping a second
+copy; `guardDecision` is testable offline before the bundle exists.
+
 ### Layer B: Privacy Gateway (model boundary)
 
 DSH's model provider `baseURL` points at `privacy-gateway`, an

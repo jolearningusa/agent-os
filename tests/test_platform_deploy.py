@@ -64,6 +64,16 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}", compose)
         self.assertIn("${STACK:-agent-os}-catalogd:catalogd", compose)
 
+    def test_cw3_fetch_catalog_installs_coding_specialists(self):
+        # docs/dsh_specs/dsh-coding-workspace.md, CW3: the three presets ship
+        # with Agent OS and are copied into the catalog's specialists layer.
+        fetch = (ROOT / "scripts/platform/fetch-catalog.sh").read_text(encoding="utf-8")
+        self.assertIn("docker/catalog/specialists", fetch)
+        self.assertIn('mkdir -p "$dir/specialists"', fetch)
+        self.assertIn("specialist.*.yaml", fetch)
+        self.assertIn('cp "$file" "$dir/specialists/$(basename "$file")"', fetch)
+        self.assertIn('fetch-catalog.sh', self.text)
+
     def test_unknown_option_fails(self):
         result = subprocess.run(
             ["bash", str(SCRIPT), "--nope"], capture_output=True, text=True

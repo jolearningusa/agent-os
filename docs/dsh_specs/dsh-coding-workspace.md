@@ -1,6 +1,6 @@
 # Coding workspaces (an OpenCode-style coding environment on DSH)
 
-Status: Draft (CW1 implemented; CW2 forms and AGENTS.md implemented, clone still CW4; CW4 connector implemented) · Owner: agent (thread "Design coding environment like OpenCode") ·
+Status: Draft (CW1, CW2 without clone, CW3 and the CW4 connector implemented; clone/GitHub picker still CW4; CW4a admin page not built) · Owner: agent (thread "Design coding environment like OpenCode") ·
 Related: [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md),
 [One DSH per person](dsh-per-user.md)
@@ -710,12 +710,51 @@ the GitHub picker are not ready, so nothing may actually clone or push yet.
   `updateWorkspace` rewrites it when repos change.
 - **No clone**: until CW4 there are no checkout directories, so detection is
   empty and the manifest is the only side effect. AC-1's clone step, AC-7's
-  push, the GitHub picker, the coding specialists (CW3) and the guard
-  permission table remain later slices.
+  push and the GitHub picker remain later slices (CW4). The coding specialists
+  and the guard permission table landed in CW3, below.
 - **Tests**: `docker/platform/workspaces.test.mjs` (marker detection,
   AGENTS.md, add/remove/duplicate/general refusal, the userd route, both gate
   forms and notices) and `tests/test_dsh_docker.py`
   `DshCodingWorkspaceCw2Test` (static no-clone assertions).
+
+### Implementation: CW3 (specialists and the guard permission table)
+
+Built 2026-12-21, offline: no clone, push, GitHub credential or new Docker
+service. CW3 owns the presets, the permission table and the decision function;
+the Cordis bundle that enforces the table is a catalog harness plugin (see
+[Layer A](dsh-sandboxes-sharing-security.md)), so this slice never loads a
+package that is not installed.
+
+- **Catalog starters.** `docker/catalog/specialists/specialist.coder.yaml`,
+  `.planner.yaml` and `.reviewer.yaml` carry the personas and the `coder →
+  reviewer` delegation. `scripts/platform/fetch-catalog.sh` copies them into
+  `<catalog>/specialists/`, which `userd`'s `listSpecialists` reads as
+  read-only catalog starters; `/m/specialists` shows them and a person or a
+  workspace can copy one into its own layer to override it (W3).
+- **Manifest.** `createWorkspace` writes `specialists: { default: coder,
+  items: [catalog:coder, catalog:planner, catalog:reviewer] }` for a coding
+  workspace (`applyCodingFields` adds the same fragment to existing coding
+  workspaces on their next edit). Switching `kind` back to `general` removes
+  the coding fields and only the starters we added, so AC-6 holds. A person's
+  own specialist settings are untouched.
+- **Guard table.** `docker/platform/coding-guard.mjs` holds the DSH tool →
+  OpenCode permission mapping, the coding defaults (read/edit/shell,
+  `external_directory` deny, opaque code denied on the DSH host until
+  sandboxd, webfetch allow-list, shell denials) and the per-specialist
+  overrides. `guardDecision()` returns the allow/deny with a model-visible
+  reason; AC-4's planner rule (edit only inside `.agent-os/plans/`) and the
+  reviewer's `git diff`/`git log`-only shell are decided here and tested
+  offline. `guardRow()` is the patch row that carries the table to the plugin:
+  `renderCodingPatch` inserts it only when `guardPlugin` names a catalog
+  bundle (`DSH_GUARD_PLUGIN` in `userd`), empty by default because DSH
+  refuses a profile that names a missing package. The plugin's
+  `tools/pre-execute` hook consumes the same table when the catalog ships it.
+- **Tests**: `docker/platform/coding-specialists.test.mjs`,
+  `docker/platform/coding-guard.test.mjs`,
+  `tests/test_dsh_docker.py` `DshCodingWorkspaceCw3Test`, and the
+  `test_platform_deploy.py` fetch-catalog check. The live parts of AC-4 (an
+  in-container refusal), AC-1's clone and AC-7's push still need a running
+  stack and are CW4.
 
 ### Implementation: CW4
 
@@ -761,7 +800,7 @@ this slice.
 |---|---|
 | CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
 | CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection. As built (no clone): forms, `/workspaces/repo`, `AGENTS.md`, toolchain detection; clone and the GitHub picker stay with CW4 |
-| CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
+| CW3 | Coding specialists in the catalog; guard plugin permission table for coding. As built: three catalog starters, `default: coder` in coding manifests, `coding-guard.mjs` table and decisions; the Cordis guard bundle itself stays in the catalog |
 | CW4a | `/m/admin/github`: create the platform's GitHub App with the manifest flow, check device flow, record installations, People allow-list (and optional org-member check); `userd` renders the stored Client ID only for allowed people |
 | CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub through the GitHub App connector in `user` mode (llm-agents GA1, GA2, GA4): Plugins page Connect, device flow, credential store |
 | CW5 | Move tool execution into sandboxd; DSH image back to slim |
