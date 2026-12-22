@@ -64,8 +64,10 @@ RUN for bin in git gh rg python3 uv cargo rustc \
  && clangd --version >/dev/null \
  && git --version >/dev/null \
  && /usr/bin/gh --version >/dev/null
-# pyright-langserver has no --version flag; `--help` exits 0.
-RUN pyright-langserver --help >/dev/null
+# pyright-langserver has no --version or --help (both exit 1), so start it the
+# way the lsp bundle does and wait for its answer to an LSP `initialize`.
+COPY --chmod=0644 docker/dsh/check-lsp.mjs /usr/local/lib/check-lsp.mjs
+RUN node /usr/local/lib/check-lsp.mjs pyright-langserver --stdio
 
 # CW4: wrap gh and set the Git credential helper. Real gh stays in /usr/bin.
 # The wrapper and helper read the plugin from the catalog mount at runtime.
