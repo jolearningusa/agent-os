@@ -1011,6 +1011,89 @@ function applyCodingFields(next, { kind, repos, toolchains, lsp }) {
   return { ok: true }
 }
 
+// CW2 (docs/dsh_specs/dsh-coding-workspace.md): toolchain detection and the
+// root AGENTS.md. Cloning is CW4, so until then no checkout directory exists
+// and detection returns nothing — the fail-closed state.
+const TOOLCHAIN_MARKERS = [
+  ['node', ['package.json']],
+  ['python', ['pyproject.toml', 'requirements.txt']],
+  ['rust', ['Cargo.toml']],
+  ['cpp', ['CMakeLists.txt', 'Makefile', 'compile_commands.json']],
+]
+
+/** Toolchains implied by marker file names at a repository's root. */
+export function detectToolchains(names) {
+  const files = new Set(names.map((name) => basename(String(name))))
+  return TOOLCHAIN_MARKERS
+    .filter(([, markers]) => markers.some((marker) => files.has(marker)))
+    .map(([toolchain]) => toolchain)
+}
+
+/** Union of toolchains over the repos checked out in a coding workspace. */
+export function detectWorkspaceToolchains(workspaceDir, repos = []) {
+  const found = new Set()
+  for (const repo of repos) {
+    if (!REPO_NAME.test(String(repo?.name ?? ''))) continue
+    try {
+      for (const name of readdirSync(join(workspaceDir, repo.name))) found.add(name)
+    } catch { /* no checkout yet (CW4 clones it), or unreadable */ }
+  }
+  return detectToolchains([...found])
+}
+
+/** Root AGENTS.md naming every repository (AC-1). No URLs or credentials. */
+export function agentsMd(title, repos) {
+  const lines = [`# ${title}`, '', 'Coding workspace. Each repository is checked out in its own folder:', '']
+  for (const repo of repos) {
+    lines.push(`- \`${repo.name}/\`${repo.branch ? ` (branch \`${repo.branch}\`)` : ''}`)
+  }
+  lines.push('', 'Read the AGENTS.md inside the repository you are working on before editing.',
+    'Worktrees belong to that repository, not to this workspace root.', '')
+  return lines.join('\n')
+}
+
+/** Write (or remove) the root AGENTS.md of a coding workspace. */
+export function writeAgentsMd(workspaceDir, title, repos = []) {
+  const file = join(workspaceDir, 'AGENTS.md')
+  if (!repos.length) {
+    if (existsSync(file)) rmSync(file)
+    return null
+  }
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, agentsMd(title, repos), { mode: 0o600 })
+  renameSync(tmp, file)
+  return file
+}
+
+/** CW2: add or remove one repository on an existing coding workspace. */
+export function addWorkspaceRepo({ home, workspaceRoot, id, name, url, branch, action = 'add' }) {
+  if (!WORKSPACE_ID.test(String(id ?? ''))) return { error: 'bad_request', message: 'unknown workspace' }
+  const registry = readRegistry(home)
+  const rec = registry.tables?.workspaces?.[id]
+  if (!rec) return { error: 'not_found' }
+  const host = hostDirFor(workspaceRoot, rec.path)
+  if (!host) return { error: 'bad_request', message: 'workspace path is invalid' }
+  const current = readManifest(host)
+  if (current.error) return { error: 'bad_request', message: current.error.message, path: current.error.path }
+  if (current.manifest?.kind !== 'coding') {
+    return { error: 'bad_request', message: 'add repository needs a coding workspace', path: 'kind' }
+  }
+  const repos = current.manifest.repos ?? []
+  const cleanName = String(name ?? '').trim()
+  const next = action === 'remove'
+    ? repos.filter((repo) => repo.name !== cleanName)
+    : [...repos, {
+      name: cleanName,
+      url: String(url ?? '').trim(),
+      ...(branch ? { branch: String(branch).trim() } : {}),
+    }]
+  const out = updateWorkspace({ home, workspaceRoot, id, repos: next })
+  if (out.error) return out
+  // CW4 clones with the person's GitHub grant. Until then nothing is checked
+  // out; the page tells them to connect on the DSH Plugins page.
+  return { ...out, clone: 'pending' }
+}
+
 export function listWorkspaces({ home, workspaceRoot, catalogDir, conversations = [] }) {
   const registry = readRegistry(home)
   const ids = registry.global?.workspaceIds ?? Object.keys(registry.tables?.workspaces ?? {})
@@ -1109,7 +1192,14 @@ export function createWorkspace({
   const host = join(workspaceRoot, slug)
   mkdirSync(join(host, '.dsh', 'skills'), { recursive: true, mode: 0o700 })
   mkdirSync(join(host, '.agent-os', 'memory'), { recursive: true, mode: 0o700 })
-  writeManifest(host, valid.value)
+  // CW2: detect toolchains from checkouts when the caller did not choose them.
+  // Until CW4 clones, there are no checkouts and the list stays empty.
+  const detected = coding && toolchains === undefined
+    ? detectWorkspaceToolchains(host, valid.value.repos ?? [])
+    : []
+  const finalManifest = detected.length ? { ...valid.value, toolchains: detected } : valid.value
+  writeManifest(host, finalManifest)
+  if (coding) writeAgentsMd(host, clean, finalManifest.repos ?? [])
   const registry = readRegistry(home)
   const id = randomUUID()
   registry.tables ??= { workspaces: {} }
@@ -1129,9 +1219,9 @@ export function createWorkspace({
   const out = { id, title: clean, path: `/workspace/${slug}`, icon: manifest.icon ?? null }
   if (coding) {
     out.kind = 'coding'
-    out.repos = manifest.repos ?? []
-    out.toolchains = manifest.toolchains ?? []
-    out.lsp = manifest.lsp
+    out.repos = finalManifest.repos ?? []
+    out.toolchains = finalManifest.toolchains ?? []
+    out.lsp = finalManifest.lsp
   }
   return out
 }
@@ -1201,6 +1291,7 @@ export function updateWorkspace({
   const valid = validateManifest(next)
   if (!valid.ok) return { error: 'bad_request', message: valid.message, path: valid.path }
   writeManifest(host, valid.value)
+  if (next.kind === 'coding') writeAgentsMd(host, next.title ?? rec.title ?? 'workspace', next.repos ?? [])
   rec.updatedAt = new Date().toISOString()
   writeRegistry(home, registry)
   return {

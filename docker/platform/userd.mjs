@@ -25,7 +25,7 @@ import { nestConversations } from './delegation.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
 import {
-  applyAllWorkspacePlugins, createWorkspace, hasCodingWorkspace, listWorkspaces, saveWorkspaceSkill,
+  addWorkspaceRepo, applyAllWorkspacePlugins, createWorkspace, hasCodingWorkspace, listWorkspaces, saveWorkspaceSkill,
   seedHomeWorkspace, setWorkspacePlugin, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
 import { writeCodingPatch } from './coding.mjs'
@@ -593,6 +593,24 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return out
   }
 
+  /** CW2: add or remove one repository; the clone step stays pending (CW4). */
+  function repoOf(email, fields) {
+    const who = personHome(email)
+    if (who.error) return who
+    if (!who.id) return { error: 'no_workspace' }
+    const out = addWorkspaceRepo({
+      home: homeOf(who.id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, who.id),
+      id: fields.id,
+      name: fields.name,
+      url: fields.url,
+      branch: fields.branch,
+      action: fields.action === 'remove' ? 'remove' : 'add',
+    })
+    if (!out.error) refreshCodingPatch(who.id)
+    return out
+  }
+
   function updateWorkspaceOf(email, fields) {
     const who = personHome(email)
     if (who.error) return who
@@ -821,6 +839,12 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         const body = JSON.parse((await readBody(req)) || '{}')
         const out = updateWorkspaceOf(body.email, body)
         const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error === 'no_workspace' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/workspaces/repo') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = repoOf(body.email, body)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error ? 400 : 200
         return sendJson(res, status, out)
       }
       if (req.method === 'POST' && url.pathname === '/workspaces/skill') {

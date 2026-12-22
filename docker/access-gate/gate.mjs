@@ -443,8 +443,11 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       if (got.json.error) return { state: got.json.error }
       return { state: 'ready', id: got.json.id ?? null, workspaces: got.json.workspaces ?? [] }
     },
-    async createWorkspace(email, title, icon) {
-      return call('POST', '/workspaces', { email, title, icon })
+    async createWorkspace(email, title, icon, coding = {}) {
+      return call('POST', '/workspaces', { email, title, icon, ...coding })
+    },
+    async addWorkspaceRepo(email, fields) {
+      return call('POST', '/workspaces/repo', { email, ...fields })
     },
     async updateWorkspace(email, fields) {
       return call('POST', '/workspaces/update', { email, ...fields })
@@ -593,6 +596,21 @@ ${body}</main>
 
 const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// CW2 (docs/dsh_specs/dsh-coding-workspace.md): one repo per line,
+// `name url [branch]`. validated again by userd's manifest parser.
+export function parseRepoLines(text) {
+  return String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [name, url, branch] = line.split(/\s+/)
+    return branch ? { name, url, branch } : { name, url }
+  })
+}
+
+const WORKSPACE_NOTICES = {
+  'coding-created': 'Coding workspace created. Connect GitHub on the DSH Plugins page to clone repositories (CW4).',
+  'repo-added': 'Repository recorded in the workspace manifest. Connect GitHub on the DSH Plugins page to clone it (CW4).',
+  'repo-removed': 'Repository removed from the workspace manifest.',
+}
+
 function workspacesPage(req, res, workspaces, notice = '') {
   if (!(req.headers.accept ?? '').includes('text/html')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
@@ -637,6 +655,23 @@ function workspacesPage(req, res, workspaces, notice = '') {
     }).join('\n')
     return `<section class="skills"><h3>Plugins</h3><p class="blurb">Turning a plugin on copies its skills into this workspace. MCP servers, hooks and agents from the plugin apply to this workspace's specialists the next time Agent Cloud starts.</p><ul>${rows}</ul></section>`
   }
+  const codingBlock = (ws) => {
+    if (ws.kind !== 'coding') return ''
+    const repos = Array.isArray(ws.repos) ? ws.repos : []
+    const rows = repos.length
+      ? repos.map((repo) => `<li><div><span class="name">${escapeHtml(repo.name)}</span><span class="slug">${escapeHtml(repo.branch ?? 'main')}</span></div>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="repo-remove"><input type="hidden" name="id" value="${escapeHtml(ws.id)}"><input type="hidden" name="name" value="${escapeHtml(repo.name)}"><button type="submit">Remove</button></form></li>`).join('\n')
+      : '<p class="none">No repositories yet. Add one below.</p>'
+    const toolchains = Array.isArray(ws.toolchains) && ws.toolchains.length ? ws.toolchains.join(', ') : 'none detected'
+    return `<section class="skills"><h3>Repositories</h3>
+<p class="blurb">Cloning waits for GitHub Connect on the DSH Plugins page (CW4). Until then the manifest records the repositories and the root AGENTS.md names them.</p><ul>${rows}</ul>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="repo-add"><input type="hidden" name="id" value="${escapeHtml(ws.id)}">
+<label>Folder name <input name="name" maxlength="40" required placeholder="web"></label>
+<label>Git URL <input name="url" maxlength="500" required placeholder="https://github.com/owner/web.git"></label>
+<label>Branch <input name="branch" maxlength="100" placeholder="main"></label>
+<button type="submit">Add repository</button></form>
+<p class="blurb">Toolchains: ${escapeHtml(toolchains)} · LSP: ${escapeHtml(ws.lsp ?? 'auto')}</p></section>`
+  }
   const cards = workspaces.length === 0
     ? '<p class="empty">No workspaces yet. Create one below. Opening Agent Cloud also makes Home for a new person.</p>'
     : workspaces.map((ws) => {
@@ -644,13 +679,14 @@ function workspacesPage(req, res, workspaces, notice = '') {
         ? `<p class="err">settings file has an error${ws.error.path ? ` (${escapeHtml(ws.error.path)})` : ''}</p>`
         : ''
       const specialist = ws.default_specialist ? escapeHtml(ws.default_specialist) : 'person default'
-      const extras = ws.error ? '' : `${skillBlock(ws)}${pluginBlock(ws)}`
+      const kindLabel = ws.kind === 'coding' ? ' · coding workspace' : ''
+      const extras = ws.error ? '' : `${codingBlock(ws)}${skillBlock(ws)}${pluginBlock(ws)}`
       const mcpAllow = Array.isArray(ws.mcp?.allow) ? ws.mcp.allow.join(', ') : ''
       const mcpChoices = Array.isArray(ws.catalog_mcp) && ws.catalog_mcp.length
         ? `<p class="blurb">Catalog tools: ${ws.catalog_mcp.map((name) => escapeHtml(name)).join(', ')}. <code>memory</code> keeps notes for you, this workspace, or this thread.</p>`
         : '<p class="blurb"><code>memory</code> keeps notes for you, this workspace, or this thread.</p>'
       return `<article class="card"${ws.color ? ` style="border-color:${escapeHtml(ws.color)}"` : ''}>
-<div class="top">${iconHtml(ws, embed)}<div><h2>${escapeHtml(ws.title)}</h2><p class="sub">${Number(ws.threads) || 0} ${(Number(ws.threads) || 0) === 1 ? 'thread' : 'threads'} · default specialist: ${specialist}</p></div></div>
+<div class="top">${iconHtml(ws, embed)}<div><h2>${escapeHtml(ws.title)}</h2><p class="sub">${Number(ws.threads) || 0} ${(Number(ws.threads) || 0) === 1 ? 'thread' : 'threads'} · default specialist: ${specialist}${kindLabel}</p></div></div>
 ${err}
 <form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="update"><input type="hidden" name="id" value="${escapeHtml(ws.id)}">
 <label>Title <input name="title" value="${escapeHtml(ws.title)}" maxlength="80" required></label>
@@ -693,6 +729,14 @@ ${cards}
 <label>Title <input name="title" maxlength="80" required></label>
 <label>Icon <input name="icon" maxlength="200" placeholder="emoji, icons/file.png, or catalog:name"></label>
 <button type="submit">Create</button></form>
+<form class="create" method="post" action="${self}">${embedField}<input type="hidden" name="action" value="create-coding">
+<h2>New coding workspace</h2>
+<p class="blurb">Repositories are recorded in the manifest and named in the root AGENTS.md. Cloning starts after you connect GitHub on the DSH Plugins page (CW4); until then nothing is checked out.</p>
+<label>Title <input name="title" maxlength="80" required></label>
+<label>Icon <input name="icon" maxlength="200" placeholder="emoji, icons/file.png, or catalog:name"></label>
+<label>Repositories (one per line: name url [branch]) <textarea name="repos" rows="3" placeholder="web https://github.com/owner/web.git main"></textarea></label>
+<label>Toolchains <input name="toolchains" maxlength="100" placeholder="node, python, rust, cpp (empty = detect)"></label>
+<button type="submit">Create coding workspace</button></form>
 </main></body></html>\n`)
 }
 
@@ -729,6 +773,7 @@ async function handleWorkspaces(req, res, email, router) {
     const action = form.get('action') || ''
     const embed = form.get('embed') === '1' || embedded(req)
     const back = embed ? '/m/workspaces?embed=1' : '/m/workspaces'
+    let done = ''
     try {
       if (action === 'create') {
         const title = (form.get('title') ?? '').trim()
@@ -736,6 +781,31 @@ async function handleWorkspaces(req, res, email, router) {
         if (!title || title.length > 80) return send(400, 'Title is required.')
         const got = await router.createWorkspace(email, title, icon || undefined)
         if (got.json.error) return send(got.status === 403 ? 403 : 400, got.json.message || 'Could not create the workspace.')
+      } else if (action === 'create-coding') {
+        const title = (form.get('title') ?? '').trim()
+        const icon = (form.get('icon') ?? '').trim()
+        if (!title || title.length > 80) return send(400, 'Title is required.')
+        const repos = parseRepoLines(form.get('repos'))
+        const toolchains = (form.get('toolchains') ?? '').trim()
+        const got = await router.createWorkspace(email, title, icon || undefined, {
+          kind: 'coding',
+          ...(repos.length ? { repos } : {}),
+          ...(toolchains ? { toolchains: toolchains.split(/[\s,]+/).filter(Boolean) } : {}),
+        })
+        if (got.json.error) return send(got.status === 403 ? 403 : 400, got.json.message || 'Could not create the workspace.')
+        done = 'coding-created'
+      } else if (action === 'repo-add' || action === 'repo-remove') {
+        const id = form.get('id') ?? ''
+        if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
+        const got = await router.addWorkspaceRepo(email, {
+          id,
+          action: action === 'repo-remove' ? 'remove' : 'add',
+          name: (form.get('name') ?? '').trim(),
+          url: (form.get('url') ?? '').trim(),
+          branch: (form.get('branch') ?? '').trim(),
+        })
+        if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the repository.')
+        done = action === 'repo-remove' ? 'repo-removed' : 'repo-added'
       } else if (action === 'update') {
         const id = form.get('id') ?? ''
         if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
@@ -776,7 +846,8 @@ async function handleWorkspaces(req, res, email, router) {
       console.error(`access-gate: userd: ${err.message}`)
       return statusPage(req, res, 'failed')
     }
-    res.writeHead(303, { location: back, 'cache-control': 'no-store' })
+    const location = done ? `${back}${back.includes('?') ? '&' : '?'}notice=${done}` : back
+    res.writeHead(303, { location, 'cache-control': 'no-store' })
     return res.end()
   }
   let list
@@ -787,7 +858,8 @@ async function handleWorkspaces(req, res, email, router) {
     return statusPage(req, res, 'failed')
   }
   if (list.state !== 'ready') return statusPage(req, res, list.state)
-  return workspacesPage(req, res, list.workspaces)
+  const notice = WORKSPACE_NOTICES[new URL(req.url, 'http://gate').searchParams.get('notice')] ?? ''
+  return workspacesPage(req, res, list.workspaces, notice)
 }
 
 function specialistsPage(req, res, specialists, workspaces = []) {

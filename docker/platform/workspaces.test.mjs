@@ -10,9 +10,9 @@ import { after, test } from 'node:test'
 import { conversationsPage, start as startGate } from '../access-gate/gate.mjs'
 import { createUserd } from './userd.mjs'
 import {
-  createWorkspace, listWorkspaces, loadIcon, parseManifestYaml, readManifest,
-  sanitizeSvg, saveWorkspaceSkill, seedHomeWorkspace, setWorkspacePlugin,
-  updateWorkspace, validateManifest, winningSkill, writeManifest,
+  addWorkspaceRepo, agentsMd, createWorkspace, detectToolchains, detectWorkspaceToolchains,
+  listWorkspaces, loadIcon, parseManifestYaml, readManifest, sanitizeSvg, saveWorkspaceSkill,
+  seedHomeWorkspace, setWorkspacePlugin, updateWorkspace, validateManifest, winningSkill, writeManifest,
 } from './workspaces.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
@@ -186,13 +186,18 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
     workspace_skills: [{ name: 'tax-notes', description: 'workspace notes' }],
     inherited_skills: [{ name: 'spec-writer', description: 'catalog', layer: 'catalog' }],
     catalog_plugins: [{ name: 'household-paperwork', skills: ['paper-notes'], on: false }],
+    kind: 'coding', repos: [{ name: 'web', url: 'https://github.com/a/web.git', branch: 'main' }],
+    toolchains: ['node'], lsp: 'auto',
   }]
+  const createCalls = []
+  const repoCalls = []
   const fakeUserd = http.createServer(async (req, res) => {
     let body = ''
     for await (const c of req) body += c
     const parsed = JSON.parse(body || '{}')
     if (parsed.email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
-    if (req.url === '/workspaces') return res.end(JSON.stringify({ id: 'x', path: '/workspace/garden', title: parsed.title }))
+    if (req.url === '/workspaces') { createCalls.push(parsed); return res.end(JSON.stringify({ id: 'x', path: '/workspace/garden', title: parsed.title })) }
+    if (req.url === '/workspaces/repo') { repoCalls.push(parsed); return res.end(JSON.stringify({ ok: true, clone: 'pending' })) }
     if (req.url === '/workspaces/update') return res.end(JSON.stringify({ id: parsed.id, title: parsed.title }))
     if (req.url === '/workspaces/skill' || req.url === '/workspaces/plugin') return res.end(JSON.stringify({ ok: true }))
     if (req.url === '/conversations') {
@@ -221,6 +226,14 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   assert.match(html, /Override/)
   assert.match(html, /household-paperwork/)
   assert.match(html, /Turn on/)
+  // CW2: the coding card, both forms and the fail-closed clone hint.
+  assert.match(html, /New coding workspace/)
+  assert.match(html, /Add repository/)
+  assert.match(html, /Cloning waits for GitHub Connect/)
+  assert.match(html, /coding workspace/)
+  assert.match(html, /name="repos"/)
+  assert.match(html, /Toolchains: node/)
+  assert.match(html, /value="web"/)
   const skillSave = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
     method: 'POST',
     headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
@@ -237,6 +250,35 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
     redirect: 'manual',
   })
   assert.equal(created.status, 303)
+  // CW2: the coding form sends kind + parsed repos, repo-add goes to its own
+  // userd route, and both redirect with a GitHub Connect notice.
+  const coding = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+    method: 'POST',
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    body: 'action=create-coding&title=Web&repos=web%20https%3A%2F%2Fgithub.com%2Fa%2Fweb.git%20main&toolchains=node%2Cpython',
+    redirect: 'manual',
+  })
+  assert.equal(coding.status, 303)
+  assert.equal(coding.headers.get('location'), '/m/workspaces?notice=coding-created')
+  const last = createCalls.at(-1)
+  assert.equal(last.kind, 'coding')
+  assert.deepEqual(last.repos, [{ name: 'web', url: 'https://github.com/a/web.git', branch: 'main' }])
+  assert.deepEqual(last.toolchains, ['node', 'python'])
+  const repoAdd = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+    method: 'POST',
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    body: 'action=repo-add&id=22222222-2222-4222-8222-222222222222&name=api&url=https%3A%2F%2Fgithub.com%2Fa%2Fapi.git&branch=main',
+    redirect: 'manual',
+  })
+  assert.equal(repoAdd.status, 303)
+  assert.equal(repoAdd.headers.get('location'), '/m/workspaces?notice=repo-added')
+  assert.equal(repoCalls.length, 1)
+  assert.equal(repoCalls[0].action, 'add')
+  assert.equal(repoCalls[0].name, 'api')
+  const noticed = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces?notice=repo-added`, {
+    headers: headers('alice-test@example.com', { accept: 'text/html' }),
+  })
+  assert.match(await noticed.text(), /Repository recorded in the workspace manifest/)
   const conv = await fetch(`http://127.0.0.1:${gate.address().port}/m/conversations`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
   const convHtml = await conv.text()
   assert.match(convHtml, /Alice only/)
@@ -342,4 +384,85 @@ test('conversation page groups by workspace title', () => {
   conversationsPage({ headers: { accept: 'text/html' }, url: '/m/conversations' }, res, rows, workspaces)
   assert.match(res.body, /Home/)
   assert.match(res.body, /Talk/)
+})
+
+// ---- CW2 (docs/dsh_specs/dsh-coding-workspace.md) ---------------------------
+
+const CW2_REPOS = [
+  { name: 'web', url: 'https://github.com/a/web.git', branch: 'main' },
+  { name: 'api', url: 'https://github.com/a/api.git' },
+]
+
+test('CW2: marker files imply toolchains and AGENTS.md names every repo', () => {
+  assert.deepEqual(detectToolchains(['package.json', 'Cargo.toml']), ['node', 'rust'])
+  assert.deepEqual(detectToolchains(['pyproject.toml', 'CMakeLists.txt', 'go.mod']), ['python', 'cpp'])
+  assert.deepEqual(detectToolchains(['src/package.json']), ['node'])
+  assert.deepEqual(detectToolchains(['README.md']), [])
+  const text = agentsMd('Web app', CW2_REPOS)
+  assert.match(text, /# Web app/)
+  assert.match(text, /`web\/`/)
+  assert.match(text, /`api\/`/)
+  assert.match(text, /branch `main`/)
+  assert.match(text, /Worktrees belong to that repository/)
+  assert.ok(!text.includes('https://'), 'no URLs or credentials in AGENTS.md')
+})
+
+test('CW2: create writes the root AGENTS.md; add/remove repos stay in the manifest', () => {
+  const home = mkdtempSync(join(tmpdir(), 'home-'))
+  const root = mkdtempSync(join(tmpdir(), 'root-'))
+  seedHomeWorkspace(home, root)
+  const made = createWorkspace({ home, workspaceRoot: root, title: 'Web app', kind: 'coding', repos: CW2_REPOS })
+  assert.equal(made.kind, 'coding')
+  assert.deepEqual(made.repos, CW2_REPOS)
+  assert.deepEqual(made.toolchains, [], 'no checkout yet, so detection is empty (CW4 clones)')
+  const host = join(root, 'web-app')
+  const agents = readFileSync(join(host, 'AGENTS.md'), 'utf8')
+  assert.match(agents, /`web\/`/)
+  assert.match(agents, /`api\/`/)
+  assert.ok(!agents.includes('https://'))
+  // A checked-out repo's markers are what CW4 would detect.
+  mkdirSync(join(host, 'web'), { recursive: true })
+  writeFileSync(join(host, 'web', 'package.json'), '{}')
+  writeFileSync(join(host, 'web', 'pyproject.toml'), '')
+  assert.deepEqual(detectWorkspaceToolchains(host, CW2_REPOS), ['node', 'python'])
+
+  const added = addWorkspaceRepo({
+    home, workspaceRoot: root, id: made.id, name: 'docs',
+    url: 'https://github.com/a/docs.git', branch: 'dev',
+  })
+  assert.equal(added.clone, 'pending', 'CW2 does not clone')
+  assert.deepEqual(added.repos.map((r) => r.name), ['web', 'api', 'docs'])
+  assert.match(readFileSync(join(host, 'AGENTS.md'), 'utf8'), /`docs\/`/)
+  const dup = addWorkspaceRepo({ home, workspaceRoot: root, id: made.id, name: 'web', url: 'https://github.com/a/web2.git' })
+  assert.equal(dup.path, 'repos[3].name')
+  const removed = addWorkspaceRepo({ home, workspaceRoot: root, id: made.id, name: 'api', action: 'remove' })
+  assert.deepEqual(removed.repos.map((r) => r.name), ['web', 'docs'])
+  const general = createWorkspace({ home, workspaceRoot: root, title: 'Notes' })
+  const refused = addWorkspaceRepo({ home, workspaceRoot: root, id: general.id, name: 'x', url: 'https://github.com/a/x.git' })
+  assert.match(refused.message, /coding workspace/)
+  assert.equal(existsSync(join(root, 'notes', 'AGENTS.md')), false)
+})
+
+test('CW2: userd /workspaces/repo records repos without cloning or touching Docker', async () => {
+  const { u, usersDir, started } = person()
+  const alice = u.registry.create('alice-test@example.com')
+  const port = await listen(u.server)
+  closers.push(() => u.server.close())
+  const call = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer t' },
+  })
+  const made = await (await call('/workspaces', {
+    email: 'alice-test@example.com', title: 'Web app', kind: 'coding', repos: [CW2_REPOS[0]],
+  })).json()
+  assert.equal(made.kind, 'coding')
+  const host = join(usersDir, alice, 'workspace', 'web-app')
+  assert.match(readFileSync(join(host, 'AGENTS.md'), 'utf8'), /`web\/`/)
+  const added = await (await call('/workspaces/repo', {
+    email: 'alice-test@example.com', id: made.id, name: 'api', url: CW2_REPOS[1].url,
+  })).json()
+  assert.equal(added.clone, 'pending')
+  assert.deepEqual(added.repos.map((r) => r.name), ['web', 'api'])
+  assert.equal(existsSync(join(host, 'web')), false, 'CW2 never clones')
+  assert.equal(existsSync(join(host, 'api')), false)
+  assert.deepEqual(started, [], 'no Docker calls')
 })
