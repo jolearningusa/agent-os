@@ -95,8 +95,25 @@ if [ -f "$script_dir/unpack_plugins.py" ]; then
   fi
 fi
 
+# CW3: the coder/planner/reviewer presets ship with Agent OS, not with the
+# llm-agents repo. userd reads $dir/specialists as read-only catalog starters,
+# so refresh our three files there in place (never delete other people's).
+# Layout note for the catalog dir: specialists/ is ours, skills/ and plugins/
+# come from the fetched repo; repo/ is the checkout itself.
+coding_specialists="$script_dir/../../docker/catalog/specialists"
+coding_count=0
+if [ -d "$coding_specialists" ]; then
+  mkdir -p "$dir/specialists"
+  for file in "$coding_specialists"/specialist.*.yaml; do
+    [ -f "$file" ] || continue
+    cp "$file" "$dir/specialists/$(basename "$file")"
+    coding_count=$((coding_count + 1))
+  done
+  chmod -R a+rX "$dir/specialists"
+fi
+
 chmod -R a+rX "$dir/skills"
 [ -d "$dir/plugins" ] && chmod -R a+rX "$dir/plugins"
 [ -f "$dir/plugins.patch.yml" ] && chmod a+r "$dir/plugins.patch.yml"
 
-echo "catalog: was $before, now $(git rev-parse --short HEAD) (${#valid[@]} skills: ${valid[*]-none})${plugin_summary:+; $plugin_summary}"
+echo "catalog: was $before, now $(git rev-parse --short HEAD) (${#valid[@]} skills: ${valid[*]-none}; ${coding_count} coding specialists)${plugin_summary:+; $plugin_summary}"

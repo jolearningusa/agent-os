@@ -617,3 +617,54 @@ class DshCodingWorkspaceCw2Test(unittest.TestCase):
             self.assertIn(name, self.workspaces)
         for marker in ("package.json", "pyproject.toml", "Cargo.toml", "CMakeLists.txt"):
             self.assertIn(marker, self.workspaces)
+
+
+class DshCodingWorkspaceCw3Test(unittest.TestCase):
+    """CW3: coding specialists and the guard permission table.
+
+    The Cordis guard bundle itself lives in the catalog; this slice owns the
+    presets, the table and the decision function, all testable offline.
+    """
+
+    def setUp(self):
+        self.workspaces = (ROOT / "docker/platform/workspaces.mjs").read_text(encoding="utf-8")
+        self.userd = (ROOT / "docker/platform/userd.mjs").read_text(encoding="utf-8")
+        self.coding = (ROOT / "docker/platform/coding.mjs").read_text(encoding="utf-8")
+        self.presets = (ROOT / "docker/platform/coding-presets.mjs").read_text(encoding="utf-8")
+        self.guard = (ROOT / "docker/platform/coding-guard.mjs").read_text(encoding="utf-8")
+        self.fetch = (ROOT / "scripts/platform/fetch-catalog.sh").read_text(encoding="utf-8")
+
+    def test_three_catalog_specialists_are_shipped(self):
+        for name in ("coder", "planner", "reviewer"):
+            text = (ROOT / f"docker/catalog/specialists/specialist.{name}.yaml").read_text(encoding="utf-8")
+            self.assertIn(f"name: {name}", text)
+            self.assertIn("version: 1", text)
+            self.assertIn("persona: |", text)
+        self.assertIn("CODING_DEFAULT_SPECIALIST = 'coder'", self.presets)
+        self.assertIn("codingSpecialistItems", self.presets)
+        self.assertIn("codingSpecialists()", self.workspaces)
+        self.assertIn("isPlatformCodingSpecialists", self.workspaces)
+
+    def test_fetch_catalog_installs_the_starters(self):
+        self.assertIn("docker/catalog/specialists", self.fetch)
+        self.assertIn('$dir/specialists', self.fetch)
+        self.assertIn("coding specialist", self.fetch)
+
+    def test_guard_permission_table_and_decision_are_present(self):
+        for needle in (
+            "GUARD_PERMISSIONS", "TOOL_PERMISSIONS", "WEBFETCH_ALLOW_HOSTS",
+            "guardDecision", "guardRow", "permissionFor", "workspaceRelative",
+            ".agent-os/plans/", "git push --force", "rm -rf /",
+            "external_directory", "sandboxd",
+        ):
+            self.assertIn(needle, self.guard)
+        self.assertIn("guardRow(", self.coding)
+        self.assertIn("guardPlugin", self.coding)
+        self.assertIn("DSH_GUARD_PLUGIN", self.userd)
+        self.assertIn("guardPlugin: cfg.guardPlugin", self.userd)
+
+    def test_cw3_stays_offline_and_fail_closed(self):
+        for text in (self.guard, self.presets, self.coding, self.workspaces, self.userd):
+            self.assertNotIn("git clone", text)
+            self.assertNotIn("child_process", text)
+        self.assertIn("if (guardPlugin) insert.push(guardRow(guardPlugin))", self.coding)
