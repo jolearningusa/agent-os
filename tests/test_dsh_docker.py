@@ -580,3 +580,40 @@ class DshCodingWorkspaceCw4Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DshCodingWorkspaceCw2Test(unittest.TestCase):
+    """CW2: repo editing without cloning (docs/dsh_specs/dsh-coding-workspace.md).
+
+    CW4 clones with the person's GitHub grant. Until then the manifest and
+    the root AGENTS.md are the only side effects of adding a repository.
+    """
+
+    def setUp(self):
+        self.workspaces = (ROOT / "docker/platform/workspaces.mjs").read_text(encoding="utf-8")
+        self.userd = (ROOT / "docker/platform/userd.mjs").read_text(encoding="utf-8")
+        self.gate = (ROOT / "docker/access-gate/gate.mjs").read_text(encoding="utf-8")
+
+    def test_repo_route_is_fail_closed_and_does_not_clone(self):
+        self.assertIn("url.pathname === '/workspaces/repo'", self.userd)
+        self.assertIn("clone: 'pending'", self.workspaces)
+        self.assertIn("CW4 clones", self.workspaces)
+        for text in (self.workspaces, self.userd, self.gate):
+            self.assertNotIn("git clone", text)
+            self.assertNotIn("child_process", text)
+
+    def test_gate_renders_both_coding_forms(self):
+        for needle in (
+            'value="create-coding"', 'value="repo-add"', 'value="repo-remove"',
+            "parseRepoLines", "WORKSPACE_NOTICES", "Connect GitHub on the DSH Plugins page",
+        ):
+            self.assertIn(needle, self.gate)
+
+    def test_workspaces_module_detects_toolchains_and_writes_agents_md(self):
+        for name in (
+            "detectToolchains", "detectWorkspaceToolchains", "agentsMd",
+            "writeAgentsMd", "addWorkspaceRepo",
+        ):
+            self.assertIn(name, self.workspaces)
+        for marker in ("package.json", "pyproject.toml", "Cargo.toml", "CMakeLists.txt"):
+            self.assertIn(marker, self.workspaces)

@@ -1,6 +1,6 @@
 # Coding workspaces (an OpenCode-style coding environment on DSH)
 
-Status: Draft · Owner: agent (thread "Design coding environment like OpenCode") ·
+Status: Draft (CW1 implemented; CW2 forms and AGENTS.md implemented, clone still CW4; CW4 connector implemented) · Owner: agent (thread "Design coding environment like OpenCode") ·
 Related: [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md),
 [One DSH per person](dsh-per-user.md)
@@ -683,6 +683,40 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   the image and running the bundles in a container (AC-2, AC-3, AC-6 in a
   live DSH) needs a build on a machine with Docker and is recorded in the PR.
 
+### Implementation: CW2 (forms and manifest, no clone yet)
+
+Built 2026-12-21 with the user's constraint that CW3, CW4's clone step and
+the GitHub picker are not ready, so nothing may actually clone or push yet.
+
+- **`/m/workspaces`** (`docker/access-gate/gate.mjs`) gains **New coding
+  workspace** (title, icon, a `name url [branch]` textarea parsed by
+  `parseRepoLines`, and an optional toolchain list) and **Add repository** /
+  **Remove** on each coding card. `create-coding` posts `kind: coding` with
+  the parsed `repos`/`toolchains` to `userd`; `repo-add` / `repo-remove` post
+  to the new `/workspaces/repo` route. Redirects carry a notice telling the
+  person to connect GitHub on the DSH Plugins page before cloning (CW4).
+  Coding cards show the recorded repos, toolchains, `lsp` and the fail-closed
+  hint. Same-origin form posts only, as with the other `/m/` pages.
+- **`userd`** adds `/workspaces/repo` (`addWorkspaceRepo`), which reads the
+  manifest and reuses `updateWorkspace` for validation, so the browser never
+  sends a whole repo list back. It answers `clone: 'pending'`.
+- **`docker/platform/workspaces.mjs`**: `detectToolchains` maps root marker
+  files (`package.json`, `pyproject.toml`/`requirements.txt`, `Cargo.toml`,
+  `CMakeLists.txt`/`Makefile`/`compile_commands.json`) to `node`, `python`,
+  `rust`, `cpp`; `detectWorkspaceToolchains` takes the union over checkouts;
+  `agentsMd` / `writeAgentsMd` keep the root `AGENTS.md` naming every repo
+  (AC-1's file, with no URLs or credentials). `createWorkspace` detects
+  toolchains when the form leaves them empty and writes `AGENTS.md`;
+  `updateWorkspace` rewrites it when repos change.
+- **No clone**: until CW4 there are no checkout directories, so detection is
+  empty and the manifest is the only side effect. AC-1's clone step, AC-7's
+  push, the GitHub picker, the coding specialists (CW3) and the guard
+  permission table remain later slices.
+- **Tests**: `docker/platform/workspaces.test.mjs` (marker detection,
+  AGENTS.md, add/remove/duplicate/general refusal, the userd route, both gate
+  forms and notices) and `tests/test_dsh_docker.py`
+  `DshCodingWorkspaceCw2Test` (static no-clone assertions).
+
 ### Implementation: CW4
 
 Decided while building CW4 (2026-12-21); CW4a (`/m/admin/github`) is not in
@@ -726,7 +760,7 @@ this slice.
 | Slice | What |
 |---|---|
 | CW1 | `dsh-dev` image; `kind: coding` in the manifest; `userd` renders LSP, forge-bundle, terminal-bundle rows for coding workspaces |
-| CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection |
+| CW2 | `/m/workspaces` "New coding workspace" and "Add repository": GitHub picker (one or more repos), clone, root `AGENTS.md`, toolchain detection. As built (no clone): forms, `/workspaces/repo`, `AGENTS.md`, toolchain detection; clone and the GitHub picker stay with CW4 |
 | CW3 | Coding specialists in the catalog; guard plugin permission table for coding |
 | CW4a | `/m/admin/github`: create the platform's GitHub App with the manifest flow, check device flow, record installations, People allow-list (and optional org-member check); `userd` renders the stored Client ID only for allowed people |
 | CW4 | Secrets from memory: model routes and MCP headers via plugin realm; GitHub through the GitHub App connector in `user` mode (llm-agents GA1, GA2, GA4): Plugins page Connect, device flow, credential store |
