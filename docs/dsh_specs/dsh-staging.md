@@ -82,6 +82,10 @@ The repository is public, so no self-hosted runner (decided 2026-12-13).
    folders.
 4. The host key is pinned in the `STAGING_KNOWN_HOSTS` secret
    (`StrictHostKeyChecking=yes`).
+5. The job may run 75 minutes: `deploy.sh` waits up to 20 minutes for the
+   services after the build, and a full rebuild on the server can take over
+   30. A shorter limit cancels the job before `deploy.sh` can print the log of
+   the service that is not healthy.
 
 No new GitHub account and no new server account. A separate Linux user was
 considered: it would still need the `docker` group, which is root-equivalent,
