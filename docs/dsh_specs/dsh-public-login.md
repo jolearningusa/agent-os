@@ -23,7 +23,8 @@ the tunnel.
 
 ## Decisions (user, 2026-12-24)
 
-- Public entrance: **Tailscale Funnel first**; if that does not work with
+- Public entrance: **Tailscale Funnel first**, on its own node named
+  **`agent-cloud`**, not the server's name `johome-desktop`; if that does not work with
   Google, a **small cloud server forwarding a `jolearning.com` address**.
 
 - Outside the tailnet, people sign in with **Google**. Admission: the
@@ -61,7 +62,7 @@ switches it to `compose.platform.yaml` first.
 
 | Option | TLS ends at | Needs | Verdict |
 |---|---|---|---|
-| **A. Tailscale Funnel on the server's node name** | Our server (Funnel relays cannot decrypt) | Funnel node attribute in the tailnet policy; Google accepts a `*.ts.net` redirect | **Chosen.** No new vendor, no open router port, no home IP published, better privacy than Cloudflare (which terminates TLS). |
+| **A. Tailscale Funnel on a dedicated node `agent-cloud`** (a Tailscale container on the server) | Our server (Funnel relays cannot decrypt) | Funnel node attribute in the tailnet policy; Google accepts a `*.ts.net` redirect | **Chosen.** No new vendor, no open router port, no home IP published, better privacy than Cloudflare (which terminates TLS). |
 | B. Small cloud server (VPS) on the tailnet, Caddy with Let's Encrypt on `agent-w.jolearning.com`, forwarding over the tailnet to the server | The VPS | A VPS (a few dollars a month), DNS A record for `agent-w.jolearning.com`, a tag and ACL for it | **Fallback** (user, 2026-12-24): if Google refuses the `ts.net` redirect, or a `jolearning.com` address is wanted. |
 | C. Keep the Cloudflare Tunnel as transport only (PR 146 as is) | Cloudflare | Nothing new | Rejected: contradicts "remove Cloudflare". |
 | D. Router port-forward + Caddy on the home server | Our server | Open 443 on the home router, publishes the home IP | Rejected: exposes the home network directly. |
@@ -71,9 +72,20 @@ switches it to `compose.platform.yaml` first.
 - **Funnel cannot serve a Tailscale Service.** The CLI refuses
   `--service` with funnel ("--service flag is not supported with funnel",
   `cmd/tailscale/cli/serve_v2.go` in `tailscale/tailscale`). So the public
-  address is the **server's own node name**,
-  `https://<machine>.<tailnet>.ts.net/` (today
-  `johome-desktop.tailaeff92.ts.net`), not `agent-w.<tailnet>.ts.net`.
+  address is a **node name**, not `agent-w.<tailnet>.ts.net`.
+- **A dedicated node gives the public address its own name** (user,
+  2026-12-24: not `johome-desktop`). The official `tailscale/tailscale`
+  image runs a separate node with its own name (`TS_HOSTNAME`), its own
+  state, and a Serve config file (`TS_SERVE_CONFIG`, with `${TS_CERT_DOMAIN}`
+  replaced by the node's name, `cmd/containerboot/main.go` and `serve.go`);
+  a Serve config can set `AllowFunnel`. It runs in userspace networking by
+  default, so it needs no extra privileges, and it proxies straight to
+  `access-gate:8080` on the compose network. The server's own node
+  (`johome-desktop`, staging on :8443, SSH, deploys) is untouched.
+  Rejected alternatives: renaming the server's machine (changes the staging
+  URL, SSH name and CI targets); a second `tailscaled` on the host (separate
+  socket and systemd unit, harder to manage than a compose service).
+  Not tested in our tailnet yet; P2 proves it (AC-1).
 - **Funnel ports** are 443, 8443 and 10000 (TLS only). Staging already uses
   the node's 8443 through `tailscale serve`; the public entrance takes **443**.
   Running `tailscale serve` on a port that Funnel uses turns Funnel off for
@@ -84,8 +96,9 @@ switches it to `compose.platform.yaml` first.
   first (`ipn/ipnlocal/serve.go`, `addTailscaleIdentityHeaders`). A tailnet
   device opening the same node:443 URL gets identity headers instead.
 - **Funnel needs** HTTPS certificates and MagicDNS on in the tailnet and the
-  `funnel` node attribute for the server (it is a tagged node, so the policy
-  targets its tag).
+  `funnel` node attribute for that node. It is a tagged node
+  (`tag:agent-public`), so the policy grants the attribute to that tag only;
+  the server's own tag gets no Funnel.
 - **Google redirect URIs** must be HTTPS, not an IP, with a host under a
   public suffix; matching is exact. `ts.net` is on the Public Suffix List
   (private section, added by Tailscale), so `tailaeff92.ts.net` counts as a
@@ -98,16 +111,28 @@ switches it to `compose.platform.yaml` first.
   (an Internal app admits only the jolearning.com Workspace). With only
   `openid email profile` (non-sensitive) and no custom logo, publishing
   status **In production** needs no Google verification. The redirect host's
-  domain (`tailaeff92.ts.net`) goes on the Branding page's authorized
+  domain (`<tailnet>.ts.net`) goes on the Branding page's authorized
   domains; if Google asks to verify ownership of it, use publishing status
   **Testing** instead (up to 100 test users, each also listed in the console,
   with a "not verified" notice) and record that in Open questions.
 
+## Name
+
+The public node is called **`agent-cloud`** (user, 2026-12-24). It is one
+`.env` key, `PUBLIC_NODE_NAME` (default
+`agent-cloud`), so the public URL is
+`https://${PUBLIC_NODE_NAME}.<tailnet>.ts.net`, today
+`https://agent-cloud.tailaeff92.ts.net`. Changing it later means: new key
+value, redeploy, and updating the Google redirect URI, `AUTH_PUBLIC_URL` and
+`DSH_TRUSTED_HOSTS` (see Failure modes, "Node renamed"). Tailscale adds a
+suffix (`agent-cloud-1`) if the name is taken in the tailnet; the deploy
+check below fails in that case instead of serving a wrong URL.
+
 ## Architecture
 
 ```text
-public (anyone):  browser ─► Funnel  https://<machine>.<tailnet>.ts.net/  (TLS ends on the server)
-                     ─► tailscaled ─► 127.0.0.1:3183 ─► access-gate :8080 (public entrance)
+public (anyone):  browser ─► Funnel  https://agent-cloud.<tailnet>.ts.net/  (TLS ends on the server)
+                     ─► funnel container (own node agent-cloud) ─► access-gate :8080 (public entrance)
                                                             │ /__auth/* ─► authd ─► Google
 tailnet (members): browser ─► svc:agent-w https://agent-w.<tailnet>.ts.net/
                      ─► 127.0.0.1:3182 ─► access-gate :8081 (tailnet entrance) ─► authd
@@ -119,10 +144,28 @@ and per-person DSH are as built in G1–G5.
 
 ## Changes (for the implementing agent)
 
-1. **`compose.platform.yaml`**: publish the public listener on the host
-   loopback as well: `127.0.0.1:${GATE_PUBLIC_HOST_PORT:-3183}:8080`. Put
-   `access-gate` in profiles `["tunnel", "multiuser"]` so it runs without the
-   `tunnel` profile.
+1. **`compose.platform.yaml`**:
+   - put `access-gate` in profiles `["tunnel", "multiuser"]` so it runs
+     without the `tunnel` profile. The public listener `:8080` stays
+     unpublished on the host (only the compose network reaches it).
+   - new service **`funnel`**, profile `funnel`: image
+     `tailscale/tailscale` pinned to a version tag (not `latest`);
+     `hostname`/`TS_HOSTNAME=${PUBLIC_NODE_NAME:-agent-cloud}`;
+     `TS_AUTHKEY=${PUBLIC_NODE_AUTHKEY:-}` (only used for the first login);
+     `TS_EXTRA_ARGS=--advertise-tags=tag:agent-public`;
+     `TS_STATE_DIR=/var/lib/tailscale` on a named volume `funnel-state`;
+     `TS_SERVE_CONFIG=/config/serve.json` from a committed
+     `docker/funnel/serve.json`; userspace networking (the image default; no
+     `NET_ADMIN`, no `/dev/net/tun`); no published ports; `restart:
+     unless-stopped`; json-file log rotation like the other services.
+   - `docker/funnel/serve.json`:
+     ```json
+     {
+       "TCP": {"443": {"HTTPS": true}},
+       "Web": {"${TS_CERT_DOMAIN}:443": {"Handlers": {"/": {"Proxy": "http://access-gate:8080"}}}},
+       "AllowFunnel": {"${TS_CERT_DOMAIN}:443": true}
+     }
+     ```
 2. **Cloudflare off**: `COMPOSE_PROFILES=multiuser` (no `tunnel`) is the
    normal live setting; `cloudflared` stays defined only for rollback until
    P4. `deploy.sh`:
@@ -130,30 +173,37 @@ and per-person DSH are as built in G1–G5.
      `GOOGLE_CLIENT_SECRET`, `AUTH_PUBLIC_URL`, `AUTH_ALLOWED_DOMAINS`
      whenever `PUBLIC_ENTRANCE` is `funnel` or `forwarder` (new `.env` key; values `funnel`,
      `forwarder`, `tunnel`, `none`), not only with the `tunnel` profile;
+   - with `PUBLIC_ENTRANCE=funnel`, require the `funnel` profile in
+     `COMPOSE_PROFILES`, and require `PUBLIC_NODE_AUTHKEY` only while the
+     `funnel-state` volume holds no node state (first deploy);
    - require `CLOUDFLARE_TUNNEL_TOKEN` only when `PUBLIC_ENTRANCE=tunnel`;
    - watch `access-gate` health whenever the platform overlay is on;
-   - after the deploy, `curl` `http://127.0.0.1:3183/__gate/health` and
-     print `AUTH_PUBLIC_URL` as the public address.
-3. **`AUTH_PUBLIC_URL`** = `https://<machine>.<tailnet>.ts.net` (no trailing
-   slash). `DSH_TRUSTED_HOSTS` gains that host. Keep `DSH_PUBLIC_URL` on the
+   - after the deploy with `funnel`: run
+     `docker compose exec funnel tailscale status --json` and fail unless the
+     node's DNS name starts with `${PUBLIC_NODE_NAME}.` and equals the host
+     of `AUTH_PUBLIC_URL`; run `tailscale funnel status` in the container and
+     fail unless it shows Funnel on for 443; print `AUTH_PUBLIC_URL` as the
+     public address.
+3. **`AUTH_PUBLIC_URL`** = `https://agent-cloud.<tailnet>.ts.net` (no
+   trailing slash; follows `PUBLIC_NODE_NAME`). `DSH_TRUSTED_HOSTS` gains that host. Keep `DSH_PUBLIC_URL` on the
    tailnet address.
 4. **Gate, public entrance**: no change in trust rules: it never reads
    `Tailscale-User-*` (existing AC-7 of dsh-login), so a tailnet device that
    opens the public URL simply signs in with Google. Add:
    - a per-client-IP rate limit on `/__auth/google/start` and
      `/__auth/google/callback` (20 requests per minute, `429` beyond), keyed
-     by the `X-Forwarded-For` that Serve sets (the gate is reachable only
-     from loopback and the internal network, so the header is Serve's);
+     by the `X-Forwarded-For` that Serve in the `funnel` container sets
+     (`:8080` is reachable only from the compose network, so the header
+     comes from Serve or, during rollout, `cloudflared`);
    - log `entrance=funnel` when `Tailscale-Funnel-Request: ?1` is present
      (content-free, no IPs in logs).
-5. **`scripts/platform/setup-funnel.sh`** (new, run once on the server by the
-   owner, like `setup-staging.sh`): checks `tailscale status` for the funnel
-   attribute, runs
-   `tailscale funnel --bg --https=443 http://127.0.0.1:3183`, prints the
-   public URL and the exact redirect URI to paste into Google, and refuses if
-   443 on the node already has a `serve` (non-funnel) handler.
+5. **No host-level setup script**: the `funnel` service replaces the earlier
+   plan of running `tailscale funnel` on the server's own node. `deploy.sh`
+   prints the exact redirect URI to paste into Google
+   (`${AUTH_PUBLIC_URL}/__auth/google/callback`) after a funnel deploy.
 6. **Docs**: this spec; `dsh-server-deploy.md` public-address section points
-   here; `.env.example` gains `PUBLIC_ENTRANCE`, `GATE_PUBLIC_HOST_PORT`.
+   here; `.env.example` gains `PUBLIC_ENTRANCE`, `PUBLIC_NODE_NAME`,
+   `PUBLIC_NODE_AUTHKEY` (empty).
 
 ## Fallback: cloud forwarder (option B)
 
@@ -162,14 +212,14 @@ authd; only the way in changes.
 
 ```text
 browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, TLS ends here)
-        ─► tailnet ─► server  tailscale serve --https=10000 ─► 127.0.0.1:3183 ─► gate :8080
+        ─► tailnet ─► agent-cloud node :443 (Serve, Funnel may be off) ─► gate :8080
 ```
 
 - VPS: any small Linux server; Tailscale with tag `tag:edge`; Caddy
-  `reverse_proxy https://<machine>.<tailnet>.ts.net:10000`. The server:
-  `tailscale serve --bg --https=10000 http://127.0.0.1:3183` (tailnet only,
-  no Funnel).
-- Tailnet policy: `tag:edge` may reach only the server's port 10000. The
+  `reverse_proxy https://agent-cloud.<tailnet>.ts.net`. The `funnel`
+  service stays as is (its Serve answers tailnet peers too); turn
+  `AllowFunnel` off if the ts.net address should not be public.
+- Tailnet policy: `tag:edge` may reach only `tag:agent-public:443`. The
   VPS is a tagged node, so Serve adds no identity headers; the public
   entrance ignores them anyway.
 - DNS: `agent-w.jolearning.com` A record to the VPS (DNS only, no proxy).
@@ -181,18 +231,29 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
 
 ## Owner steps (one time)
 
-1. Tailscale admin console, access controls: add
-   `"nodeAttrs": [{"target": ["tag:jolearning"], "attr": ["funnel"]}]`
-   (the server's tag), and confirm HTTPS certificates and MagicDNS are on.
+1. Tailscale admin console, access controls (tailnet policy file):
+   - under `tagOwners` add `"tag:agent-public": ["autogroup:admin"]`;
+   - add `{"target": ["tag:agent-public"], "attr": ["funnel"]}` to
+     `nodeAttrs` (create the `nodeAttrs` list if it is missing);
+   - add no grant **from** `tag:agent-public`: the node needs to reach
+     nothing on the tailnet (its proxy target is on the compose network);
+   - confirm HTTPS certificates and MagicDNS are on (DNS page).
+   Then Settings, Keys, "Generate auth key": tags `tag:agent-public`, not
+   reusable, not ephemeral, pre-approved. Put it in the server `.env` as
+   `PUBLIC_NODE_AUTHKEY` for the first deploy only (it expires unused after
+   90 days; tagged nodes have key expiry off, so no renewal is needed).
 2. Google Cloud console, the existing OAuth client: add the authorized
-   redirect URI `https://<machine>.<tailnet>.ts.net/__auth/google/callback`;
+   redirect URI `https://agent-cloud.tailaeff92.ts.net/__auth/google/callback`
+   (exactly; if `PUBLIC_NODE_NAME` changes, the first part changes with it);
    Branding: user type External, authorized domain `<tailnet>.ts.net`,
    publishing status In production (or Testing, see above).
-3. Server `.env`: `PUBLIC_ENTRANCE=funnel`, `COMPOSE_PROFILES=multiuser`,
+3. Server `.env`: `PUBLIC_ENTRANCE=funnel`, `COMPOSE_PROFILES=multiuser,funnel`,
+   `PUBLIC_NODE_NAME=agent-cloud`, `PUBLIC_NODE_AUTHKEY` (step 1),
    `COMPOSE_FILE=compose.yaml:compose.gpu.yaml:compose.platform.yaml`,
    `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (typed on the server, never in
-   chat), `AUTH_PUBLIC_URL`, `AUTH_ALLOWED_DOMAINS=jolearning.com`,
-   `DSH_TRUSTED_HOSTS` += the node name.
+   chat), `AUTH_PUBLIC_URL=https://agent-cloud.tailaeff92.ts.net`,
+   `AUTH_ALLOWED_DOMAINS=jolearning.com`,
+   `DSH_TRUSTED_HOSTS` += `agent-cloud.tailaeff92.ts.net`.
 4. Invite outside testers on `/m/admin` (or
    `docker compose exec authd node authd.mjs invite <email>`).
 5. After P3 passes: delete the Cloudflare tunnel and the
@@ -200,14 +261,17 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
 
 ## Boundaries: security, privacy, data
 
-- The server's node:443 becomes reachable from the whole internet. Anonymous
+- The `agent-cloud` node's 443 becomes reachable from the whole internet;
+  the server's own node gets no Funnel and nothing new. Anonymous
   requests see only the login page, `/__auth/*` and `/__gate/health`;
   everything else is `302` to the login page (browsers) or `401` (API,
   WebSocket), as built in G2.
 - TLS ends on our server; Tailscale's relays see only encrypted traffic.
   Cloudflare no longer sees any traffic.
-- The public listener is published on `127.0.0.1` only; Funnel is the one way
-  to it from outside. The tailnet listener keeps its own port, so a public
+- The public listener is not published on the host; the `funnel` container
+  on the compose network is the one way to it from outside. The container
+  has no tailnet grants and no extra Linux capabilities; its node state
+  (`funnel-state` volume) is a credential and stays on the server. The tailnet listener keeps its own port, so a public
   request can never present a Tailscale identity.
 - No new personal data is stored. IPs are used in memory for rate limiting
   and are not logged.
@@ -218,8 +282,10 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
 | Failure | Effect |
 |---|---|
 | Google rejects the `ts.net` redirect | The console refuses to save the URI, or sign-in shows a Google policy error; P2 catches it before Cloudflare is removed; switch to option B. |
-| Funnel off or the attribute removed | Public URL unreachable; tailnet address keeps working. |
-| Machine renamed | Public URL and redirect URI change; update Google, `AUTH_PUBLIC_URL`, `DSH_TRUSTED_HOSTS`. |
+| Funnel off, the attribute removed, or the `funnel` container down | Public URL unreachable; tailnet address keeps working. |
+| Node renamed (`PUBLIC_NODE_NAME` or in the admin console) | Public URL and redirect URI change; update Google, `AUTH_PUBLIC_URL`, `DSH_TRUSTED_HOSTS`. The deploy check fails until they agree. |
+| Name already taken (`agent-cloud-1`) | Deploy check fails; remove the old machine in the admin console or pick another name. |
+| `funnel-state` volume lost | Node needs a new auth key; old machine entry must be removed first or the name gets a suffix. |
 | Abuse of the login routes | `429` from the rate limit; authd and Google unaffected. |
 
 ## Acceptance criteria
@@ -234,11 +300,14 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
 - AC-4: Without a session, `GET /` on the public URL is `302` to the login
   page and `GET /api/...` is `401`; a request carrying a forged
   `Tailscale-User-Login` through Funnel still gets `302`.
-- AC-5: `docker compose config` with `COMPOSE_PROFILES=multiuser` and the
-  platform overlay lists `access-gate` and not `cloudflared`; the gate
-  publishes `127.0.0.1:3183→8080` and `127.0.0.1:3182→8081` and nothing else.
+- AC-5: `docker compose config` with `COMPOSE_PROFILES=multiuser,funnel`
+  and the platform overlay lists `access-gate` and `funnel` and not
+  `cloudflared`; the gate publishes only `127.0.0.1:3182→8081`; `funnel`
+  publishes no ports, has no added capabilities and no devices.
 - AC-6: `deploy.sh` with `PUBLIC_ENTRANCE=funnel` fails fast when a Google
-  key is missing and never asks for `CLOUDFLARE_TUNNEL_TOKEN`.
+  key is missing, when `funnel` is not in `COMPOSE_PROFILES`, or when the
+  node's name does not match `AUTH_PUBLIC_URL`, and never asks for
+  `CLOUDFLARE_TUNNEL_TOKEN`.
 - AC-7: More than 20 `/__auth/google/start` requests per minute from one
   client IP get `429`.
 - AC-8: After P4, no container, `.env` key or DNS record for Cloudflare is in
@@ -248,9 +317,10 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
 
 - Unit/HTTP tests: gate rate limit and Funnel-header logging
   (`docker/access-gate/gate.test.mjs`); compose profile and port test
-  (`tests/test_platform_staging.py`); `deploy.sh` key checks
+  (`tests/test_platform_staging.py`), including a JSON check of
+  `docker/funnel/serve.json`; `deploy.sh` key checks
   (`tests/test_platform_deploy.py`).
-- On the server after deploy: `curl -sI https://<machine>.<tailnet>.ts.net/`
+- On the server after deploy: `curl -sI https://agent-cloud.tailaeff92.ts.net/`
   from outside the tailnet (`302` to `/__auth/login`), then a real Google
   sign-in on a phone off the tailnet, with screenshots of the login page and
   the signed-in sidebar for the PR.
@@ -270,15 +340,12 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
    record; a PR removes `cloudflared`, `CLOUDFLARE_TUNNEL_TOKEN`, the
    `access`/`tailscale` gate modes and `compose.tailscale.yaml` (AC-8).
 
-Rollback (P2/P3): put `tunnel` back in `COMPOSE_PROFILES` and redeploy; turn
-Funnel off with `tailscale funnel --https=443 off`.
+Rollback (P2/P3): put `tunnel` back in `COMPOSE_PROFILES`, drop `funnel`,
+and redeploy (the `funnel` container stops, so the public URL is gone).
 
 ## Open questions
 
-1. Is a friendlier public name wanted? Funnel only serves node names, so it
-   would mean renaming the server's machine (which also changes the staging
-   URL and SSH name), or option C with `agent-w.jolearning.com`.
-2. Consent screen: In production without verification (recommended) or
+1. Consent screen: In production without verification (recommended) or
    Testing with a 100-user list, depending on what Google asks for the
    `ts.net` authorized domain.
-3. Confirm "email (?)" means invited individual addresses (assumed here).
+2. Confirm "email (?)" means invited individual addresses (assumed here).
