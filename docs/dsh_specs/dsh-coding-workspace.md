@@ -755,6 +755,10 @@ package that is not installed.
   `test_platform_deploy.py` fetch-catalog check. The live parts of AC-4 (an
   in-container refusal), AC-1's clone and AC-7's push still need a running
   stack and are CW4.
+- **Image.** The DSH image copies `coding-presets.mjs` and `coding-guard.mjs`
+  into `/usr/local/lib/platform/` with the other `userd` modules.
+  `workspaces.mjs` imports the presets and `coding.mjs` imports the guard, so
+  `userd` cannot start if either file is missing from the image.
 
 ### Implementation: CW4
 
