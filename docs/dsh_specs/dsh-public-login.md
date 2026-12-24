@@ -48,8 +48,14 @@ already manage both lists, so this spec needs no new admission code.
 | Tailnet address | `https://agent-w.<tailnet>.ts.net/` = Tailscale Service `svc:agent-w` → `127.0.0.1:3182` |
 | PR 147 (`CLOUDFLARED_REPLICAS=0`) | Closed without merging. This spec replaces it. |
 
-Verify the live server's `.env` (`COMPOSE_FILE`, `COMPOSE_PROFILES`) before
-rollout: the 2026-12-20 notes say live still ran `compose.tailscale.yaml`.
+Live server (last reported 2026-12-22, not re-checked for this spec): people
+reach it **both** ways, the tailnet address above and the Cloudflare Tunnel
+at `agent-w.jolearning.com` (Cloudflare Access). The 2026-12-20 notes say it
+ran `compose.tailscale.yaml` (second gate, `GATE_AUTH=tailscale`), not yet
+`compose.platform.yaml`. So the rollout below starts with Cloudflare still on
+(P2) and only turns it off in P3. Verify the live `.env` (`COMPOSE_FILE`,
+`COMPOSE_PROFILES`) before P2; if it still uses `compose.tailscale.yaml`, P2
+switches it to `compose.platform.yaml` first.
 
 ## Choice of public entrance
 
