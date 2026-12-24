@@ -478,10 +478,21 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     log(`userd: started ${name} (${imageFor(id)})`)
   }
 
+  /** True when a container was created with other address settings than
+   *  userd's current ones (spec dsh-per-user AC-10): DSH reads them once at
+   *  start, so it would refuse a newly added public address with 403. */
+  function addressStale(c) {
+    const env = c.Config?.Env
+    if (!Array.isArray(env)) return false
+    const want = [`DSH_PUBLIC_URL=${cfg.publicUrl}`, `DSH_TRUSTED_HOSTS=${cfg.trustedHosts}`]
+    return want.some((line) => !env.includes(line))
+  }
+
   async function state(id) {
     const c = await docker.inspectContainer(containerName(id))
     if (!c) return { state: starting.has(id) ? 'starting' : 'stopped' }
     const out = { started_at: c.State.StartedAt, image: c.Config?.Labels?.['agent-os.image'] }
+    if (c.State.Running && addressStale(c)) return { ...out, state: 'stale' }
     if (c.State.Restarting) return { ...out, state: 'starting' }
     if (!c.State.Running) {
       // Crashed (and Docker gave up restarting it) a moment ago: failed, so
@@ -511,11 +522,16 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     if (now.state === 'failed' || Date.now() - (failedAt.get(id) ?? 0) < 60000) {
       return { id, state: 'failed' }
     }
+    if (now.state === 'stale') {
+      // Same person, same slot: replace without a capacity check.
+      log(`userd: replacing ${containerName(id)} (address settings changed)`)
+    } else {
     // stopped: start it if there is room.
     const running = await runningUsers()
     if (running.length >= cfg.maxRunning) {
       log(`userd: capacity_full for ${id} (${running.length}/${cfg.maxRunning} running)`)
       return { id, state: 'capacity_full' }
+    }
     }
     const job = start(id)
       .catch((err) => {

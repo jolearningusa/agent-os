@@ -126,6 +126,18 @@ require_google_keys() {
   done
 }
 
+# DSH refuses (403 "forbidden") any Host not in DSH_TRUSTED_HOSTS, so the
+# public address must be listed there (dsh-public-login.md, owner step 3).
+public_host_trusted() {
+  local url="$1" hosts="$2" host entry
+  host="${url#*://}"; host="${host%%/*}"; host="${host%%:*}"
+  [ -n "$host" ] || return 1
+  for entry in $hosts; do
+    [ "${entry%%:*}" = "$host" ] && return 0
+  done
+  return 1
+}
+
 funnel_volume() { echo "$(stack_name)_funnel-state"; }
 
 # True when the named volume already holds Tailscale node state.
@@ -358,6 +370,8 @@ if live_platform && [ -n "$entrance" ]; then
   esac
   if [ "$entrance" = funnel ] || [ "$entrance" = forwarder ]; then
     require_google_keys "PUBLIC_ENTRANCE=$entrance"
+    public_host_trusted "$(env_value AUTH_PUBLIC_URL)" "$(env_value DSH_TRUSTED_HOSTS)" \
+      || die "DSH_TRUSTED_HOSTS must include the host of AUTH_PUBLIC_URL, or DSH answers 403 forbidden after sign-in"
   fi
   if [ "$entrance" = funnel ]; then
     has_profile funnel || die "PUBLIC_ENTRANCE=funnel needs funnel in COMPOSE_PROFILES"

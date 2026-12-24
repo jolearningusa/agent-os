@@ -145,6 +145,32 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("(tailnet entrance) -> $code", self.text)
         self.assertIn("Public address: $url", self.text)
 
+    def test_public_host_must_be_in_dsh_trusted_hosts(self):
+        self.assertIn(
+            "DSH_TRUSTED_HOSTS must include the host of AUTH_PUBLIC_URL",
+            self.text,
+        )
+        start = self.text.index("public_host_trusted() {")
+        end = self.text.index("\n}\n", start) + 3
+        fn = self.text[start:end]
+
+        def trusted(url, hosts):
+            script = fn + 'public_host_trusted "$1" "$2"'
+            return (
+                subprocess.run(
+                    ["bash", "-c", script, "t", url, hosts], check=False
+                ).returncode
+                == 0
+            )
+
+        url = "https://agent-cloud.example.ts.net"
+        self.assertTrue(trusted(url, "a.example agent-cloud.example.ts.net"))
+        self.assertTrue(trusted(url + "/", "agent-cloud.example.ts.net:443"))
+        self.assertFalse(trusted(url, "agent-w.example.ts.net"))
+        self.assertFalse(trusted(url, ""))
+        self.assertFalse(trusted("", "agent-cloud.example.ts.net"))
+        self.assertFalse(trusted(url, "cloud.example.ts.net"))
+
     def test_public_entrance_funnel_checks_google_profile_and_skips_tunnel_token(self):
         # docs/dsh_specs/dsh-public-login.md AC-6
         self.assertIn('PUBLIC_ENTRANCE must be funnel, forwarder, tunnel or none', self.text)
