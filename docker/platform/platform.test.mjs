@@ -235,6 +235,39 @@ test('ready only once healthy and DSH has written its browser secret', async () 
   assert.equal(browserSecret(credentials(secret32)), secret32.toString('base64url'))
 })
 
+test('a running container with old address settings is replaced on the next visit (dsh-per-user AC-10)', async () => {
+  const usersDir = mkdtempSync(join(tmpdir(), 'userd-'))
+  const docker = fakeDocker()
+  const base = {
+    token: 't', usersDir, image: 'agent-os-dsh:test', maxRunning: 1, idleMs: 30 * 60000,
+    cpus: 2, memoryMb: 3072, pids: 512, attach: [], modelProxyUrl: 'http://model-proxy:8090',
+    modelProxySecret: 's', publicUrl: 'https://agent.example/', trustedHosts: 'agent.example',
+    allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384',
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 20))
+  const old = createUserd(base, docker, () => {})
+  const { id } = await old.ensure('carol-test@example.com')
+  await settle()
+  writeFileSync(join(usersDir, id, 'home', '.credentials.yaml'), credentials(secret32))
+  assert.equal((await old.ensure('carol-test@example.com')).state, 'ready')
+
+  // Same settings: still ready, nothing replaced.
+  const same = createUserd(base, docker, () => {})
+  assert.equal((await same.ensure('carol-test@example.com')).state, 'ready')
+
+  // A new public address in .env (userd restarted with it): replaced even at full capacity.
+  const logs = []
+  const cfg = { ...base, trustedHosts: 'agent.example agent-cloud.example.ts.net' }
+  const fresh = createUserd(cfg, docker, (line) => logs.push(line))
+  assert.equal((await fresh.ensure('carol-test@example.com')).state, 'starting')
+  await settle()
+  const env = docker.containers.get(`dsh-${id}`).Config.Env
+  assert.ok(env.includes('DSH_TRUSTED_HOSTS=agent.example agent-cloud.example.ts.net'), 'new container has the new list')
+  assert.ok(logs.some((l) => l.includes('address settings changed')))
+  assert.ok(readdirSync(join(usersDir, id, 'home')).includes('.credentials.yaml'), 'home kept')
+  assert.equal((await fresh.ensure('carol-test@example.com')).state, 'ready')
+})
+
 test('a staging stack names, labels and counts only its own containers (dsh-staging AC-3)', async () => {
   const { userd, docker, settle, usersDir } = userdFixture({
     stack: 'agent-os-staging', maxRunning: 1,

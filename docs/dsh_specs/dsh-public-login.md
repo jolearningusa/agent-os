@@ -324,8 +324,10 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
   `cloudflared`; the gate publishes only `127.0.0.1:3182→8081`; `funnel`
   publishes no ports, has no added capabilities and no devices.
 - AC-6: `deploy.sh` with `PUBLIC_ENTRANCE=funnel` fails fast when a Google
-  key is missing, when `funnel` is not in `COMPOSE_PROFILES`, or when the
-  node's name does not match `AUTH_PUBLIC_URL`, and never asks for
+  key is missing, when `funnel` is not in `COMPOSE_PROFILES`, when the
+  host of `AUTH_PUBLIC_URL` is not in `DSH_TRUSTED_HOSTS` (DSH would answer
+  `403 forbidden` after sign-in), or when the node's name does not match
+  `AUTH_PUBLIC_URL`, and never asks for
   `CLOUDFLARE_TUNNEL_TOKEN`.
 - AC-7: More than 20 `/__auth/google/start` requests per minute from one
   client IP get `429`.

@@ -177,7 +177,7 @@ DSH.
 | DSH crashes 3 times | "Your workspace could not start" for 60 s, then the next visit retries |
 | A person's container vanishes mid-session | "Lost connection to your workspace", reload. The gate forgets its cached route. |
 | `userd` down | Gate shows the failed page. Running containers keep serving people whose route is cached. |
-| Deploy | Gate and proxy are recreated, and userd rejoins them to people's networks within 30 s. `scripts/platform/deploy.sh` then removes every person's container still on the previous image (`scripts/platform/restart-stale-user-dsh.sh`); userd starts it from the new image on their next visit, so a deploy reaches everyone at once. Homes are bind mounts, so nothing is lost; an agent turn running at that moment is cut off. |
+| Deploy | Gate and proxy are recreated, and userd rejoins them to people's networks within 30 s. `scripts/platform/deploy.sh` then removes every person's container still on the previous image (`scripts/platform/restart-stale-user-dsh.sh`); userd starts it from the new image on their next visit, so a deploy reaches everyone at once. Homes are bind mounts, so nothing is lost; an agent turn running at that moment is cut off. A person's container also carries the address settings it was created with (`DSH_PUBLIC_URL`, `DSH_TRUSTED_HOSTS`); when userd's current settings differ (for example a new public address was added to `.env`), the person's next visit replaces the container even on the same image, because DSH would otherwise refuse the new address with `403 forbidden`. |
 | Container stopped mid-write (deploy, crash) | DSH's `<file>.lock` in the home keeps the old pid, which the next container reuses (DSH is pid 7), so DSH waited on itself, timed out loading its login token and answered 401 to everyone (seen 2026-12-20). The entrypoint removes top-level `*.lock` files in `DSH_HOME` before DSH starts: no DSH runs in the container yet and only this container mounts the home. |
 | No GPU runtime | Ollama runs on the CPU, slowly. `deploy.sh` says so. |
 | DeepSeek key missing | Proxy answers 503 on DeepSeek routes. Ollama still works. |
@@ -204,6 +204,9 @@ DSH.
 - AC-8: With `USERD_MAX_RUNNING` reached, the next person gets
   `capacity_full`, and succeeds after a stop.
 - AC-9: Ollama runs `qwen3:8b` 100% on the GPU.
+- AC-10: A running person's container created with other `DSH_PUBLIC_URL`
+  or `DSH_TRUSTED_HOSTS` than userd's current ones is replaced on that
+  person's next visit (state `starting`), and its home is kept.
 
 ## Verification
 
