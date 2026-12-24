@@ -37,6 +37,28 @@ const env = (name, fallback) => {
   return value
 }
 
+const integerEnv = (name, fallback, { min = 0 } = {}) => {
+  const value = env(name, String(fallback))
+  if (!/^\d+$/.test(value)) throw new Error(`userd: ${name} must be a non-negative integer`)
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < min) throw new Error(`userd: ${name} must be a non-negative integer`)
+  return parsed
+}
+
+/** A container image reference accepted from a node owner. The node, not userd, selects the image. */
+export function imageReference(value) {
+  if (value === undefined || value === null) return { error: 'image_required' }
+  const raw = String(value)
+  // Whitespace (inside the value too) or a control character would let a
+  // reference smuggle arguments or break the rendered row: reject, don't trim.
+  if (/[\s\x00-\x1f\x7f]/.test(raw) || raw.length > 512) return { error: 'bad_image_reference' }
+  if (!raw) return { error: 'image_required' }
+  if (!/^[a-z0-9][a-z0-9._/@:-]*$/i.test(raw)) return { error: 'bad_image_reference' }
+  return { image: raw }
+}
+
+const validContractVersion = (value) => Number.isSafeInteger(value) && value >= 0
+
 const list = (text) => String(text ?? '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
 
 export function config() {
@@ -49,6 +71,10 @@ export function config() {
     // language servers. Used instead of `image` when the person has a coding
     // workspace, else the slim image. Empty: always the slim image.
     imageDev: process.env.USERD_IMAGE_DEV ?? '',
+    // BYOC (docs/dsh_specs/dsh-byoc.md): a node host is never replaced by a
+    // platform container, and an older image contract is refused until the
+    // node owner updates their own image. 0 deliberately disables the floor.
+    byocMinContractVersion: integerEnv('BYOC_MIN_CONTRACT_VERSION', 1),
     stack: env('USERD_STACK', DEFAULT_STACK),
     dockerSocket: env('DOCKER_SOCKET', '/var/run/docker.sock'),
     maxRunning: Number(env('USERD_MAX_RUNNING', '8')),
@@ -157,6 +183,13 @@ export class Registry {
     this.data = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : { users: {} }
   }
 
+  save() {
+    if (!existsSync(this.dir)) mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2) + '\n', { mode: 0o600 })
+    renameSync(tmp, this.file)
+  }
+
   idFor(email) { return this.data.users[email]?.id }
 
   emailFor(id) { return Object.keys(this.data.users).find((e) => this.data.users[e].id === id) }
@@ -169,9 +202,7 @@ export class Registry {
     mkdirSync(join(this.dir, id, 'home', 'memory'), { recursive: true, mode: 0o700 })
     seedWorkspace(join(this.dir, id, 'home'), undefined, join(this.dir, id, 'workspace'))
     this.data.users[email] = { id, created_at: new Date().toISOString() }
-    const tmp = `${this.file}.tmp`
-    writeFileSync(tmp, JSON.stringify(this.data, null, 2) + '\n', { mode: 0o600 })
-    renameSync(tmp, this.file)
+    this.save()
     return id
   }
 }
@@ -225,6 +256,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const activity = new Map() // id -> last gateway activity (ms)
   const starting = new Map() // id -> promise
   const failedAt = new Map() // id -> ms of the last failed start
+  const byocNodes = new Map() // node id -> node state; file-backed below
 
   const stack = cfg.stack ?? DEFAULT_STACK
   const containerName = (id) => containerNameFor(stack, id)
@@ -233,6 +265,121 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const conversations = conversationIndex({ log })
   const secretOf = (id) => {
     try { return browserSecret(readFileSync(join(homeOf(id), '.credentials.yaml'), 'utf8')) } catch { return undefined }
+  }
+
+  // The dsh-dev heuristic below is only for platform containers. A node's
+  // image is chosen by the node owner and is never substituted.
+  const minContractVersion = Number.isSafeInteger(cfg.byocMinContractVersion) && cfg.byocMinContractVersion >= 0
+    ? cfg.byocMinContractVersion : 1
+  const nodesFile = join(cfg.usersDir, 'nodes.json')
+  const loadNodes = () => {
+    byocNodes.clear()
+    try {
+      const data = JSON.parse(readFileSync(nodesFile, 'utf8'))
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return
+      for (const [id, node] of Object.entries(data.nodes ?? {})) {
+        if (node && typeof node === 'object' && !Array.isArray(node)) byocNodes.set(id, node)
+      }
+    } catch { /* first node or no BYOC state yet */ }
+  }
+  const saveNodes = () => {
+    const tmp = `${nodesFile}.tmp`
+    writeFileSync(tmp, JSON.stringify({ nodes: Object.fromEntries(byocNodes) }, null, 2) + '\n', { mode: 0o600 })
+    renameSync(tmp, nodesFile)
+  }
+  loadNodes()
+
+  const nodeIdFor = (value) => {
+    const id = String(value ?? '').replace(/^node:/, '')
+    return /^n_[a-z0-9]{8,}$/.test(id) ? id : null
+  }
+  /** The stored node, matched with or without the `node:` host prefix and in any id form. */
+  const nodeById = (id) => {
+    const wanted = nodeIdFor(id)
+    if (!wanted) return null
+    for (const [key, node] of byocNodes) {
+      if (key === wanted || nodeIdFor(key) === wanted || nodeIdFor(node.id) === wanted) return node
+    }
+    return null
+  }
+  /** A node's contract it reports. Missing or malformed is below every minimum, 0 included. */
+  const contractOf = (node) => {
+    const raw = node?.contract_version ?? node?.contractVersion
+    if (raw === undefined || raw === null || raw === '') return null
+    if (typeof raw === 'number') return validContractVersion(raw) ? raw : null
+    if (typeof raw === 'string' && /^\d+$/.test(raw)) {
+      const parsed = Number(raw)
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
+    }
+    return null
+  }
+  /** ready | needs_upgrade | offline for a node host, from state the node reported. */
+  const nodeState = (node) => {
+    if (!node || node.revoked) return { state: 'offline', contract: null }
+    const contract = contractOf(node)
+    // offline first: a device that is not connected has no version to judge yet.
+    if (!node.online) return { state: 'offline', contract }
+    if (contract === null || contract < minContractVersion) return { state: 'needs_upgrade', contract }
+    return { state: 'ready', contract }
+  }
+  const findNode = (id) => {
+    loadNodes()
+    return nodeById(id)
+  }
+  /** The node a person uses as their host; at most one per owner. */
+  const nodeOf = (userId) => {
+    loadNodes()
+    for (const node of byocNodes.values()) {
+      if (node.owner_user_id === userId) return node
+    }
+    return null
+  }
+  const publicNode = (node) => {
+    const view = nodeState(node)
+    return {
+      id: node.id,
+      owner_user_id: node.owner_user_id,
+      name: node.name ?? null,
+      host: node.host ?? null,
+      image: node.image ?? null,
+      digest: node.image_digest ?? null,
+      dsh_version: node.dsh_version ?? null,
+      contract_version: view.contract,
+      state: view.state,
+      last_seen_at: node.last_seen_at ?? null,
+      created_at: node.created_at ?? null,
+    }
+  }
+  /** The node owner's own email, from the registry; never the node id. */
+  const ownerEmail = (node) => registry.emailFor(node.owner_user_id) ?? null
+
+  /** Revoke a node. It is the owner's until the person switches host: still their host, reported offline. */
+  function revokeNode(nodeId) {
+    const node = findNode(nodeId)
+    if (!node) return { error: 'not_found' }
+    node.revoked = true
+    node.revoked_at = new Date().toISOString()
+    node.online = false
+    saveNodes()
+    return { node: publicNode(node) }
+  }
+
+  /**
+   * The node-side fields aos-node (next slice) reports on connect: whether
+   * the tunnel is up, the contract version it read from the image, and the
+   * image it runs. Only ever fills what the node reports; the owner's image
+   * reference is set through POST /nodes/:id/image-reference and never here.
+   */
+  function reportNode(nodeId, fields) {
+    const node = findNode(nodeId)
+    if (!node) return { error: 'not_found' }
+    if (fields.online !== undefined) node.online = fields.online === true
+    if ('contract_version' in fields) node.contract_version = contractOf({ contract_version: fields.contract_version })
+    if (fields.image_digest !== undefined && typeof fields.image_digest === 'string') node.image_digest = fields.image_digest
+    if (fields.dsh_version !== undefined && typeof fields.dsh_version === 'string') node.dsh_version = fields.dsh_version
+    if (fields.online === true) node.last_seen_at = new Date().toISOString()
+    saveNodes()
+    return { node: publicNode(node) }
   }
 
   /** Image for a person's container: dsh-dev when they have a coding workspace, else the slim image. */
@@ -488,7 +635,29 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return want.some((line) => !env.includes(line))
   }
 
+  /** The person's node host, if they have one, as /ensure reports it. */
+  const asNodeHost = (node) => {
+    const view = nodeState(node)
+    // `host` is the node id the gate resolves to the node's tunnel; it is not
+    // a Docker container name, so the gate does not fall back to `dsh-<id>`.
+    const out = { id: node.owner_user_id, state: view.state, host: node.id, image: node.image ?? null, node: true }
+    if (view.contract !== null) out.contract_version = view.contract
+    return out
+  }
+
+  /**
+   * Where a person's DSH runs: a node host reports its own state; a platform
+   * host reads the container. The status page reads this (GET /users), so it
+   * also reports a node's Needs upgrade state without starting anything.
+   */
   async function state(id) {
+    const node = nodeOf(id)
+    if (node) {
+      const view = nodeState(node)
+      const out = { state: view.state, image: node.image ?? null, host: node.id }
+      if (view.contract !== null) out.contract_version = view.contract
+      return out
+    }
     const c = await docker.inspectContainer(containerName(id))
     if (!c) return { state: starting.has(id) ? 'starting' : 'stopped' }
     const out = { started_at: c.State.StartedAt, image: c.Config?.Labels?.['agent-os.image'] }
@@ -506,12 +675,88 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return { ...out, state: 'starting' }
   }
 
-  async function ensure(email) {
+  const personId = (email) => {
     email = String(email ?? '').trim().toLowerCase()
     if (!email.includes('@')) return { error: 'bad_request' }
     if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
-    const id = registry.idFor(email) ?? registry.create(email)
+    return { id: registry.idFor(email) ?? registry.create(email) }
+  }
+
+  /** Nodes are listed for the signed-in owner only; never another person's. */
+  function nodesOf(email) {
+    const who = personId(email)
+    if (who.error) return who
+    const nodes = [...byocNodes.values()].filter((n) => n.owner_user_id === who.id).map(publicNode)
+    return { id: who.id, nodes }
+  }
+
+  /** Register a node for this person. A node id must be new; a person has one host. */
+  function registerNode(email, fields) {
+    const who = personId(email)
+    if (who.error) return who
+    const id = fields.id === undefined ? `n_${randomBytes(8).toString('hex')}` : nodeIdFor(fields.id)
+    if (!id) return { error: 'bad_node_id' }
+    if (findNode(id)) return { error: 'node_exists' }
+    if (nodeOf(who.id)) return { error: 'node_exists' }
+    const node = {
+      id,
+      owner_user_id: who.id,
+      name: typeof fields.name === 'string' ? fields.name.trim().slice(0, 80) : null,
+      host: typeof fields.host === 'string' && /^[a-z0-9][a-z0-9.-]{0,62}$/i.test(fields.host) ? fields.host : null,
+      image: null,
+      image_digest: typeof fields.image_digest === 'string' ? fields.image_digest : null,
+      dsh_version: typeof fields.dsh_version === 'string' ? fields.dsh_version : null,
+      contract_version: null,
+      online: false,
+      revoked: false,
+      last_seen_at: null,
+      created_at: new Date().toISOString(),
+    }
+    if (fields.contract_version !== undefined) {
+      const contract = contractOf({ contract_version: fields.contract_version })
+      node.contract_version = contract
+    }
+    if (fields.image !== undefined) {
+      const ref = imageReference(fields.image)
+      if (ref.error) return ref
+      node.image = ref.image
+    }
+    byocNodes.set(id, node)
+    saveNodes()
+    return { id: who.id, node: publicNode(node) }
+  }
+
+  /** The signed-in person's own node, or a uniform not_found for anyone else's. */
+  function nodeOwnerFor(email, nodeId) {
+    const who = personId(email)
+    if (who.error) return who
+    const node = findNode(nodeId)
+    if (!node || node.owner_user_id !== who.id) return { error: 'not_found' }
+    return { id: who.id, node }
+  }
+
+  /** The owner sets their node's custom image reference. It is stored as given, never replaced. */
+  function setNodeImage(email, nodeId, image) {
+    const found = nodeOwnerFor(email, nodeId)
+    if (found.error) return found
+    const { node } = found
+    const who = found
+    const ref = imageReference(image)
+    if (ref.error) return ref
+    node.image = ref.image
+    saveNodes()
+    return { id: who.id, node: publicNode(node) }
+  }
+
+  async function ensure(email) {
+    const who = personId(email)
+    if (who.error) return who
+    const { id } = who
     activity.set(id, Date.now())
+    // A node host is the person's own machine: report its state and stop.
+    // Never create or start a platform container for it, and never swap its image.
+    const node = nodeOf(id)
+    if (node) return asNodeHost(node)
     if (starting.has(id)) return { id, state: 'starting' }
     const now = await state(id)
     if (now.state === 'ready') {
@@ -825,6 +1070,33 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         const out = await ensure(body.email)
         return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
       }
+      if (req.method === 'GET' && url.pathname === '/nodes') {
+        const out = nodesOf(url.searchParams.get('owner_email'))
+        return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
+      }
+      if (req.method === 'POST' && url.pathname === '/nodes') {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const out = registerNode(body.owner_email ?? body.email, body)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'node_exists' ? 409 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
+      const nodeRef = url.pathname.match(/^\/nodes\/([^/]+)\/(image-reference|report|revoke)$/)
+      if (req.method === 'POST' && nodeRef) {
+        const body = JSON.parse((await readBody(req)) || '{}')
+        const nodeId = decodeURIComponent(nodeRef[1])
+        if (nodeRef[2] === 'report') {
+          const out = reportNode(nodeId, body)
+          return sendJson(res, out.error ? 404 : 200, out)
+        }
+        if (nodeRef[2] === 'revoke') {
+          const owner = nodeOwnerFor(body.owner_email ?? body.email, nodeId)
+          if (owner.error) return sendJson(res, owner.error === 'not_found' ? 404 : owner.error === 'not_invited' ? 403 : 400, owner)
+          return sendJson(res, 200, revokeNode(nodeId))
+        }
+        const out = setNodeImage(body.owner_email ?? body.email, nodeId, body.image)
+        const status = out.error === 'not_invited' ? 403 : out.error === 'not_found' ? 404 : out.error ? 400 : 200
+        return sendJson(res, status, out)
+      }
       if (req.method === 'GET' && url.pathname === '/users') {
         const rows = []
         for (const u of registry.entries()) {
@@ -931,7 +1203,10 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   })
 
-  return { server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, specialistsOf, whois, runningUsers }
+  return {
+    server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, specialistsOf, whois, runningUsers,
+    nodesOf, registerNode, setNodeImage, reportNode, revokeNode, nodeState, findNode,
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

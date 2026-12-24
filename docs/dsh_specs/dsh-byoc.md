@@ -145,11 +145,57 @@ sessions:
 - keeps the base image's entrypoint, health check, port 3080, `DSH_HOME` at
   `/data/dsh-home`, `/workspace`, and the environment variables the node sets.
 
+The base image and every image derived from it expose the same immutable
+contract metadata:
+
+```dockerfile
+LABEL org.opencontainers.image.title="Agent OS DSH" \
+      io.agent-os.dsh.contract-version="1" \
+      io.agent-os.dsh.version="${DSH_VERSION}"
+```
+
+`io.agent-os.dsh.contract-version` is a non-negative integer and is the value
+reported as `contract_version` (JSON number). Missing, malformed, or lower
+metadata is below the minimum. The platform's minimum is `1` by default and is
+configured as a non-negative integer with `BYOC_MIN_CONTRACT_VERSION`; setting
+it to `0` deliberately disables the version floor. The minimum is a contract
+compatibility gate, not a reason to rewrite the person's image: an image below
+it is reported, not replaced.
+
+The platform-side state interface is deliberately small until the tunnel
+landing slice: `owner_email` (JSON) selects `GET /nodes`, `POST /nodes`,
+`POST /nodes/:id/image-reference`, `POST /nodes/:id/report`, and
+`POST /nodes/:id/revoke`. A node id is `n_` plus at least 8 lowercase
+alphanumerics, with or without the `node:` host prefix. `userd` records one
+`image` reference per node, one node per owner, and a person's host is their
+node while they have one. The reference is an arbitrary, validated container
+image name (no whitespace, control characters, or shell/Docker argument
+prefix). The image itself is selected and executed by `aos-node`; `userd`
+never substitutes its default image for a node's chosen image.
+
+Node state is `needs_upgrade` when the node reports a contract below the
+minimum (or none), `offline` when the tunnel is down (or the node is revoked),
+and `ready` otherwise. A node that is not connected is reported `offline`
+before its version is judged, so a device with an old image does not look
+like it needs an upgrade while it is simply off. `POST /ensure` for a node
+host reads that state and reports `needs_upgrade` before reporting `ready`;
+it never creates, starts, or reaps a platform container for a node host and
+does not count one against `USERD_MAX_RUNNING`. `POST /nodes/:id/report` is
+the node-side report (tunnel state, `contract_version`, image digest, DSH
+version) that the tunnel slice's `aos-node` will send; `userd` validates and
+stores it. Node state is stored server-side in `<PLATFORM_USERS_DIR>/nodes.json`
+(mode `0600`) until the `authd` `nodes` table lands with enrollment.
+
 `aos-node` reports the image digest, DSH version and contract version on every
 connect. Below the platform's minimum, the device shows **Needs upgrade** on
-`/m/devices` and the gate stops routing to it; the platform never replaces a
-person's chosen image. The platform upgrades only its own default image;
-updating a custom image is the person's job.
+`/m/devices`, `userd` returns `needs_upgrade`, and the gate stops routing to
+it. The platform never replaces a person's chosen image. The platform upgrades
+only its own default image; updating a custom image is the person's job.
+`/m/devices` also allows an owner to set a custom image reference for their
+node. The value is stored as-is with the node, and is never interpreted as a
+platform secret. The image reference itself is rendered as text, escaped for
+HTML, and rejected when it contains whitespace, control characters, or a
+shell/Docker argument prefix.
 
 ### Platform changes
 
@@ -157,7 +203,7 @@ updating a custom image is the person's job.
 |---|---|
 | CI | Publish `agent-os-dsh` (today built on the server as `agent-os-dsh:local`) and `aos-node` to GHCR, signed with cosign. Prerequisite for everything else. |
 | `authd` (`agentos_auth`) | Table `nodes`: `id` (`n_…`), `owner_user_id`, `name`, `public_key`, `status` (`active`, `revoked`), `last_seen_at`, `agent_version`, `image_digest`, `contract_version`, `created_at`, `revoked_at`. Table `node_enrollments`: code hash, `user_id`, `expires_at`, `used_at`. |
-| `userd` | Each person has a host: `platform` (default) or `node:<id>`. For a node host, `POST /ensure` answers `ready` or `offline` from the tunnel state and does not create a container. |
+| `userd` | Each person has a host: `platform` (default) or `node:<id>`. Node state includes the tunnel state, the reported `contract_version`, and the owner-owned image reference. `POST /ensure` returns `ready`, `offline`, or `needs_upgrade` and never creates a platform container for a node host. The platform minimum is `BYOC_MIN_CONTRACT_VERSION` (default `1`). Node state is in `nodes.json` for BY1; the `authd` `nodes` table replaces it with enrollment. |
 | `access-gate` | `target()` resolves a node host to that node's tunnel instead of `dsh-<id>:3080`. New endpoint `/__node/connect` on the public entrance (may later move to its own `node-relay` service). |
 | `/m/devices` (new page) | Add a device (shows the `docker run` line with a fresh code), status, versions, sharing level, revoke, "use as my host". |
 | `model-proxy`, `catalogd` | Accept per-node tokens (below) in addition to today's per-person HMAC tokens. |
@@ -243,7 +289,7 @@ Limits to state plainly:
 | Failure | Behavior |
 |---|---|
 | Devserver offline or tunnel down | `/ensure` returns `offline`; the gate shows "your device is offline" with last-seen time; the conversation list shows cached rows marked offline |
-| Node below minimum versions | Gate refuses routing; `/m/devices` shows **Needs upgrade** |
+| Node below minimum versions | Gate refuses routing; `/m/devices` shows **Needs upgrade**; `userd` reports `needs_upgrade` |
 | Enrollment code expired or reused | `authd` answers `410`; `aos-node register` prints a clear error |
 | Assertion invalid, expired, replayed or for another node | `aos-node` answers `401` and logs ids only |
 | Revoked node reconnects | Challenge fails; `aos-node` stops retrying after `403 node/revoked` |

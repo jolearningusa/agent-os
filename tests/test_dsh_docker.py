@@ -611,12 +611,6 @@ class DshCodingWorkspaceCw4Test(unittest.TestCase):
             self.assertIn("f1656fda634efd682088c93f0fed37f9ce3f3ce7", blob)
         else:
             self.assertIn("@jolearningusa/dsh-github-app", names)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DshCodingWorkspaceCw2Test(unittest.TestCase):
     """CW2: repo editing without cloning (docs/dsh_specs/dsh-coding-workspace.md).
 

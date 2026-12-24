@@ -280,7 +280,7 @@ test('prepare reads the token file, deletes it, and does not put it in the overl
   assert.match(text, /userId: uabc123/)
 })
 
-test('a detached forwarder process does not receive the admin token', async () => {
+test('a detached forwarder process does not receive the admin token', { skip: process.platform !== 'linux' && 'reads /proc, Linux only' }, async () => {
   const token = 'test-catalog-token'
   const previous = process.env.CATALOGD_TOKEN
   process.env.CATALOGD_TOKEN = token

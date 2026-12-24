@@ -85,6 +85,9 @@ services:
       args:
         <<: *dsh-build-args
         DSH_VARIANT: dev
+        # The coding variant carries the same BYOC contract labels; only its
+        # title differs from the slim image (docs/dsh_specs/dsh-byoc.md).
+        DSH_IMAGE_TITLE: Agent OS DSH (coding)
     logging: *default-logging
 
   # Access gate: the only way in to DSH. Platform mode (Google session on
@@ -160,6 +163,10 @@ services:
       # Image for people with a coding workspace (docs/dsh_specs/dsh-coding-workspace.md).
       # Built by the dsh-dev service in this file.
       USERD_IMAGE_DEV: ${STACK:-agent-os}-dsh-dev:local
+      # BYOC custom-image contract (docs/dsh_specs/dsh-byoc.md): a node whose
+      # reported contract version is below this shows Needs upgrade and is
+      # never routed. 0 deliberately disables the floor.
+      BYOC_MIN_CONTRACT_VERSION: ${BYOC_MIN_CONTRACT_VERSION:-1}
       USERD_MAX_RUNNING: ${USERD_MAX_RUNNING:-8}
       USERD_IDLE_MINUTES: ${USERD_IDLE_MINUTES:-30}
       USERD_CPUS: ${USERD_CPUS:-2}

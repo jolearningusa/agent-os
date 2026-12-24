@@ -664,7 +664,11 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   are their own stage, without DSH in it, and the built DSH is copied on top,
   so a deploy does not reinstall them (changed 2026-12-24; before, the image
   was built on the slim image, which also meant it got the DSH of the
-  previous deploy). `deploy.sh --refresh-base` renews them. Contents:
+  previous deploy). `deploy.sh --refresh-base` renews them. Both variants
+  carry the BYOC custom-image contract labels from the final stage
+  (`io.agent-os.dsh.contract-version`, `io.agent-os.dsh.version`); the dev
+  variant sets its own title (`Agent OS DSH (coding)`) through
+  `DSH_IMAGE_TITLE`, inherited from the shared build args. Contents:
   apt `git gh ripgrep python3 python3-pip python3-venv build-essential cmake
   ninja-build gdb clangd`; `uv` via pip; `typescript-language-server`,
   `typescript`, `pyright` globally via npm; Rust stable via rustup in

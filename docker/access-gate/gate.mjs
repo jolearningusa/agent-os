@@ -16,9 +16,10 @@
 // come through the gate (the loopback port) still need DSH's token. No
 // dependencies beyond Node itself.
 import { createHash, createHmac } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
+import { fileURLToPath } from 'node:url'
 
 const env = (name, fallback) => {
   const value = process.env[name] ?? fallback
@@ -339,6 +340,8 @@ const PAGES = {
   upstream_unavailable: ['Lost connection to your workspace', 'Reconnecting…', true],
   catalog_unavailable: ['The catalog is unavailable', 'The catalog service is not answering. Try again in a minute. If it keeps happening, tell the admin.', false],
   no_workspace: ['Open Agent Cloud once first', 'Your catalog choices are kept with your workspace. Open Agent Cloud once, then come back to this page.', false],
+  needs_upgrade: ['Needs upgrade', 'Your device\'s DSH image is below the version this platform requires. Update the image on your device. The platform does not replace it for you.', false],
+  offline: ['Your device is offline', 'The computer that runs your Agent Cloud is not connected right now. Start it or check its connection, then try again.', true],
 }
 
 /** The page (HTML for a browser navigation, JSON otherwise) shown while a person's DSH is not ready. */
@@ -380,8 +383,10 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: hostFor(hit.id, hit.host), secret: hit.secret }
       const ensured = await call('POST', '/ensure', { email })
       if (ensured.json.error) return { state: ensured.json.error }
-      const { id, state, host } = ensured.json
-      if (state !== 'ready') return { state }
+      const { id, state, host, node } = ensured.json
+      // A node host never falls back to the platform's `dsh-<id>` container.
+      if (state !== 'ready') return { state, node: node === true }
+      if (node === true && !(typeof host === 'string' && /^n_[a-z0-9]{8,}$/.test(host))) return { state: 'offline', node: true }
       // DSH keeps its secret in the person's home, so it survives restarts.
       let secret = hit?.id === id ? hit.secret : undefined
       if (!secret) {
@@ -1901,4 +1906,4 @@ export function start(cfg = config()) {
   return server
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) start()
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) start()
