@@ -345,6 +345,8 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
 
     def test_image_ships_the_coding_patch_module(self):
         self.assertIn("docker/platform/coding.mjs", self.dockerfile)
+        self.assertIn("docker/platform/coding-presets.mjs", self.dockerfile)
+        self.assertIn("docker/platform/coding-guard.mjs", self.dockerfile)
 
     def test_entrypoint_passes_the_coding_patch_last_when_present(self):
         text = self.entrypoint
@@ -515,6 +517,8 @@ class DshCodingWorkspaceCw4Test(unittest.TestCase):
     def test_image_ships_the_github_app_loader(self):
         self.assertIn("docker/platform/dsh-github-app.mjs", self.dockerfile)
         self.assertIn("docker/platform/coding.mjs", self.dockerfile)
+        self.assertIn("docker/platform/coding-presets.mjs", self.dockerfile)
+        self.assertIn("docker/platform/coding-guard.mjs", self.dockerfile)
 
     def test_entrypoint_prepares_the_github_app_plugin(self):
         text = self.entrypoint
@@ -662,6 +666,17 @@ class DshCodingWorkspaceCw3Test(unittest.TestCase):
         self.assertIn("guardPlugin", self.coding)
         self.assertIn("DSH_GUARD_PLUGIN", self.userd)
         self.assertIn("guardPlugin: cfg.guardPlugin", self.userd)
+
+    def test_image_copies_every_imported_platform_module(self):
+        dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        copied = set(re.findall(r"docker/platform/([A-Za-z0-9._-]+\.mjs)", dockerfile))
+        missing = []
+        for name in sorted(copied):
+            text = (ROOT / "docker/platform" / name).read_text(encoding="utf-8")
+            for imported in re.findall(r"from '\./([^']+\.mjs)'", text):
+                if imported not in copied:
+                    missing.append(f"{name} imports {imported}")
+        self.assertEqual(missing, [])
 
     def test_cw3_stays_offline_and_fail_closed(self):
         for text in (self.guard, self.presets, self.coding, self.workspaces, self.userd):
