@@ -29,13 +29,13 @@ In scope:
 - Two ways to run the same steps: on the server itself, or from any machine
   over SSH (LAN address or Tailscale name). The host is a parameter.
 - A server `.env` created once with data folders outside the checkout.
-- An opt-in `cloudflared` service (compose profile `tunnel`) that publishes
-  DSH at `https://agent-w.jolearning.com` through Cloudflare Tunnel, behind
-  Cloudflare Access, with no open port on the host or router.
+- The public Funnel entrance on node `agent-cloud`
+  ([dsh-public-login.md](dsh-public-login.md)): Google sign-in, no open
+  port on the host or router.
 
 Non-goals (later M0 work in the platform spec):
 
-- Caddy and the gateway login (M1). Until then Cloudflare Access and DSH's
+- Caddy and the gateway login (M1). Until then the access gate and DSH's
   own login token guard the public site.
 - Automatic deploy from `main` with images built in CI and pushed to GHCR.
   This script builds on the server.
@@ -65,66 +65,49 @@ open http://localhost:3080/
 ssh zxd@192.168.12.223 'docker compose -f ~/agent-os/compose.yaml logs dsh' | grep -i token
 ```
 
-### Public address (Cloudflare Tunnel, our own login)
+### Public address (Funnel, our own login)
 
-The public entrance without Cloudflare is specified in
-[Public Google sign-in over Tailscale Funnel](dsh-public-login.md): a
-dedicated Tailscale node `agent-cloud` (compose service `funnel`) is the
-intended way in, and P1 ships that code. Live stays on the current tunnel
-until the owner sets `PUBLIC_ENTRANCE` (P2 proves Google + Funnel; P3 turns
-Cloudflare off). The rest of this section is the G4 tunnel path that live
-still uses.
+The public entrance is specified in
+[Public Google sign-in over Tailscale Funnel](dsh-public-login.md). After
+P4, production has one address:
+`https://agent-cloud.<tailnet>.ts.net`. A dedicated Tailscale node
+`agent-cloud` (compose service `funnel`) proxies to `access-gate:8080`.
+The gate's public entrance (`GATE_AUTH=platform`) runs Google sign-in
+through `authd` (docs/dsh_specs/dsh-login.md).
 
-After G4 the public hostname reaches the gate through the Cloudflare Tunnel
-for TLS and DNS only. Cloudflare Access is **off**: the gate's public
-entrance (`GATE_AUTH=platform`) runs our own Google sign-in through `authd`
-(docs/dsh_specs/dsh-login.md). The tunnel is kept so no port is opened on the
-host; it forwards every request to `access-gate:8080` without an Access JWT.
-
-One-time, in the Cloudflare dashboard (the user's login):
-
-1. Zero Trust → Access → Applications: **delete or disable** the application
-   for `agent-w.jolearning.com` (G4). The tunnel no longer depends on it.
-2. Networks → Tunnels: a `cloudflared` tunnel `johome-desktop`; copy its token.
-3. The tunnel's public hostname `agent-w.jolearning.com` → `HTTP`
-   `access-gate:8080` (unchanged).
-4. Google Cloud Console: an OAuth Web-application client whose redirect URI
-   is `https://agent-w.jolearning.com/__auth/google/callback`; put its client
-   id and secret in `.env`.
-
-On the server, the token and settings go into `~/agent-os/.env`
-(the token through a hidden prompt):
+On the server, the live `.env` holds:
 
 ```sh
-CLOUDFLARE_TUNNEL_TOKEN=<from the dashboard>
-COMPOSE_PROFILES=tunnel,multiuser
+COMPOSE_PROFILES=multiuser,funnel
 COMPOSE_FILE=compose.yaml:compose.gpu.yaml:compose.platform.yaml
-DSH_PUBLIC_URL=https://agent-w.jolearning.com/
-DSH_TRUSTED_HOSTS=agent-w.jolearning.com
-AUTH_PUBLIC_URL=https://agent-w.jolearning.com
+PUBLIC_ENTRANCE=funnel
+PUBLIC_NODE_NAME=agent-cloud
+DSH_PUBLIC_URL=https://agent-cloud.tailaeff92.ts.net/
+DSH_TRUSTED_HOSTS=agent-cloud.tailaeff92.ts.net
+AUTH_PUBLIC_URL=https://agent-cloud.tailaeff92.ts.net
 GOOGLE_CLIENT_ID=<from the OAuth client>
 GOOGLE_CLIENT_SECRET=<from the OAuth client>
 AUTH_ALLOWED_DOMAINS=jolearning.com
 AUTH_ADMIN_EMAILS=<the owner's email>
 ```
 
-`deploy.sh` no longer requires `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` or
-`ACCESS_ALLOWED_EMAIL_DOMAIN` when `compose.platform.yaml` is active; they
-are ignored by the gate in `platform` mode.
+Google Cloud Console: the OAuth Web-application client's redirect URI is
+`https://agent-cloud.tailaeff92.ts.net/__auth/google/callback`. Owner
+dashboard steps for Funnel, Google and the P4 Cloudflare cleanup are in
+the public-login spec.
 
 ### Login through our own platform (no DSH token link)
 
-Decision (user, 2026-12-14, updated for G2–G4): people log in with Google
-through the gate and go straight into DSH, without DSH's launch-token link.
-Cloudflare Access was the first way to do this; after G4 the same gate does
-the sign-in itself and the tunnel only carries TLS.
+Decision (user, 2026-12-14, updated for G2–G4 and P4): people log in with
+Google through the gate and go straight into DSH, without DSH's
+launch-token link.
 
 ```text
-public:  browser ─► Cloudflare Tunnel ─► access-gate:8080 (public entrance)
+public:  browser ─► Funnel (agent-cloud) ─► access-gate:8080 (public entrance)
                                               │  agentos_session via authd
                                               └─► Google + authd ─► dsh:3080
-tailnet: browser ─► tailscale serve ─► access-gate:8081 (tailnet entrance)
-                                              │  authd resolves the login
+break glass: owner on the server ─► 127.0.0.1:3182 ─► access-gate:8081
+                                              │  authd resolves the Tailscale login
                                               └─► dsh:3080
 ```
 
@@ -149,7 +132,7 @@ entrances:
    value) and drops the `Cookie`, `Tailscale-*` and `Cf-Access-Jwt-Assertion`
    headers before forwarding.
 
-Bypass check: the tunnel route points only at `access-gate`. DSH's own port
+Bypass check: Funnel points only at `access-gate`. DSH's own port
 is published on the server's loopback only and still needs the token there.
 Other containers on the `agent-os` network could reach `dsh:3080` directly,
 but also need the token; nothing else runs on that network today.
@@ -159,38 +142,43 @@ post-deploy check (a request through the gate answers 200 on `/`) shows
 whether it still matches; if not, the gate fails closed (DSH answers 401).
 
 `DSH_TRUSTED_HOSTS` becomes DSH's `--trusted-host`, so its `/api` fence
-accepts the public name and the tailnet service name (space-separated);
-`DSH_PUBLIC_URL` becomes `--public-url`. The next deploy (or
-`docker compose up -d`) starts `cloudflared`.
+accepts the Funnel host; `DSH_PUBLIC_URL` becomes `--public-url`.
 
-### Tailscale entry (second way in, owner's tailnet)
+### Tailnet listener and break glass
 
-The owner asked (2026-12-20) for the live site to be reachable from the
-tailnet too, like staging. G3/G4 use **one** gate in `platform` mode: the
-same `access-gate` listens on the public port (8080) and the tailnet port
-(8081). The overlay `compose.platform.yaml` publishes the tailnet listener on
-the host's loopback only (`127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}`), so
-`tailscale serve` is the one way to it. Both entrances ask `authd` about the
-login and route the same person through userd, so the owner's
-`@jolearning.com` Tailscale login opens the same DSH and conversations as a
-Google login. userd joins this gate to each person's network as `gateway`
-(the base `USERD_ATTACH`), so no second attachment is needed.
+G3/G4 use **one** gate in `platform` mode: the same `access-gate` listens
+on the public port (8080) and the tailnet port (8081). The overlay
+`compose.platform.yaml` publishes the tailnet listener on the host's
+loopback only (`127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}`). After P4
+nothing serves that port to the tailnet day to day. `deploy.sh` probes
+`http://127.0.0.1:3182/__gate/health` after each deploy. Both entrances
+ask `authd` about the login and route the same person through userd.
+userd joins this gate to each person's network as `gateway`
+(the base `USERD_ATTACH`).
 
-Address: a Tailscale Service, so the name has no machine name and no port:
-`tailscale serve --bg --service=svc:agent-w --https=443 http://127.0.0.1:3182`
-gives `https://agent-w.<tailnet>.ts.net/`. The service is defined (and the
-host approved) once in the Tailscale admin console; the host is already a
-tagged node, which Services need.
+**Break glass** (Google sign-in broken, or the `agent-cloud` node down).
+The owner restores the tailnet entrance for themselves in one command on
+the server, without a deploy:
 
-Server `.env` additions: `COMPOSE_FILE` gains `compose.platform.yaml`,
-`GATE_ALLOWED_LOGINS` (the owner's login, seeded as authd admin),
-`TAILSCALE_URL`, and the service name joins `DSH_TRUSTED_HOSTS`
-(space-separated) so DSH's `/api` fence accepts it. `DSH_PUBLIC_URL` stays
-the Cloudflare address. `deploy.sh` refuses to deploy with the overlay but
-no `GATE_ALLOWED_LOGINS`, waits for the gate's public health and probes the
-tailnet port, and prints its health and `TAILSCALE_URL`. The old
-`compose.tailscale.yaml` (a second `GATE_AUTH=tailscale` gate) is superseded;
-a rollback to it is a `deploy.sh --ref <previous sha>` away.
+```sh
+tailscale serve --bg --service=svc:agent-w --https=443 http://127.0.0.1:3182
+```
+
+That gives `https://agent-w.<tailnet>.ts.net/` again. The Service stays
+defined in the Tailscale admin console for this, unadvertised, so nobody
+reaches it day to day. Turn it off again with:
+
+```sh
+tailscale serve --service=svc:agent-w --https=443 off
+```
+
+Admin work that needs no browser (invite, disable, domains) works anyway
+through `docker compose exec authd node authd.mjs …` over SSH.
+
+Server `.env` still needs `GATE_ALLOWED_LOGINS` (the owner's login, seeded
+as authd admin) so break glass can admit that login. `deploy.sh` refuses
+to deploy with the overlay but no `GATE_ALLOWED_LOGINS`, and refuses
+`compose.tailscale.yaml`.
 
 ## Interfaces
 
@@ -202,9 +190,8 @@ a rollback to it is a `deploy.sh --ref <previous sha>` away.
 | Config | `~/agent-os/.env`, mode 600, created once and never overwritten |
 | Deploy log | `~/agent-os-data/deploy-history.log`: time, commit, ref |
 | Port | `127.0.0.1:3080` on the server, as in `compose.yaml` |
-| Tunnel | service `cloudflared` (profile `tunnel`), image `cloudflare/cloudflared:2026.12.0`, token `CLOUDFLARE_TUNNEL_TOKEN`, no ports; TLS transport only after G4 |
-| Gate | one service `access-gate` (profiles `tunnel` and `multiuser` on the platform overlay), `GATE_AUTH=platform` from `compose.platform.yaml`; public 8080 on the `agent-os` network only, tailnet 8081 published on the host loopback; `authd` decides who comes in, no `ACCESS_*` keys |
-| Funnel | service `funnel` (profile `funnel`) from `compose.platform.yaml`; see [dsh-public-login.md](dsh-public-login.md). Off until the owner sets `PUBLIC_ENTRANCE=funnel` |
+| Gate | one service `access-gate` (profile `multiuser`), `GATE_AUTH=platform`; public 8080 on the `agent-os` network only, tailnet 8081 published on the host loopback; `authd` decides who comes in |
+| Funnel | service `funnel` (profile `funnel`) from `compose.platform.yaml`; see [dsh-public-login.md](dsh-public-login.md) |
 
 ### Base image and packages
 
@@ -236,24 +223,19 @@ installed beyond git and Docker.
 - No secrets in git or on the command line. The model key goes only into the
   server's `.env` (mode 600), entered by the user over SSH, or into the DSH
   UI. The script never prints `.env`.
-- DSH listens on the server's loopback only; ufw stays closed. Without the
-  tunnel, reaching it needs SSH access to the server (key-only), over the LAN
+- DSH listens on the server's loopback only; ufw stays closed. Without
+  Funnel, reaching it needs SSH access to the server (key-only), over the LAN
   or Tailscale.
-- With the tunnel, two locks stand in front of DSH: our own login, which
+- Two locks stand in front of DSH: our own login, which
   admits only `AUTH_ALLOWED_DOMAINS` (`jolearning.com`) and invited emails
   (user decision 2026-12-20), and DSH's own browser-session cookie minted by
   the gate (401 without it; `/api` rejects other Host names). A signed-in
   person controls the agent (DeepSeek spend, shell commands inside the
   container), and everyone gets their own DSH through userd. The Google
   client secret and session state secret are only in `.env` and `authd`,
-  never printed or logged. TLS ends at Cloudflare, which can see the traffic
-  (accepted for household use in the platform spec).
-  The tunnel token is a secret: only in `.env`, never printed.
-- After G4 there is no Cloudflare Access application: the tunnel forwards
-  the public hostname straight to `access-gate`, which enforces Google
-  sign-in. Turning Access back on is an owner dashboard step and a rollback
-  `--ref`, not a code change.
-- `cloudflared` and `access-gate` run read-only with no capabilities; the
+  never printed or logged. TLS ends on the `agent-cloud` node; Funnel
+  relays cannot decrypt.
+- `access-gate` runs read-only with no capabilities; the
   gate publishes no port in `compose.yaml` and only the tailnet listener is
   published on the host loopback by `compose.platform.yaml`. The gate can
   read DSH's home (read-only mount) because it needs the cookie secret; it
@@ -291,16 +273,15 @@ installed beyond git and Docker.
 - AC-4: Through an SSH tunnel, the UI loads in the Mac's browser.
 - AC-5: A second deploy keeps `.env` and the data folders, and `--ref` with
   an earlier commit checks that commit out (rollback).
-- AC-6: With the tunnel on and Cloudflare Access off,
-  `https://agent-w.jolearning.com/` without a session redirects to
+- AC-6: On the Funnel URL, `/` without a session redirects to
   `/__auth/login`; after a `@jolearning.com` Google login the DSH UI loads
   without a token link and a chat gets a reply.
 - AC-7: Requests to the public entrance without a session get `302` (HTML)
   or `401` (API/WebSocket); requests to the tailnet entrance with no allowed
   Tailscale login are denied. A signed-in request reaches DSH with
-  `X-Agent-OS-User` set and no `Cookie`, `Tailscale-*` or `Cf-Access-*`
+  `X-Agent-OS-User` set and no `Cookie` or `Tailscale-*`
   headers. `deploy.sh` refuses to deploy the platform overlay with no
-  `GATE_ALLOWED_LOGINS`, and no longer requires `ACCESS_*` keys.
+  `GATE_ALLOWED_LOGINS`.
 
 ## Verification
 
@@ -315,15 +296,15 @@ curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://192.168.12.223:3080/  # fai
 scripts/platform/deploy.sh --host zxd@192.168.12.223 --status
 # on the server, with compose.platform.yaml active:
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3182/__gate/health  # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://agent-w.<tailnet>.ts.net/   # 302 to login
+curl -s -o /dev/null -w '%{http_code}\n' https://agent-cloud.<tailnet>.ts.net/   # 302 to login
 ```
 
 ## Rollout and rollback
 
 1. This spec, the script and a static test; first deploy to
    `johome-desktop`, with output in the PR.
-2. Later in M0: `compose.platform.yaml` with Caddy and Cloudflare Tunnel,
-   and the GitHub Actions deploy over Tailscale, calling the same steps.
+2. Later in M0: `compose.platform.yaml`, Funnel, and the GitHub Actions
+   deploy over Tailscale, calling the same steps.
 
 Rollback: `deploy.sh --ref <previous sha>`, or on the server
 `docker compose -f ~/agent-os/compose.yaml down`. Data in

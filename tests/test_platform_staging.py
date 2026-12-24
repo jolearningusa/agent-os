@@ -29,7 +29,7 @@ def has_compose():
 
 @unittest.skipUnless(has_compose(), 'docker compose is not installed')
 class ComposeNamesTest(unittest.TestCase):
-    def config(self, overlay='compose.gpu.yaml', profiles=('multiuser', 'tunnel'), **env):
+    def config(self, overlay='compose.gpu.yaml', profiles=('multiuser',), **env):
         base = {
             k: v
             for k, v in os.environ.items()
@@ -108,7 +108,7 @@ class ComposeNamesTest(unittest.TestCase):
         )
         self.assertEqual(gate['environment']['GATE_TAILNET_PORT'], '8081')
         self.assertEqual(svc['authd']['environment']['AUTH_ALLOWED_DOMAINS'], 'jolearning.com')
-        self.assertEqual(svc['cloudflared']['deploy']['replicas'], 0)
+        self.assertNotIn('cloudflared', svc)
         self.assertEqual(svc['ollama']['deploy']['replicas'], 0)
         self.assertEqual(sorted(svc['model-proxy']['networks']), ['agent-os', 'live'])
         self.assertEqual(
@@ -170,7 +170,7 @@ class ComposeNamesTest(unittest.TestCase):
         svc = cfg['services']
         gate = svc['access-gate']
         # One gate in platform mode: public listener stays on the network for
-        # the tunnel; the tailnet listener reaches the host loopback only.
+        # Funnel; the tailnet listener reaches the host loopback only.
         self.assertEqual(gate['environment']['GATE_AUTH'], 'platform')
         self.assertEqual(
             [(p['host_ip'], p['target'], p['published']) for p in gate['ports']],
@@ -236,7 +236,7 @@ class FunnelServeConfigTest(unittest.TestCase):
         )
         self.assertIs(data['AllowFunnel']['${TS_CERT_DOMAIN}:443'], True)
         overlay = (ROOT / 'compose.platform.yaml').read_text(encoding='utf-8')
-        self.assertIn('profiles: ["tunnel", "multiuser"]', overlay)
+        self.assertIn('profiles: ["multiuser"]', overlay)
         self.assertIn('profiles: ["funnel"]', overlay)
         self.assertNotIn('latest', overlay)
         self.assertIn('tailscale/tailscale:v1.106.6', overlay)
@@ -338,7 +338,8 @@ class DeployTest(unittest.TestCase):
             'Open staging from a device on your tailnet: $(env_value DSH_PUBLIC_URL)', text
         )
         skip = text.index('if staging_over_tailscale; then')
-        self.assertLess(skip, text.index('CLOUDFLARE_TUNNEL_TOKEN is empty'))
+        self.assertLess(skip, text.index('PUBLIC_ENTRANCE must be funnel, forwarder or none'))
+        self.assertNotIn('CLOUDFLARE_TUNNEL_TOKEN', text)
 
 
 class ScriptsTest(unittest.TestCase):
@@ -352,6 +353,7 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn('restrict,command=\\"$wrapper\\"', text)
         self.assertIn('STACK=agent-os-staging', text)
         self.assertIn('COMPOSE_FILE=compose.yaml:compose.staging.yaml', text)
+        self.assertIn('COMPOSE_PROFILES=multiuser', text)
         self.assertIn('OLLAMA_REPLICAS=0', text)
         self.assertIn('OLLAMA_MODEL=qwen3:8b', text)
         self.assertIn('DEEPSEEK_API_KEY=\n', text)

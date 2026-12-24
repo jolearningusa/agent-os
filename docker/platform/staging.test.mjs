@@ -1,29 +1,18 @@
 // Staging gate login over Tailscale (docs/dsh_specs/dsh-staging.md).
 //   node --test docker/platform/staging.test.mjs
-// In GATE_AUTH=tailscale mode the gate trusts the login `tailscale serve`
-// adds (Tailscale-User-Login) and needs no Cloudflare Access.
+// GATE_AUTH=platform: the tailnet entrance asks authd about the login
+// `tailscale serve` adds (Tailscale-User-Login).
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import http from 'node:http'
 import { after, test } from 'node:test'
-import { start as startGate, tailscaleLogin } from '../access-gate/gate.mjs'
+import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 const closers = []
 after(() => closers.forEach((c) => c()))
 
-test('only a listed Tailscale login gets in; tagged devices (no login) do not', () => {
-  const allowed = ['owner-test@example.com']
-  const req = (login) => ({ headers: login === undefined ? {} : { 'tailscale-user-login': login } })
-  assert.equal(tailscaleLogin(req(' Owner-Test@Example.com '), allowed), 'owner-test@example.com')
-  assert.equal(tailscaleLogin(req(undefined), allowed), 'deny:no-tailscale-login')
-  assert.equal(tailscaleLogin(req(''), allowed), 'deny:no-tailscale-login')
-  assert.equal(tailscaleLogin(req('shared-test@example.com'), allowed), 'deny:login-not-allowed')
-  assert.equal(tailscaleLogin(req('tagged-devices'), allowed), 'deny:bad-tailscale-login')
-  assert.equal(tailscaleLogin(req('owner-test@example.com'), []), 'deny:login-not-allowed', 'empty list lets nobody in')
-})
-
-test('gate in tailscale mode routes the person to their DSH and strips Tailscale headers', async () => {
+test('gate in platform mode routes the person to their DSH and strips Tailscale headers', async () => {
   const dsh = http.createServer((req, res) => res.end(JSON.stringify({ user: req.headers['x-agent-os-user'], ts: req.headers['tailscale-user-login'] ?? null })))
   const dshPort = await listen(dsh)
   const secret = randomBytes(32)
@@ -34,16 +23,15 @@ test('gate in tailscale mode routes the person to their DSH and strips Tailscale
   })
   const userdPort = await listen(fakeUserd)
   const hosts = []
-  const gate = startGate({
-    authMode: 'tailscale', allowedLogins: ['owner-test@example.com'],
-    listenPort: 0, upstreamHost: 'unused', upstreamPort: dshPort, credentialsFile: '/nonexistent',
+  const { port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: dshPort,
     userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
     hostFor: (id, host) => { hosts.push(host); return '127.0.0.1' },
+    authd: { deny: ['stranger-test@example.com'] },
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); dsh.close(); fakeUserd.close() })
-  const get = (path, login) => fetch(`http://127.0.0.1:${gate.address().port}${path}`, {
-    headers: login ? { 'tailscale-user-login': login } : {},
+  closers.push(() => { close(); dsh.close(); fakeUserd.close() })
+  const get = (path, login) => fetch(`http://127.0.0.1:${port}${path}`, {
+    headers: loginHeaders(login),
   })
 
   const ok = await get('/', 'owner-test@example.com')

@@ -91,15 +91,11 @@ dsh_container() { docker compose ps -q dsh 2>/dev/null; }
 # STACK in .env names this copy of the platform (docs/dsh_specs/dsh-staging.md).
 stack_name() { local s; s="$(env_value STACK)"; echo "${s:-agent-os}"; }
 
-# Staging over Tailscale (compose.staging.yaml) instead of Cloudflare.
+# Staging over Tailscale (compose.staging.yaml).
 staging_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.staging.yaml:*) return 0 ;; esac; return 1; }
 
-# Live on our own login (compose.platform.yaml): one gate, two entrances.
+# Live on our own login (compose.platform.yaml): one gate, two listeners.
 live_platform() { case ":$(env_value COMPOSE_FILE):" in *:compose.platform.yaml:*) return 0 ;; esac; return 1; }
-
-# Legacy live tailnet overlay (compose.tailscale.yaml): a second gate, kept
-# for rollback by --ref. Do not enable both overlays at once.
-live_over_tailscale() { case ":$(env_value COMPOSE_FILE):" in *:compose.tailscale.yaml:*) return 0 ;; esac; return 1; }
 
 # 0 on a second copy of the stack (staging): it runs no Ollama of its own.
 ollama_on() { [ "$(env_value OLLAMA_REPLICAS)" != 0 ]; }
@@ -115,10 +111,8 @@ watched_services() {
     echo userd model-proxy catalogd postgres authd
     staging_over_tailscale && echo session-postgres session-indexer
     ollama_on && echo ollama
-    # Platform overlay: the gate runs with multiuser, so watch it even when
-    # the tunnel profile is off (docs/dsh_specs/dsh-public-login.md).
-    if live_platform || has_profile tunnel; then echo access-gate; fi
-    has_profile tunnel && live_over_tailscale && echo access-gate-tailscale
+    # The gate runs with multiuser (docs/dsh_specs/dsh-public-login.md).
+    echo access-gate
     live_platform && [ "$(env_value PUBLIC_ENTRANCE)" = funnel ] && echo funnel
   fi
   [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ] || echo dsh
@@ -250,13 +244,11 @@ report() {
     echo "Allowed Tailscale logins: GATE_ALLOWED_LOGINS in $dir/.env"
     return
   fi
-  if live_platform || live_over_tailscale; then
+  if live_platform; then
     local tport
     tport="$(env_value GATE_TAILSCALE_HOST_PORT)"; tport="${tport:-3182}"
     code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$tport/__gate/health" || true)"
-    echo "GET http://127.0.0.1:$tport/__gate/health (tailnet entrance) -> $code"
-    url="$(env_value TAILSCALE_URL)"
-    [ -n "$url" ] && echo "Tailnet address: $url"
+    echo "GET http://127.0.0.1:$tport/__gate/health (gate) -> $code"
     url="$(env_value AUTH_PUBLIC_URL)"
     [ -n "$url" ] && [ "$(public_entrance)" = funnel ] && echo "Public address: $url"
     url="$(env_value DSH_PUBLIC_URL)"
@@ -328,27 +320,22 @@ if [ ! -f .env ]; then
 DSH_PORT=3080
 DSH_HOME_DIR=$data/dsh-home
 DSH_WORKSPACE=$data/workspace
-# Public address behind Cloudflare Tunnel (see the spec); leave empty for SSH-tunnel use.
+# Public Funnel address (docs/dsh_specs/dsh-public-login.md); leave empty for SSH-tunnel use.
 DSH_PUBLIC_URL=
 DSH_TRUSTED_HOSTS=
-# Cloudflare Access login (legacy access mode; unused with compose.platform.yaml).
-ACCESS_TEAM_DOMAIN=
-ACCESS_AUD=
-ACCESS_ALLOWED_EMAIL_DOMAIN=
-# Our own login (compose.platform.yaml, G3+G4): Google sign-in on the public
-# entrance and authd's tailnet entrance. Redirect URI is AUTH_PUBLIC_URL
+# Our own login (compose.platform.yaml): Google sign-in on the public
+# entrance and authd's tailnet listener. Redirect URI is AUTH_PUBLIC_URL
 # plus /__auth/google/callback. Fill these before deploying the overlay.
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 AUTH_PUBLIC_URL=
 AUTH_ALLOWED_DOMAINS=jolearning.com
 AUTH_ADMIN_EMAILS=
-# Tailnet entrance: published on the host loopback; tailscale serve points here.
+# Tailnet listener: published on the host loopback (health check and break glass).
 GATE_ALLOWED_LOGINS=
 GATE_TAILSCALE_HOST_PORT=3182
-TAILSCALE_URL=
-# Public entrance (docs/dsh_specs/dsh-public-login.md). Leave empty until the
-# owner turns Funnel on. PUBLIC_NODE_AUTHKEY is for the first funnel deploy only.
+# Public entrance (docs/dsh_specs/dsh-public-login.md). PUBLIC_NODE_AUTHKEY
+# is for the first funnel deploy only.
 PUBLIC_ENTRANCE=
 PUBLIC_NODE_NAME=agent-cloud
 PUBLIC_NODE_AUTHKEY=
@@ -362,18 +349,23 @@ EOF
 fi
 chmod 600 .env
 if staging_over_tailscale; then
-  # Staging: no Cloudflare; authd decides who comes in.
+  # Staging: authd decides who comes in.
   [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "compose.staging.yaml needs GATE_ALLOWED_LOGINS (your Tailscale login) in .env"
 else
-if live_platform || live_over_tailscale; then
-  # Both live entrances use authd; the owner's login is seeded as admin.
+if live_platform; then
+  # Live uses authd; the owner's login is seeded as admin.
   [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "the live platform overlay needs GATE_ALLOWED_LOGINS (Tailscale logins made admin) in .env"
+  case ":$(env_value COMPOSE_FILE):" in
+    *:compose.tailscale.yaml:*) die "compose.tailscale.yaml was removed in P4; use compose.platform.yaml" ;;
+  esac
+  has_profile tunnel && die "the tunnel profile was removed in P4; set COMPOSE_PROFILES=multiuser,funnel"
 fi
 entrance="$(public_entrance)"
-if live_platform && [ -n "$entrance" ]; then
+if live_platform; then
   case "$entrance" in
-    funnel|forwarder|tunnel|none) ;;
-    *) die "PUBLIC_ENTRANCE must be funnel, forwarder, tunnel or none, not $entrance" ;;
+    funnel|forwarder|none) ;;
+    "") die "PUBLIC_ENTRANCE must be funnel, forwarder or none" ;;
+    *) die "PUBLIC_ENTRANCE must be funnel, forwarder or none, not $entrance" ;;
   esac
   if [ "$entrance" = funnel ] || [ "$entrance" = forwarder ]; then
     require_google_keys "PUBLIC_ENTRANCE=$entrance"
@@ -385,31 +377,6 @@ if live_platform && [ -n "$entrance" ]; then
     if ! funnel_has_state; then
       [ -n "$(env_value PUBLIC_NODE_AUTHKEY)" ] || die "PUBLIC_ENTRANCE=funnel needs PUBLIC_NODE_AUTHKEY until the funnel-state volume holds node state"
     fi
-  fi
-fi
-# Token is required when the tunnel profile is on, or when PUBLIC_ENTRANCE=tunnel.
-# PUBLIC_ENTRANCE=funnel without the tunnel profile never asks for the token.
-need_tunnel_token=0
-has_profile tunnel && need_tunnel_token=1
-[ "$entrance" = tunnel ] && need_tunnel_token=1
-if [ "$need_tunnel_token" = 1 ]; then
-  # Check the token's shape without printing it. A common mistake is the
-  # tunnel ID (a UUID) instead of the token from the install command.
-  token="$(env_value CLOUDFLARE_TUNNEL_TOKEN)"
-  if [ -z "$token" ]; then
-    die "CLOUDFLARE_TUNNEL_TOKEN is empty (needed while the tunnel profile or PUBLIC_ENTRANCE=tunnel is set)"
-  elif printf '%s' "$token" | grep -Eq '^[0-9a-fA-F-]{36}$'; then
-    die "CLOUDFLARE_TUNNEL_TOKEN looks like the tunnel ID; use the long token after --token on the tunnel's install page"
-  fi
-  unset token
-  if live_platform; then
-    # G4: Cloudflare Access is off. Google sign-in and the allowed domain
-    # are enforced by authd, so the ACCESS_* keys are not used.
-    require_google_keys "compose.platform.yaml with tunnel"
-  elif has_profile tunnel; then
-    for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN; do
-      [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has tunnel but $key is empty (see the spec)"
-    done
   fi
 fi
 fi

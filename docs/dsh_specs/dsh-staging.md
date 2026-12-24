@@ -19,7 +19,7 @@ after every merge. The live site keeps its manual deploy.
 
 | | Live | Staging |
 |---|---|---|
-| Address | `agent-w.jolearning.com` (Cloudflare Tunnel, Google login) | `https://<server>.<tailnet>.ts.net:8443/`, only from the owner's tailnet (Tailscale login) |
+| Address | `https://agent-cloud.<tailnet>.ts.net/` (Funnel, Google login) | `https://<server>.<tailnet>.ts.net:8443/`, only from the owner's tailnet (Tailscale login) |
 | Checkout and data | `~/agent-os`, `~/agent-os-data` | `~/agent-os-staging`, `~/agent-os-staging-data` |
 | Compose project, network, image | `agent-os`, `agent-os`, `agent-os-dsh:local` | `agent-os-staging` for all three names (`agent-os-staging-dsh:local`) |
 | Per-person containers, networks | `dsh-<id>`, `agent-os-u-<id>` | `agent-os-staging-dsh-<id>`, `agent-os-staging-u-<id>` |
@@ -29,7 +29,7 @@ after every merge. The live site keeps its manual deploy.
 
 ## Scope and non-goals
 
-- In: Tailscale-only access (`compose.staging.yaml`, gate `GATE_AUTH=tailscale`), one `STACK` setting that renames everything a second copy would clash
+- In: Tailscale-only access (`compose.staging.yaml`, gate `GATE_AUTH=platform`), one `STACK` setting that renames everything a second copy would clash
   with, the per-person service (`userd`) and deploy scripts only touching their
   own stack, a switch to run without Ollama, a GitHub workflow, a
   forced-command SSH key on the server, and a one-time setup script.
@@ -101,16 +101,17 @@ only reachable from the owner's tailnet.
 - On the server, `tailscale serve --bg --https=8443 http://127.0.0.1:3181`
   serves the staging gate at `https://<server>.<tailnet>.ts.net:8443/` with a
   Tailscale certificate.
-- `compose.staging.yaml` publishes the staging gate on the host's loopback
-  only (`127.0.0.1:3181`) and sets `GATE_AUTH=tailscale`. The gate then takes
-  the person from the `Tailscale-User-Login` header that Serve adds, and lets
-  in only logins in `GATE_ALLOWED_LOGINS`. Serve strips client-sent copies of
-  that header and leaves it empty for tagged devices
+- `compose.staging.yaml` publishes the staging gate's tailnet listener on
+  the host's loopback only (`127.0.0.1:3181`) and sets `GATE_AUTH=platform`.
+  The gate asks authd about the `Tailscale-User-Login` header that Serve
+  adds. Serve strips client-sent copies of that header and leaves it empty
+  for tagged devices
   ([Tailscale docs](https://tailscale.com/docs/features/tailscale-serve)), so
   CI (`tag:ci`) gets `403` and cannot open a workspace. The gate drops
   `Tailscale-*` headers before DSH.
-- `cloudflared` runs no replica in staging, and `deploy.sh` skips the
-  Cloudflare checks when `COMPOSE_FILE` has `compose.staging.yaml`.
+- Staging has no Funnel and no Cloudflare service. `deploy.sh` skips the
+  live public-entrance checks when `COMPOSE_FILE` has `compose.staging.yaml`.
+  Staging `.env` uses `COMPOSE_PROFILES=multiuser`.
 - CI checks the result over Tailscale: `/__gate/health` must answer `200`
   and `/` must answer `403` without a person's login.
 
@@ -198,8 +199,9 @@ and filesystem layout in a temporary project.
 - AC-6: The workflow runs only on push to `main` or dispatch, only with
   `STAGING_ENABLED`, pins actions by SHA and the host key, and checks the
   staging gate over Tailscale.
-- AC-8: In Tailscale mode the gate lets in only listed logins, refuses a
-  request with no login (tagged CI) and strips `Tailscale-*` headers.
+- AC-8: On the staging tailnet entrance the gate lets in only logins authd
+  accepts, refuses a request with no login (tagged CI) and strips
+  `Tailscale-*` headers.
 - AC-7 (server, after setup): a merge to `main` shows up on
   the staging address without manual steps, and the live site's
   containers keep running (same container ids before and after).

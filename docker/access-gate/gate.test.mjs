@@ -1,60 +1,31 @@
 // Tests for the access gate: node --test docker/access-gate/gate.test.mjs
-// A local key server stands in for Cloudflare Access and an echo server for
-// DSH, so this runs offline.
+// Fake authd and an echo server stand in for login and DSH, so this runs offline.
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync, randomBytes, createHmac, createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { randomBytes, createHmac, createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   adminClient, clientIp, createAuthRateLimiter, dshCookieName, headerName, isAuthRateLimitedPath,
-  isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start, usersPage, verifyAccessJwt,
+  isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start, usersPage,
 } from './gate.mjs'
 
 const SESSION_COOKIE = '__Host-agentos_session'
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex')
 
-const TEAM = 'example-team.cloudflareaccess.com'
-const AUD = 'test-audience'
-const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-const other = generateKeyPairSync('rsa', { modulusLength: 2048 })
-const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' }
-const opts = { teamDomain: TEAM, audience: AUD, emailDomain: 'example.com' }
-
-function jwt(claims = {}, { key = privateKey, kid = 'k1', alg = 'RS256' } = {}) {
-  const now = Math.floor(Date.now() / 1000)
-  const header = Buffer.from(JSON.stringify({ alg, kid })).toString('base64url')
-  const body = Buffer.from(JSON.stringify({
-    iss: `https://${TEAM}`, aud: [AUD], email: 'Person@Example.com', iat: now, nbf: now, exp: now + 300, ...claims,
-  })).toString('base64url')
-  const sig = createSign('RSA-SHA256').update(`${header}.${body}`).sign(key).toString('base64url')
-  return `${header}.${body}.${sig}`
-}
-
-test('valid token gives the lower-cased email', () => {
-  assert.equal(verifyAccessJwt(jwt(), [jwk], opts), 'person@example.com')
-})
-
-test('every broken token is denied', () => {
-  const cases = {
-    'deny:no-jwt': undefined,
-    'deny:malformed': 'a.b',
-    'deny:signature': jwt({}, { key: other.privateKey }),
-    'deny:unknown-kid': jwt({}, { kid: 'k2' }),
-    'deny:alg': jwt({}, { alg: 'HS256' }),
-    'deny:issuer': jwt({ iss: 'https://evil.cloudflareaccess.com' }),
-    'deny:audience': jwt({ aud: ['other-app'] }),
-    'deny:expired': jwt({ exp: Math.floor(Date.now() / 1000) - 1 }),
-    'deny:email': jwt({ email: 'someone@example.com.evil.net' }),
-  }
-  for (const [reason, token] of Object.entries(cases)) assert.equal(verifyAccessJwt(token, [jwk], opts), reason)
-  // Tampered claims with the original signature.
-  const [h, , s] = jwt().split('.')
-  const forged = Buffer.from(JSON.stringify({ iss: `https://${TEAM}`, aud: [AUD], email: 'x@example.com', exp: 9e9 })).toString('base64url')
-  assert.equal(verifyAccessJwt(`${h}.${forged}.${s}`, [jwk], opts), 'deny:signature')
+test('GATE_AUTH other than platform is refused', () => {
+  const gateFile = join(dirname(fileURLToPath(import.meta.url)), 'gate.mjs')
+  const result = spawnSync(process.execPath, [gateFile], {
+    env: { ...process.env, GATE_AUTH: 'access', GATE_PORT: '8080', AUTHD_URL: 'http://127.0.0.1:9', AUTHD_TOKEN: 't' },
+    encoding: 'utf8',
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /GATE_AUTH must be platform, not access/)
 })
 
 const secret = randomBytes(32)
@@ -89,78 +60,6 @@ test('replaces browser-sent v1 DSH cookies, keeps v2 and others', () => {
   assert.ok(payload.expiresAt > Date.now())
 })
 
-// ---- end to end through real sockets -------------------------------------
-
-let certs, upstream, gate, gatePort
-before(async () => {
-  const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
-  certs = http.createServer((req, res) => { res.end(JSON.stringify({ keys: [jwk] })) })
-  const certsPort = await listen(certs)
-  upstream = http.createServer((req, res) => {
-    res.setHeader('content-type', 'application/json')
-    res.end(JSON.stringify({ url: req.url, headers: req.headers }))
-  })
-  upstream.on('upgrade', (req, socket) => {
-    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
-    socket.write(`user=${req.headers['x-agent-os-user']}`)
-    socket.end()
-  })
-  const upstreamPort = await listen(upstream)
-  const dir = mkdtempSync(join(tmpdir(), 'gate-'))
-  writeFileSync(join(dir, 'creds.yaml'), credentialsYaml)
-  gate = start({
-    listenPort: 0, upstreamHost: '127.0.0.1', upstreamPort,
-    teamDomain: TEAM, audience: AUD, emailDomain: 'example.com',
-    credentialsFile: join(dir, 'creds.yaml'), certsUrl: `http://127.0.0.1:${certsPort}/`,
-  })
-  await new Promise((r) => gate.once('listening', r))
-  gatePort = gate.address().port
-})
-after(() => { gate.close(); upstream.close(); certs.close() })
-
-function get(headers) {
-  return new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port: gatePort, path: '/api/x', headers: { host: 'agent.example', ...headers } }, (res) => {
-      let body = ''
-      res.on('data', (c) => { body += c })
-      res.on('end', () => resolve({ status: res.statusCode, body }))
-    }).on('error', reject)
-  })
-}
-
-test('no or bad JWT never reaches DSH', async () => {
-  assert.equal((await get({})).status, 403)
-  assert.equal((await get({ 'cf-access-jwt-assertion': jwt({ email: 'a@other.com' }) })).status, 403)
-})
-
-test('a valid JWT reaches DSH with a gate cookie and the user email', async () => {
-  const res = await get({ 'cf-access-jwt-assertion': jwt(), 'x-agent-os-user': 'spoofed@example.com' })
-  assert.equal(res.status, 200)
-  const { headers } = JSON.parse(res.body)
-  assert.equal(headers.host, 'agent.example')
-  assert.equal(headers['x-agent-os-user'], 'person@example.com')
-  assert.equal(headers['cf-access-jwt-assertion'], undefined)
-  assert.ok(headers.cookie.includes(`${dshCookieName('agent.example')}=v1.`))
-})
-
-function upgrade(token) {
-  return new Promise((resolve) => {
-    const socket = net.connect(gatePort, '127.0.0.1', () => {
-      socket.write(`GET /connect HTTP/1.1\r\nHost: agent.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n${token ? `cf-access-jwt-assertion: ${token}\r\n` : ''}\r\n`)
-    })
-    let data = ''
-    socket.on('data', (c) => { data += c })
-    socket.on('close', () => resolve(data))
-  })
-}
-
-test('websocket upgrades are gated too', async () => {
-  assert.match(await upgrade(undefined), /^HTTP\/1\.1 403/)
-  const ok = await upgrade(jwt())
-  assert.match(ok, /^HTTP\/1\.1 101/)
-  assert.match(ok, /user=person@example\.com$/)
-})
-
 // ---- GATE_AUTH=platform (docs/dsh_specs/dsh-login.md, slice G1) ------------
 
 test('platform mode: tailnet entrance asks authd; public entrance ignores forged headers', async () => {
@@ -170,8 +69,10 @@ test('platform mode: tailnet entrance asks authd; public entrance ignores forged
     let body = ''
     req.on('data', (c) => { body += c })
     req.on('end', () => {
-      asked.push({ path: req.url, auth: req.headers.authorization, login: JSON.parse(body).login, name: JSON.parse(body).name })
-      const login = JSON.parse(body).login
+      if (req.url !== '/identities/tailscale') { res.writeHead(404); return res.end('{}') }
+      const parsed = JSON.parse(body || '{}')
+      asked.push({ path: req.url, auth: req.headers.authorization, login: parsed.login, name: parsed.name })
+      const login = parsed.login
       if (login === 'ann@example.com') return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'ann@example.com', role: 'member', display_name: 'Ann Example' }))
       if (login === 'broken@example.com') { res.writeHead(500); return res.end('{}') }
       res.writeHead(403)
@@ -276,9 +177,12 @@ test('platform public entrance: session cookie, login redirect, /__auth proxy an
     let body = ''
     req.on('data', (c) => { body += c })
     req.on('end', () => {
+      if (req.url !== '/sessions/resolve' && !req.url.startsWith('/__auth/')) {
+        res.writeHead(404); return res.end('{}')
+      }
       asked.push({ path: req.url, method: req.method, auth: req.headers.authorization, body, cookie: req.headers.cookie })
       if (req.url === '/sessions/resolve') {
-        const hash = JSON.parse(body).token_hash
+        const hash = JSON.parse(body || '{}').token_hash
         if (hash === tokenHash(GOOD)) return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'ann@example.com', role: 'member', display_name: 'Ann Example' }))
         res.writeHead(404); return res.end('{"error":"not_found"}')
       }
@@ -502,7 +406,7 @@ test('G5: admin page enforces role, CSRF and passes the signed-in actor through'
     req.on('data', (c) => { body += c })
     req.on('end', () => {
       if (req.url === '/sessions/resolve') {
-        const hash = JSON.parse(body).token_hash
+        const hash = JSON.parse(body || '{}').token_hash
         if (hash === tokenHash(GOOD)) {
           const role = authd.boss ? 'admin' : 'member'
           return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'boss@example.com', role, display_name: 'Boss' }))
@@ -510,8 +414,9 @@ test('G5: admin page enforces role, CSRF and passes the signed-in actor through'
         res.writeHead(404); return res.end('{}')
       }
       if (req.url.startsWith('/admin/')) {
-        adminCalls.push({ path: req.url, auth: req.headers.authorization, body: JSON.parse(body) })
-        const actorAdmin = JSON.parse(body).actor === 'boss@example.com' && authd.boss
+        const parsed = JSON.parse(body || '{}')
+        adminCalls.push({ path: req.url, auth: req.headers.authorization, body: parsed })
+        const actorAdmin = parsed.actor === 'boss@example.com' && authd.boss
         res.writeHead(actorAdmin ? 200 : 403)
         return res.end(JSON.stringify(actorAdmin ? { users: [], domains: [] } : { error: 'not_admin' }))
       }

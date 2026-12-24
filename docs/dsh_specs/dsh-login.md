@@ -49,7 +49,7 @@ and both mapped to one user record in Postgres.
 | Piece | Where | Behavior |
 |---|---|---|
 | DSH login | `vendor/dsh` (`browser-auth.ts`) | Single owner: a launch-token link, then a v1 browser-session cookie signed with the secret in `<DSH home>/.credentials.yaml`. No OIDC. |
-| access-gate | `docker/access-gate/gate.mjs` | `GATE_AUTH=access`: verifies the Cloudflare Access JWT; `GATE_AUTH=tailscale`: trusts `Tailscale-User-Login`. Then replaces DSH cookies with one it signs, sets `X-Agent-OS-User`, and (per-person mode) asks `userd` for the person's container. |
+| access-gate | `docker/access-gate/gate.mjs` | `GATE_AUTH=platform`: public entrance resolves the Google session cookie; tailnet entrance asks authd about `Tailscale-User-Login`. Then replaces DSH cookies with one it signs, sets `X-Agent-OS-User`, and (per-person mode) asks `userd` for the person's container. |
 | Users | `userd` `users/registry.json` | Email to id (`u` + 12 base32). `PLATFORM_ALLOWED_EMAILS` can narrow who gets a workspace. |
 | Postgres | [PR 125](https://github.com/jolearningusa/agent-os/pull/125) | Standalone pilot (`compose.session-pilot.yaml`) for the session index; later integrated with the platform on a dedicated `session-postgres` instance. |
 | zhao5 Google login | `jolearningusa/zhao5` | Authorization code + PKCE + nonce, HMAC-signed short-lived state, `prompt=select_account`, `return_to` sanitized, `identity_accounts` keyed by provider + subject, `auth_sessions` storing only a token hash. |
@@ -71,10 +71,10 @@ operations in the browser.
 ## Architecture
 
 ```text
-public:   browser ─► Cloudflare Tunnel ─► access-gate :8080 (entrance "public")
+public:   browser ─► Funnel (agent-cloud) ─► access-gate :8080 (entrance "public")
                                               │  cookie agentos_session
                                               │  /__auth/* ─► authd :8090 ─► Google
-tailnet:  browser ─► tailscale serve ─► 127.0.0.1:<port> ─► access-gate :8081 (entrance "tailnet")
+tailnet:  staging Serve / live break glass ─► 127.0.0.1:<port> ─► access-gate :8081 (entrance "tailnet")
                                               │  Tailscale-User-Login ─► authd
                                               ▼
                          userd ─► dsh-<id>:3080 (DSH cookie minted by the gate)
@@ -109,8 +109,8 @@ other.
 
 | Entrance | Listener | Reached by | Proof accepted | Ignored |
 |---|---|---|---|---|
-| public | `:8080` on the `agent-os` network | cloudflared only | `agentos_session` cookie | any `Tailscale-*` header (stripped) |
-| tailnet | `:8081`, published on host `127.0.0.1` only | `tailscale serve` only | `Tailscale-User-Login` | — (cookie not needed) |
+| public | `:8080` on the `agent-os` network | `funnel` only | `agentos_session` cookie | any `Tailscale-*` header (stripped) |
+| tailnet | `:8081`, published on host `127.0.0.1` only | staging `tailscale serve`, or live break glass | `Tailscale-User-Login` | — (cookie not needed) |
 
 **Tailscale identity** is the login name of the account the person used to
 join the tailnet. For accounts from the `jolearning.com` Google Workspace it is
@@ -231,28 +231,25 @@ last sign-in) with invite / promote / demote / disable / enable actions and
 the allowed-domain list with add / remove; changes take effect immediately.
 The CLI stays for break-glass use.
 
-Gate configuration: `GATE_AUTH=platform` enables the two entrances;
-`GATE_AUTH=access` and `tailscale` stay in the code for rollback until the
-owner completes step 4. New `.env` entries: `GOOGLE_CLIENT_ID`,
+Gate configuration: `GATE_AUTH=platform` is the only mode (P4 of
+[dsh-public-login.md](dsh-public-login.md) removed `access` and
+`tailscale`). New `.env` entries: `GOOGLE_CLIENT_ID`,
 `GOOGLE_CLIENT_SECRET` (secret), `AUTH_PUBLIC_URL` (for the redirect URI),
 `AUTHD_TOKEN`, `AUTH_STATE_SECRET`, `POSTGRES_PASSWORD`, `AUTHD_DB_PASSWORD`
 (secrets, created by `deploy.sh` like `USERD_TOKEN`), `GATE_TAILNET_PORT`.
 
-As built (G3 + G4 config): `compose.tailscale.yaml` is replaced by a live
-platform overlay `compose.platform.yaml`: one `access-gate` in `platform`
-mode serves both entrances. The public listener (8080) stays behind the
-Cloudflare Tunnel but no longer checks a Cloudflare Access JWT — the gate's
-public entrance handles Google sign-in. The tailnet listener (8081) is
-published on the host's loopback (`127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}`)
-for `tailscale serve`, so the same gate, userd registry and person id serve
-both addresses. `AUTH_ALLOWED_DOMAINS` and `AUTH_ADMIN_EMAILS` seed authd on
-live (as staging already does). `deploy.sh` stops requiring the three
-`ACCESS_*` keys when the live platform overlay is active, waits for both the
-public gate and the tailnet port, and prints the tailnet URL. The Cloudflare
-Access application, the tunnel's public hostname and the Google OAuth client
-are one-time owner steps in the dashboard (see the server-deploy spec); the
-code paths themselves remain until a later cleanup so `--ref` rollback keeps
-working.
+As built (G3 + G4 config, then P4 of
+[dsh-public-login.md](dsh-public-login.md)): `compose.tailscale.yaml` is
+gone. Live uses `compose.platform.yaml`: one `access-gate` in `platform`
+mode serves both entrances. The public listener (8080) is reached by
+Funnel on `agent-cloud`; Google sign-in is the login. The tailnet listener
+(8081) is published on the host's loopback
+(`127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}`) for the deploy health
+check and break glass, so the same gate, userd registry and person id
+serve both addresses. `AUTH_ALLOWED_DOMAINS` and `AUTH_ADMIN_EMAILS` seed
+authd on live (as staging already does). `deploy.sh` requires the Google
+keys when `PUBLIC_ENTRANCE` is `funnel` or `forwarder`, waits for the
+gate, and prints the Funnel URL.
 
 As built (G2): the gate proxies `/__auth/*` verbatim to `authd` on the public
 entrance only, and answers other public requests from `agentos_session` —
@@ -353,8 +350,9 @@ real Google account and screenshots of the login page.
    `GATE_AUTH=access` and `tailscale` code paths. As built (config half): live
    no longer requires `ACCESS_*`, and the public entrance behind the tunnel
    uses Google sign-in. The owner deletes the Access application and keeps the
-   Google OAuth client in the dashboard. The code paths stay for rollback and
-   are removed in a later cleanup PR once the owner confirms the cutover.
+   Google OAuth client in the dashboard. As built (P4 of
+   [dsh-public-login.md](dsh-public-login.md)): the `access` and `tailscale`
+   code paths are gone; rollback is the previous `--ref`.
 5. **G5**: `/m/admin/users` page. As built: an admin-only page in the gate
    backed by authd's HTTP admin API, with the actor's role re-checked by authd
    on every call (see "As built (G5)"). As built (data separation, user
@@ -364,10 +362,9 @@ real Google account and screenshots of the login page.
    separate. A `/m/admin/users` smoke test and the authd admin API tests run
    offline.
 
-Rollback at any step: set `GATE_AUTH` back to `access` (live) or `tailscale`
-(staging), or deploy the previous `--ref` with `compose.tailscale.yaml`;
-`authd` and `postgres` can stay running unused. Turning Cloudflare Access back
-on is a dashboard step for the owner.
+Rollback after P4: deploy the previous `--ref`. `authd` and `postgres` can
+stay running unused. Turning Cloudflare Access back on is a dashboard step
+for the owner and only works with a pre-P4 `--ref`.
 
 ## Open questions
 
@@ -375,8 +372,8 @@ on is a dashboard step for the owner.
    matters only if Google sign-in is wanted on the tailnet address.
    2026-12-24: now needed for the public entrance without Cloudflare; see
    [Public Google sign-in over Tailscale Funnel](dsh-public-login.md), which
-   proves it in its rollout step P2 before Cloudflare is removed. P1 of that
-   spec is in the tree; live stays on the tunnel until the owner sets
-   `PUBLIC_ENTRANCE`.
+   proves it in its rollout step P2 before Cloudflare is removed. P1–P4
+   code of that spec is in the tree; after P4 the live public entrance is
+   Funnel.
 Answered 2026-12-20: `@jolearning.com` is let in automatically; sessions
 last 14 days, sliding.

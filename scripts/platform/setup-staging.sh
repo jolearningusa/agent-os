@@ -45,7 +45,7 @@ else
 # Staging copy of the platform (docs/dsh_specs/dsh-staging.md). Never committed.
 STACK=agent-os-staging
 COMPOSE_FILE=compose.yaml:compose.staging.yaml
-COMPOSE_PROFILES=tunnel,multiuser
+COMPOSE_PROFILES=multiuser
 DSH_PORT=3180
 DSH_HOME_DIR=$data/dsh-home
 DSH_WORKSPACE=$data/workspace

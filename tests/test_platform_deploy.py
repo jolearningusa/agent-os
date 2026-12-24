@@ -151,20 +151,18 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertNotIn("cat .env", self.text)
         self.assertNotIn('cat "$dir/.env"', self.text)
 
-    def test_rejects_tunnel_id_in_place_of_token(self):
-        self.assertIn("looks like the tunnel ID", self.text)
-        self.assertNotIn('echo "$token"', self.text)
-
-    def test_platform_overlay_skips_access_keys_and_checks_google(self):
-        # G4: the public entrance uses Google sign-in; Cloudflare Access is off.
+    def test_platform_overlay_checks_google_and_refuses_removed_tunnel(self):
+        # P4: Cloudflare and the old gate modes are gone.
         self.assertIn("compose.platform.yaml", self.text)
         self.assertIn("live_platform()", self.text)
         self.assertIn("for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET AUTH_PUBLIC_URL AUTH_ALLOWED_DOMAINS", self.text)
         validation = self.text[self.text.index("if staging_over_tailscale; then"):self.text.index("if [ \"$multiuser\" = 1 ]")]
         self.assertIn("require_google_keys", validation)
-        self.assertIn("ACCESS_* keys are not used", validation)
-        self.assertNotIn("die \"COMPOSE_PROFILES has tunnel but $key", validation[validation.index("if live_platform; then"):validation.index("elif has_profile tunnel")])
-        self.assertIn("for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN", validation)
+        self.assertIn("the tunnel profile was removed in P4", validation)
+        self.assertIn("compose.tailscale.yaml was removed in P4", validation)
+        self.assertNotIn("CLOUDFLARE_TUNNEL_TOKEN", self.text)
+        self.assertNotIn("ACCESS_TEAM_DOMAIN", self.text)
+        self.assertNotIn("live_over_tailscale", self.text)
 
     def test_staging_gives_the_session_database_its_own_secret(self):
         # The session index has a separate Postgres instance; its admin
@@ -180,8 +178,8 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn(
             'the live platform overlay needs GATE_ALLOWED_LOGINS', self.text
         )
-        self.assertIn("if live_platform || live_over_tailscale; then", self.text)
-        self.assertIn("(tailnet entrance) -> $code", self.text)
+        self.assertIn("if live_platform; then", self.text)
+        self.assertIn("(gate) -> $code", self.text)
         self.assertIn("Public address: $url", self.text)
 
     def test_public_host_must_be_in_dsh_trusted_hosts(self):
@@ -212,7 +210,7 @@ class PlatformDeployTest(unittest.TestCase):
 
     def test_public_entrance_funnel_checks_google_profile_and_skips_tunnel_token(self):
         # docs/dsh_specs/dsh-public-login.md AC-6
-        self.assertIn('PUBLIC_ENTRANCE must be funnel, forwarder, tunnel or none', self.text)
+        self.assertIn('PUBLIC_ENTRANCE must be funnel, forwarder or none', self.text)
         self.assertIn('require_google_keys "PUBLIC_ENTRANCE=$entrance"', self.text)
         self.assertIn('PUBLIC_ENTRANCE=funnel needs funnel in COMPOSE_PROFILES', self.text)
         self.assertIn('PUBLIC_NODE_AUTHKEY until the funnel-state volume holds node state', self.text)
@@ -221,12 +219,9 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn('Google redirect URI:', self.text)
         self.assertIn('tailscale funnel status', self.text)
         self.assertIn('live_platform && [ "$(env_value PUBLIC_ENTRANCE)" = funnel ] && echo funnel', self.text)
-        self.assertIn('if live_platform || has_profile tunnel; then echo access-gate; fi', self.text)
-        # Funnel without the tunnel profile never asks for the Cloudflare token.
-        self.assertIn('PUBLIC_ENTRANCE=funnel without the tunnel profile never asks for the token', self.text)
-        token_block = self.text[self.text.index('need_tunnel_token=0'):self.text.index('if [ "$multiuser" = 1 ]')]
-        self.assertIn('has_profile tunnel && need_tunnel_token=1', token_block)
-        self.assertNotIn('PUBLIC_ENTRANCE=funnel needs CLOUDFLARE_TUNNEL_TOKEN', self.text)
+        self.assertIn('echo access-gate', self.text)
+        self.assertNotIn('PUBLIC_ENTRANCE=tunnel', self.text)
+        self.assertNotIn('CLOUDFLARE_TUNNEL_TOKEN', self.text)
 
     def test_refuses_local_changes_and_deploys_detached(self):
         self.assertIn("git status --porcelain --untracked-files=no --ignore-submodules=all", self.text)
@@ -271,30 +266,25 @@ class LocalChangesCheckTest(unittest.TestCase):
             self.assertNotEqual(git(server, *command[1:]), "", "a real local edit is still refused")
 
 
-class CloudflareTunnelComposeTest(unittest.TestCase):
+class GateComposeTest(unittest.TestCase):
     def setUp(self):
         self.compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        start = self.compose.index("  cloudflared:")
-        self.service = self.compose[start:self.compose.index("\nnetworks:", start)]
 
-    def test_tunnel_is_opt_in_and_opens_no_port(self):
-        self.assertIn('profiles: ["tunnel"]', self.service)
-        self.assertNotIn("ports:", self.service)
-        self.assertIn("cap_drop:", self.service)
-        self.assertIn("no-new-privileges:true", self.service)
+    def test_cloudflared_and_the_tunnel_profile_are_gone(self):
+        self.assertNotIn("cloudflared:", self.compose)
+        self.assertNotIn("CLOUDFLARE_TUNNEL_TOKEN", self.compose)
+        self.assertNotIn('profiles: ["tunnel"]', self.compose)
+        self.assertFalse((ROOT / "compose.tailscale.yaml").exists())
 
-    def test_tunnel_token_comes_from_env_and_image_is_pinned(self):
-        self.assertIn("TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}", self.service)
-        self.assertRegex(self.service, r"image: cloudflare/cloudflared:\d{4}\.\d+\.\d+")
-
-    def test_tunnel_reaches_dsh_only_through_the_gate(self):
-        self.assertRegex(self.service, r"depends_on:\s*\n\s*access-gate:")
+    def test_gate_is_multiuser_platform_and_opens_no_port(self):
         start = self.compose.index("  access-gate:")
-        gate = self.compose[start:self.compose.index("  cloudflared:", start)]
-        self.assertIn('profiles: ["tunnel"]', gate)
+        gate = self.compose[start:self.compose.index("\n  # ---- multi-user", start)]
+        self.assertIn('profiles: ["multiuser"]', gate)
+        self.assertIn("GATE_AUTH: platform", gate)
         self.assertNotIn("ports:", gate)
         self.assertIn(":/data/dsh-home:ro", gate)
         self.assertIn("read_only: true", gate)
+        self.assertNotIn("ACCESS_TEAM_DOMAIN", gate)
 
     def test_entrypoint_takes_public_url_and_trusted_hosts(self):
         text = (ROOT / "docker" / "dsh" / "entrypoint.sh").read_text(encoding="utf-8")

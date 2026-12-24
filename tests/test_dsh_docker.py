@@ -51,7 +51,7 @@ class DshDockerTest(unittest.TestCase):
         )
         compose = self.compose.replace(staging_indexer, "", 1)
         mounts = re.findall(pattern, compose, re.M)
-        # dsh mounts its home and workspace; the access gate (tunnel profile)
+        # dsh mounts its home and workspace; the access gate (multiuser profile)
         # mounts the same home read-only to read DSH's cookie secret; the
         # multiuser profile's model-proxy writes and userd reads token usage;
         # catalogd writes per-person choices into the catalog folder.
@@ -90,7 +90,7 @@ class DshDockerTest(unittest.TestCase):
         userd = self.service_block("userd")
         self.assertIn("/var/run/docker.sock:/var/run/docker.sock", userd)
         self.assertIn('profiles: ["multiuser"]', userd)
-        for other in ("dsh", "access-gate", "model-proxy", "ollama", "cloudflared"):
+        for other in ("dsh", "access-gate", "model-proxy", "ollama"):
             self.assertNotIn("docker.sock", self.service_block(other), other)
 
     def test_entrypoint_never_binds_wildcard(self):
