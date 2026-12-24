@@ -1,6 +1,6 @@
 # Public Google sign-in over Tailscale Funnel, without Cloudflare
 
-Status: Draft · Owner: Claude (thread "Design Google login for agent-os") ·
+Status: Draft (P1 code) · Owner: Claude (thread "Design Google login for agent-os") ·
 Related: [Our own login](dsh-login.md) (authd, gate entrances, G1–G5),
 [Deploy DSH to a home server](dsh-server-deploy.md) (Cloudflare Tunnel today),
 [Staging copy of the platform](dsh-staging.md) (tailnet only)
@@ -204,6 +204,20 @@ and per-person DSH are as built in G1–G5.
 6. **Docs**: this spec; `dsh-server-deploy.md` public-address section points
    here; `.env.example` gains `PUBLIC_ENTRANCE`, `PUBLIC_NODE_NAME`,
    `PUBLIC_NODE_AUTHKEY` (empty).
+
+### As built (P1)
+
+P1 landed the code in changes 1, 2, 4, 5 and 6. Live stays on the current
+`.env` until the owner sets `PUBLIC_ENTRANCE`. Empty `PUBLIC_ENTRANCE` keeps
+the previous tunnel-profile checks (`CLOUDFLARE_TUNNEL_TOKEN` and the Google
+keys). `PUBLIC_ENTRANCE=funnel` requires the Google keys and the `funnel`
+profile, and does not ask for the tunnel token unless the `tunnel` profile is
+still on (P2 runs both). The `funnel` service pins
+`tailscale/tailscale:v1.106.6`, sets `TS_AUTH_ONCE=true` so a later deploy
+reuses `funnel-state` without the auth key, and mounts `docker/funnel/` as a
+directory because Tailscale watches the Serve config that way. Change 3
+(`AUTH_PUBLIC_URL` and `DSH_TRUSTED_HOSTS`) is an owner `.env` step in P2,
+not a P1 code change.
 
 ## Fallback: cloud forwarder (option B)
 

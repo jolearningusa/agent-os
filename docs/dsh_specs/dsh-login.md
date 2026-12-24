@@ -375,6 +375,8 @@ on is a dashboard step for the owner.
    matters only if Google sign-in is wanted on the tailnet address.
    2026-12-24: now needed for the public entrance without Cloudflare; see
    [Public Google sign-in over Tailscale Funnel](dsh-public-login.md), which
-   proves it in its rollout step P2 before Cloudflare is removed.
+   proves it in its rollout step P2 before Cloudflare is removed. P1 of that
+   spec is in the tree; live stays on the tunnel until the owner sets
+   `PUBLIC_ENTRANCE`.
 Answered 2026-12-20: `@jolearning.com` is let in automatically; sessions
 last 14 days, sliding.

@@ -108,10 +108,63 @@ watched_services() {
     echo userd model-proxy catalogd postgres authd
     staging_over_tailscale && echo session-postgres session-indexer
     ollama_on && echo ollama
-    has_profile tunnel && echo access-gate
+    # Platform overlay: the gate runs with multiuser, so watch it even when
+    # the tunnel profile is off (docs/dsh_specs/dsh-public-login.md).
+    if live_platform || has_profile tunnel; then echo access-gate; fi
     has_profile tunnel && live_over_tailscale && echo access-gate-tailscale
+    live_platform && [ "$(env_value PUBLIC_ENTRANCE)" = funnel ] && echo funnel
   fi
   [ "$(env_value DSH_SINGLE_REPLICAS)" = 0 ] || echo dsh
+}
+
+public_entrance() { env_value PUBLIC_ENTRANCE; }
+
+require_google_keys() {
+  local why="$1"
+  for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET AUTH_PUBLIC_URL AUTH_ALLOWED_DOMAINS; do
+    [ -n "$(env_value "$key")" ] || die "$why needs $key in .env (see dsh-public-login.md)"
+  done
+}
+
+funnel_volume() { echo "$(stack_name)_funnel-state"; }
+
+# True when the named volume already holds Tailscale node state.
+funnel_has_state() {
+  local vol files
+  vol="$(funnel_volume)"
+  docker volume inspect "$vol" >/dev/null 2>&1 || return 1
+  files="$(docker run --rm --network none --entrypoint ls \
+    -v "$vol:/var/lib/tailscale:ro" tailscale/tailscale:v1.106.6 \
+    -A /var/lib/tailscale 2>/dev/null || true)"
+  printf '%s\n' "$files" | grep -Eq 'tailscaled\.state'
+}
+
+url_host() {
+  local url="$1"
+  url="${url#https://}"
+  url="${url#http://}"
+  url="${url%%/*}"
+  printf '%s\n' "$url"
+}
+
+check_funnel_after_deploy() {
+  local want dns host status funnel_out url
+  want="$(env_value PUBLIC_NODE_NAME)"; want="${want:-agent-cloud}"
+  url="$(env_value AUTH_PUBLIC_URL)"
+  host="$(url_host "$url")"
+  status="$(docker compose exec -T funnel tailscale status --json)"
+  dns="$(printf '%s\n' "$status" | sed -n 's/.*"DNSName":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  dns="${dns%.}"
+  case "$dns" in
+    "$want".*) ;;
+    *) die "funnel node DNS name '$dns' does not start with ${want}." ;;
+  esac
+  [ "$dns" = "$host" ] || die "funnel node DNS name '$dns' does not equal AUTH_PUBLIC_URL host '$host'"
+  funnel_out="$(docker compose exec -T funnel tailscale funnel status)"
+  printf '%s\n' "$funnel_out" | grep -qi 'funnel on' || die "tailscale funnel status does not show Funnel on"
+  printf '%s\n' "$funnel_out" | grep -Eq '(:443|Funnel on)' || die "tailscale funnel status does not show Funnel on for 443"
+  echo "Public address: $url"
+  echo "Google redirect URI: ${url%/}/__auth/google/callback"
 }
 
 set_env() {
@@ -185,6 +238,8 @@ report() {
     echo "GET http://127.0.0.1:$tport/__gate/health (tailnet entrance) -> $code"
     url="$(env_value TAILSCALE_URL)"
     [ -n "$url" ] && echo "Tailnet address: $url"
+    url="$(env_value AUTH_PUBLIC_URL)"
+    [ -n "$url" ] && [ "$(public_entrance)" = funnel ] && echo "Public address: $url"
     url="$(env_value DSH_PUBLIC_URL)"
     [ -n "$url" ] && echo "Public address: $url"
   fi
@@ -273,6 +328,11 @@ AUTH_ADMIN_EMAILS=
 GATE_ALLOWED_LOGINS=
 GATE_TAILSCALE_HOST_PORT=3182
 TAILSCALE_URL=
+# Public entrance (docs/dsh_specs/dsh-public-login.md). Leave empty until the
+# owner turns Funnel on. PUBLIC_NODE_AUTHKEY is for the first funnel deploy only.
+PUBLIC_ENTRANCE=
+PUBLIC_NODE_NAME=agent-cloud
+PUBLIC_NODE_AUTHKEY=
 # Model provider. Put the key here on the server (see the spec). Leave the base
 # URL empty for DeepSeek's own API (DSH uses https://api.deepseek.com/anthropic).
 DEEPSEEK_BASE_URL=
@@ -290,30 +350,47 @@ if live_platform || live_over_tailscale; then
   # Both live entrances use authd; the owner's login is seeded as admin.
   [ -n "$(env_value GATE_ALLOWED_LOGINS)" ] || die "the live platform overlay needs GATE_ALLOWED_LOGINS (Tailscale logins made admin) in .env"
 fi
-case " $(env_value COMPOSE_PROFILES | tr ',' ' ') " in
-  *" tunnel "*)
-    # Check the token's shape without printing it. A common mistake is the
-    # tunnel ID (a UUID) instead of the token from the install command.
-    token="$(env_value CLOUDFLARE_TUNNEL_TOKEN)"
-    if [ -z "$token" ]; then
-      die "COMPOSE_PROFILES has tunnel but CLOUDFLARE_TUNNEL_TOKEN is empty"
-    elif printf '%s' "$token" | grep -Eq '^[0-9a-fA-F-]{36}$'; then
-      die "CLOUDFLARE_TUNNEL_TOKEN looks like the tunnel ID; use the long token after --token on the tunnel's install page"
+entrance="$(public_entrance)"
+if live_platform && [ -n "$entrance" ]; then
+  case "$entrance" in
+    funnel|forwarder|tunnel|none) ;;
+    *) die "PUBLIC_ENTRANCE must be funnel, forwarder, tunnel or none, not $entrance" ;;
+  esac
+  if [ "$entrance" = funnel ] || [ "$entrance" = forwarder ]; then
+    require_google_keys "PUBLIC_ENTRANCE=$entrance"
+  fi
+  if [ "$entrance" = funnel ]; then
+    has_profile funnel || die "PUBLIC_ENTRANCE=funnel needs funnel in COMPOSE_PROFILES"
+    if ! funnel_has_state; then
+      [ -n "$(env_value PUBLIC_NODE_AUTHKEY)" ] || die "PUBLIC_ENTRANCE=funnel needs PUBLIC_NODE_AUTHKEY until the funnel-state volume holds node state"
     fi
-    unset token
-    if live_platform; then
-      # G4: Cloudflare Access is off. Google sign-in and the allowed domain
-      # are enforced by authd, so the ACCESS_* keys are not used.
-      for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET AUTH_PUBLIC_URL AUTH_ALLOWED_DOMAINS; do
-        [ -n "$(env_value "$key")" ] || die "compose.platform.yaml with tunnel needs $key in .env (see dsh-login.md)"
-      done
-    else
-      for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN; do
-        [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has tunnel but $key is empty (see the spec)"
-      done
-    fi
-    ;;
-esac
+  fi
+fi
+# Token is required when the tunnel profile is on, or when PUBLIC_ENTRANCE=tunnel.
+# PUBLIC_ENTRANCE=funnel without the tunnel profile never asks for the token.
+need_tunnel_token=0
+has_profile tunnel && need_tunnel_token=1
+[ "$entrance" = tunnel ] && need_tunnel_token=1
+if [ "$need_tunnel_token" = 1 ]; then
+  # Check the token's shape without printing it. A common mistake is the
+  # tunnel ID (a UUID) instead of the token from the install command.
+  token="$(env_value CLOUDFLARE_TUNNEL_TOKEN)"
+  if [ -z "$token" ]; then
+    die "CLOUDFLARE_TUNNEL_TOKEN is empty (needed while the tunnel profile or PUBLIC_ENTRANCE=tunnel is set)"
+  elif printf '%s' "$token" | grep -Eq '^[0-9a-fA-F-]{36}$'; then
+    die "CLOUDFLARE_TUNNEL_TOKEN looks like the tunnel ID; use the long token after --token on the tunnel's install page"
+  fi
+  unset token
+  if live_platform; then
+    # G4: Cloudflare Access is off. Google sign-in and the allowed domain
+    # are enforced by authd, so the ACCESS_* keys are not used.
+    require_google_keys "compose.platform.yaml with tunnel"
+  elif has_profile tunnel; then
+    for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN; do
+      [ -n "$(env_value "$key")" ] || die "COMPOSE_PROFILES has tunnel but $key is empty (see the spec)"
+    done
+  fi
+fi
 fi
 if [ "$multiuser" = 1 ]; then
   enable_multiuser
@@ -395,6 +472,11 @@ for svc in $(watched_services); do
   done
   echo "$svc: healthy"
 done
+
+if live_platform && [ "$(public_entrance)" = funnel ]; then
+  say "checking the funnel node name and Funnel on 443"
+  check_funnel_after_deploy
+fi
 
 model="$(env_value OLLAMA_MODEL)"
 if has_profile multiuser && ollama_on && [ -n "$model" ]; then

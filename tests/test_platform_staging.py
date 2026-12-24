@@ -29,28 +29,18 @@ def has_compose():
 
 @unittest.skipUnless(has_compose(), 'docker compose is not installed')
 class ComposeNamesTest(unittest.TestCase):
-    def config(self, overlay='compose.gpu.yaml', **env):
+    def config(self, overlay='compose.gpu.yaml', profiles=('multiuser', 'tunnel'), **env):
         base = {
             k: v
             for k, v in os.environ.items()
             if k not in ('STACK', 'OLLAMA_REPLICAS', 'COMPOSE_FILE')
         }
+        cmd = ['docker', 'compose', '-f', 'compose.yaml', '-f', overlay]
+        for profile in profiles:
+            cmd.extend(['--profile', profile])
+        cmd.extend(['config', '--format', 'json'])
         out = subprocess.run(
-            [
-                'docker',
-                'compose',
-                '-f',
-                'compose.yaml',
-                '-f',
-                overlay,
-                '--profile',
-                'multiuser',
-                '--profile',
-                'tunnel',
-                'config',
-                '--format',
-                'json',
-            ],
+            cmd,
             cwd=ROOT,
             env={**base, **env},
             check=True,
@@ -206,6 +196,54 @@ class ComposeNamesTest(unittest.TestCase):
             [(p['host_ip'], p['target'], p['published']) for p in gate['ports']],
             [('127.0.0.1', 8081, '3199')],
         )
+
+    def test_funnel_profile_lists_gate_and_funnel_without_cloudflared(self):
+        # docs/dsh_specs/dsh-public-login.md AC-5
+        cfg = self.config(
+            overlay='compose.platform.yaml',
+            profiles=('multiuser', 'funnel'),
+            GATE_ALLOWED_LOGINS='me@example.com',
+            PUBLIC_NODE_NAME='agent-cloud',
+        )
+        svc = cfg['services']
+        self.assertIn('access-gate', svc)
+        self.assertIn('funnel', svc)
+        self.assertNotIn('cloudflared', svc)
+        gate = svc['access-gate']
+        self.assertEqual(
+            [(p['host_ip'], p['target'], p['published']) for p in gate['ports']],
+            [('127.0.0.1', 8081, '3182')],
+        )
+        funnel = svc['funnel']
+        self.assertNotIn('ports', funnel)
+        self.assertFalse(funnel.get('cap_add'))
+        self.assertFalse(funnel.get('devices'))
+        self.assertEqual(funnel['image'], 'tailscale/tailscale:v1.106.6')
+        self.assertEqual(funnel['environment']['TS_HOSTNAME'], 'agent-cloud')
+        self.assertEqual(funnel['environment']['TS_EXTRA_ARGS'], '--advertise-tags=tag:agent-public')
+        self.assertEqual(funnel['environment']['TS_SERVE_CONFIG'], '/config/serve.json')
+        self.assertTrue(any(v['source'] == 'funnel-state' for v in funnel['volumes']))
+
+
+class FunnelServeConfigTest(unittest.TestCase):
+    def test_serve_json_proxies_the_public_gate_and_allows_funnel_on_443(self):
+        path = ROOT / 'docker' / 'funnel' / 'serve.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(data['TCP'], {'443': {'HTTPS': True}})
+        self.assertEqual(
+            data['Web']['${TS_CERT_DOMAIN}:443']['Handlers']['/']['Proxy'],
+            'http://access-gate:8080',
+        )
+        self.assertIs(data['AllowFunnel']['${TS_CERT_DOMAIN}:443'], True)
+        overlay = (ROOT / 'compose.platform.yaml').read_text(encoding='utf-8')
+        self.assertIn('profiles: ["tunnel", "multiuser"]', overlay)
+        self.assertIn('profiles: ["funnel"]', overlay)
+        self.assertNotIn('latest', overlay)
+        self.assertIn('tailscale/tailscale:v1.106.6', overlay)
+        funnel = overlay[overlay.index('\n  funnel:'):overlay.index('\nvolumes:')]
+        self.assertNotIn('cap_add:', funnel)
+        self.assertNotIn('devices:', funnel)
+        self.assertNotIn('ports:', funnel)
 
 
 class SshWrapperTest(unittest.TestCase):  # AC-5

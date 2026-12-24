@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import {
-  adminClient, dshCookieName, headerName, manageIndex, readDshSecret, rewriteCookies,
-  start, usersPage, verifyAccessJwt,
+  adminClient, clientIp, createAuthRateLimiter, dshCookieName, headerName, isAuthRateLimitedPath,
+  isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start, usersPage, verifyAccessJwt,
 } from './gate.mjs'
 
 const SESSION_COOKIE = '__Host-agentos_session'
@@ -355,10 +355,86 @@ test('platform public entrance: session cookie, login redirect, /__auth proxy an
     })
     assert.match(await ws({ Cookie: `${SESSION_COOKIE}=${GOOD}` }), /101[\s\S]*user=ann@example\.com/)
     assert.match(await ws({}), /^HTTP\/1\.1 401/)
+    // Funnel: a forged Tailscale login is still ignored (dsh-public-login AC-4).
+    const forged = await call({
+      'tailscale-user-login': 'ann@example.com', 'tailscale-funnel-request': '?1',
+    }, '/', 'text/html')
+    assert.equal(forged.status, 302)
+    assert.equal(forged.headers.location, '/__auth/login?return_to=%2F')
   } finally {
     g.close()
     authd.close()
     upstream.close()
+  }
+})
+
+// ---- P1: Funnel public entrance (docs/dsh_specs/dsh-public-login.md) ------
+
+test('clientIp prefers the first X-Forwarded-For hop and never logs it', () => {
+  assert.equal(clientIp({ headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }, socket: { remoteAddress: '127.0.0.1' } }), '203.0.113.9')
+  assert.equal(clientIp({ headers: {}, socket: { remoteAddress: '127.0.0.1' } }), '127.0.0.1')
+  assert.equal(isFunnelRequest({ headers: { 'tailscale-funnel-request': '?1' } }), true)
+  assert.equal(isFunnelRequest({ headers: { 'tailscale-funnel-request': '?0' } }), false)
+  assert.equal(isAuthRateLimitedPath('/__auth/google/start?x=1'), true)
+  assert.equal(isAuthRateLimitedPath('/__auth/google/callback'), true)
+  assert.equal(isAuthRateLimitedPath('/__auth/login'), false)
+})
+
+test('auth rate limiter allows 20 hits per window and then refuses', () => {
+  let now = 1_000_000
+  const allow = createAuthRateLimiter({ limit: 20, windowMs: 60_000, now: () => now })
+  for (let i = 0; i < 20; i++) assert.equal(allow('203.0.113.9'), true, i)
+  assert.equal(allow('203.0.113.9'), false)
+  assert.equal(allow('203.0.113.10'), true)
+  now += 60_000
+  assert.equal(allow('203.0.113.9'), true)
+})
+
+test('platform public entrance: Google start/callback rate limit and Funnel log', async () => {
+  const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
+  const authd = http.createServer((req, res) => {
+    if (req.url.startsWith('/__auth/')) {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      return res.end('ok')
+    }
+    res.writeHead(404); res.end()
+  })
+  const authdPort = await listen(authd)
+  const dir = mkdtempSync(join(tmpdir(), 'gate-funnel-'))
+  writeFileSync(join(dir, 'creds.yaml'), credentialsYaml)
+  const g = start({
+    authMode: 'platform', listenPort: 0, tailnetPort: 0, upstreamHost: '127.0.0.1', upstreamPort: 9,
+    credentialsFile: join(dir, 'creds.yaml'), authdUrl: `http://127.0.0.1:${authdPort}`, authdToken: 'authd-token',
+  })
+  await Promise.all([new Promise((r) => g.once('listening', r)), new Promise((r) => g.tailnet.once('listening', r))])
+  const port = g.address().port
+  const call = (path, headers = {}) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path, headers: { host: 'agent.example', ...headers } }, (res) => {
+      let body = ''
+      res.on('data', (c) => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode, body }))
+    }).on('error', reject)
+  })
+  const logs = []
+  const orig = console.log
+  console.log = (...args) => { logs.push(args.join(' ')) }
+  try {
+    const ip = { 'x-forwarded-for': '198.51.100.20', 'tailscale-funnel-request': '?1' }
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await call('/__auth/google/start', ip)).status, 200, i)
+    }
+    const limited = await call('/__auth/google/start', ip)
+    assert.equal(limited.status, 429)
+    assert.equal((await call('/__auth/google/callback', ip)).status, 429)
+    // A different client IP is independent; login itself is not rate-limited.
+    assert.equal((await call('/__auth/google/start', { 'x-forwarded-for': '198.51.100.21' })).status, 200)
+    assert.equal((await call('/__auth/login', ip)).status, 200)
+    assert.ok(logs.some((line) => line === 'access-gate: entrance=funnel'))
+    assert.ok(logs.every((line) => !line.includes('198.51.100.')))
+  } finally {
+    console.log = orig
+    g.close()
+    authd.close()
   }
 })
 

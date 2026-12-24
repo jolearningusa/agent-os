@@ -122,10 +122,10 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("live_platform()", self.text)
         self.assertIn("for key in GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET AUTH_PUBLIC_URL AUTH_ALLOWED_DOMAINS", self.text)
         validation = self.text[self.text.index("if staging_over_tailscale; then"):self.text.index("if [ \"$multiuser\" = 1 ]")]
-        platform_block = validation[validation.index("if live_platform; then"):validation.index("else", validation.index("if live_platform; then"))]
-        self.assertIn("ACCESS", platform_block)  # comment that they are unused
-        self.assertNotIn("die \"COMPOSE_PROFILES has tunnel but $key", platform_block)
-        self.assertIn("for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN", validation[validation.index("else", validation.index("if live_platform; then")):])
+        self.assertIn("require_google_keys", validation)
+        self.assertIn("ACCESS_* keys are not used", validation)
+        self.assertNotIn("die \"COMPOSE_PROFILES has tunnel but $key", validation[validation.index("if live_platform; then"):validation.index("elif has_profile tunnel")])
+        self.assertIn("for key in ACCESS_TEAM_DOMAIN ACCESS_AUD ACCESS_ALLOWED_EMAIL_DOMAIN", validation)
 
     def test_staging_gives_the_session_database_its_own_secret(self):
         # The session index has a separate Postgres instance; its admin
@@ -144,6 +144,24 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertIn("if live_platform || live_over_tailscale; then", self.text)
         self.assertIn("(tailnet entrance) -> $code", self.text)
         self.assertIn("Public address: $url", self.text)
+
+    def test_public_entrance_funnel_checks_google_profile_and_skips_tunnel_token(self):
+        # docs/dsh_specs/dsh-public-login.md AC-6
+        self.assertIn('PUBLIC_ENTRANCE must be funnel, forwarder, tunnel or none', self.text)
+        self.assertIn('require_google_keys "PUBLIC_ENTRANCE=$entrance"', self.text)
+        self.assertIn('PUBLIC_ENTRANCE=funnel needs funnel in COMPOSE_PROFILES', self.text)
+        self.assertIn('PUBLIC_NODE_AUTHKEY until the funnel-state volume holds node state', self.text)
+        self.assertIn('funnel node DNS name', self.text)
+        self.assertIn('does not equal AUTH_PUBLIC_URL host', self.text)
+        self.assertIn('Google redirect URI:', self.text)
+        self.assertIn('tailscale funnel status', self.text)
+        self.assertIn('live_platform && [ "$(env_value PUBLIC_ENTRANCE)" = funnel ] && echo funnel', self.text)
+        self.assertIn('if live_platform || has_profile tunnel; then echo access-gate; fi', self.text)
+        # Funnel without the tunnel profile never asks for the Cloudflare token.
+        self.assertIn('PUBLIC_ENTRANCE=funnel without the tunnel profile never asks for the token', self.text)
+        token_block = self.text[self.text.index('need_tunnel_token=0'):self.text.index('if [ "$multiuser" = 1 ]')]
+        self.assertIn('has_profile tunnel && need_tunnel_token=1', token_block)
+        self.assertNotIn('PUBLIC_ENTRANCE=funnel needs CLOUDFLARE_TUNNEL_TOKEN', self.text)
 
     def test_refuses_local_changes_and_deploys_detached(self):
         self.assertIn("git status --porcelain --untracked-files=no --ignore-submodules=all", self.text)
