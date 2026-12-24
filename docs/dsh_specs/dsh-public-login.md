@@ -31,6 +31,11 @@ the tunnel.
   **allowed domain** `jolearning.com`, plus **individually invited emails**
   (any Google account, for example a Gmail address).
 - **Remove the Cloudflare reverse proxy.**
+- **One entrance in the end** (user, 2026-12-24 02:36Z): once the Funnel
+  address works, it is the **only** way people reach production. The
+  Cloudflare entrance and the tailnet login address
+  `agent-w.<tailnet>.ts.net` both go. Tailscale itself stays: Funnel,
+  SSH deploys and staging run on it. See "End state: one entrance".
 - Ship this stage first so people can try it; spec now, another agent
   implements.
 
@@ -309,8 +314,8 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
   `@jolearning.com` account and lands in that person's DSH.
 - AC-2: A Gmail address invited on `/m/admin` signs in the same way; a Gmail
   address not invited gets the "No access yet" page and no user row.
-- AC-3: The same person opening the tailnet address gets the same DSH and
-  conversations (same user id).
+- AC-3: Until P4, the same person opening the tailnet address gets the same
+  DSH and conversations (same user id).
 - AC-4: Without a session, `GET /` on the public URL is `302` to the login
   page and `GET /api/...` is `401`; a request carrying a forged
   `Tailscale-User-Login` through Funnel still gets `302`.
@@ -325,7 +330,13 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
 - AC-7: More than 20 `/__auth/google/start` requests per minute from one
   client IP get `429`.
 - AC-8: After P4, no container, `.env` key or DNS record for Cloudflare is in
-  use, and AC-1 to AC-3 still pass.
+  use, and AC-1, AC-2 and AC-4 still pass.
+- AC-9: After P4, `https://agent-w.<tailnet>.ts.net/` and
+  `https://agent-w.jolearning.com/` no longer answer; a tailnet member who
+  opens the `agent-cloud` URL gets the Google login page and, after signing
+  in, the same DSH and conversations as before (same user id); the
+  break-glass command brings the tailnet address back for the owner and
+  `off` removes it again.
 
 ## Verification
 
@@ -339,10 +350,59 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
   sign-in on a phone off the tailnet, with screenshots of the login page and
   the signed-in sidebar for the PR.
 
+## End state: one entrance
+
+After P3 has run for a while (P4 below), production has exactly one address,
+`https://agent-cloud.<tailnet>.ts.net`, for everyone, inside or outside the
+tailnet. Tailnet members open the same URL; Serve on the `agent-cloud` node
+does add identity headers for them, but the public entrance never reads
+them, so they sign in with Google like everyone else (same email, same user
+id, same DSH: AC-3 of dsh-login).
+
+What goes, and what it touched:
+
+| Removed | Was used by | Replacement |
+|---|---|---|
+| Cloudflare Tunnel, `cloudflared` service, `CLOUDFLARE_TUNNEL_TOKEN`, `agent-w.jolearning.com` DNS record, Cloudflare Access app | Old public entrance | `agent-cloud` Funnel |
+| `GATE_AUTH=access` (Access JWT check) in `gate.mjs` | Cloudflare entrance only | none |
+| `svc:agent-w` Serve (`agent-w.<tailnet>.ts.net`), the Service in the Tailscale admin console | Tailnet login for members | members use the `agent-cloud` URL |
+| `compose.tailscale.yaml` and `GATE_AUTH=tailscale` for live | Live tailnet entrance before the platform overlay | `compose.platform.yaml` |
+| `TAILSCALE_URL` in `.env` and its line in `deploy.sh`'s summary | Printing the tailnet address | `AUTH_PUBLIC_URL` |
+| `agent-w.*` names in live `DSH_TRUSTED_HOSTS`; `DSH_PUBLIC_URL` pointing at a removed address | DSH's `/api` host fence and links | both set to the `agent-cloud` host |
+
+What stays, and why:
+
+- **Staging** keeps its tailnet-only entrance
+  (`johome-desktop.<tailnet>.ts.net:8443`, the platform gate's tailnet
+  listener; user confirmed 2026-12-24):
+  it is for testing, the CI deploy checks it, and it is not production. So
+  the gate's tailnet listener (`:8081`, `Tailscale-User-Login` via authd)
+  stays in the code.
+- **Live tailnet listener on loopback.** Live keeps publishing `:8081` on
+  `127.0.0.1:3182` but nothing serves it to the tailnet. It stays for two
+  reasons: `deploy.sh` checks `http://127.0.0.1:3182/__gate/health` after
+  each deploy (change its label from "tailnet entrance" to "gate"), and it
+  is the **break-glass way in** (below). Only processes on the server can
+  reach it; that is the same trust as today.
+- Tailscale on the server: SSH deploys (`deploy.sh`, CI to staging),
+  staging, and the `agent-cloud` node.
+
+**Break glass (Google sign-in broken, or the `agent-cloud` node down).**
+The owner restores the tailnet entrance for themselves in one command on
+the server, without a deploy:
+`tailscale serve --bg --service=svc:agent-w --https=443 http://127.0.0.1:3182`
+(the Service definition is kept in the admin console for this, unadvertised,
+so nobody reaches it day to day). Turn it off again with
+`tailscale serve --service=svc:agent-w --https=443 off`. Admin work that
+needs no browser (invite, disable, domains) works anyway through
+`docker compose exec authd node authd.mjs …` over SSH.
+`dsh-server-deploy.md` gets a short "Break glass" section with these
+commands.
+
 ## Rollout and rollback
 
-1. **P1 (code)**: changes 1, 2, 4, 5, 6. Live unchanged until the owner sets
-   `PUBLIC_ENTRANCE`.
+1. **P1 (code)**: changes 1, 2, 4, 5, 6. Done in PR 157 (merged
+   2026-12-24). Live unchanged until the owner sets `PUBLIC_ENTRANCE`.
 2. **P2 (prove Google + Funnel)**: owner steps 1–3 with the tunnel still
    running (`COMPOSE_PROFILES=tunnel,multiuser`, `PUBLIC_ENTRANCE=funnel`
    accepted alongside). Check AC-1, AC-2, AC-4. If Google refuses the
@@ -350,9 +410,24 @@ browser ─► https://agent-w.jolearning.com ─► VPS (Caddy, Let's Encrypt, 
    before P3.
 3. **P3 (Cloudflare off)**: `COMPOSE_PROFILES=multiuser`, redeploy; AC-3,
    AC-5. Invite the first outside testers.
-4. **P4 (cleanup, after a week of use)**: owner deletes the tunnel and DNS
-   record; a PR removes `cloudflared`, `CLOUDFLARE_TUNNEL_TOKEN`, the
-   `access`/`tailscale` gate modes and `compose.tailscale.yaml` (AC-8).
+4. **P4 (one entrance, after P3 has worked for a few days)**: see "End
+   state: one entrance".
+   - Owner: stop serving `svc:agent-w` on the server
+     (`tailscale serve --service=svc:agent-w --https=443 off`; keep the
+     Service defined for break glass); delete the Cloudflare tunnel, the
+     Access app and the `agent-w.jolearning.com` DNS record; in live `.env`
+     set `DSH_PUBLIC_URL` to the `agent-cloud` URL, drop the `agent-w.*`
+     names from `DSH_TRUSTED_HOSTS`, remove `TAILSCALE_URL` and
+     `CLOUDFLARE_TUNNEL_TOKEN`; redeploy.
+   - One PR (agent): removes `cloudflared` from `compose.yaml`, the
+     `tunnel` profile and `PUBLIC_ENTRANCE=tunnel` from `deploy.sh`,
+     `GATE_AUTH=access` from `gate.mjs`, `compose.tailscale.yaml`,
+     `GATE_AUTH=tailscale` from `gate.mjs` (staging already uses
+     `GATE_AUTH=platform`, checked 2026-12-24), `TAILSCALE_URL` from
+     `.env.example` and `deploy.sh`; relabels the 3182 health line; adds
+     the break-glass section to `dsh-server-deploy.md`; updates tests. The
+     platform tailnet listener stays (staging, break glass).
+   - Check AC-8 and AC-9.
 
 Rollback (P2/P3): put `tunnel` back in `COMPOSE_PROFILES`, drop `funnel`,
 and redeploy (the `funnel` container stops, so the public URL is gone).
