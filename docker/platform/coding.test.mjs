@@ -494,3 +494,61 @@ test('userd writes a public Client ID into the coding patch when configured', as
   assert.match(text, /clientId: Iv1\.publicClient/)
   assert.doesNotMatch(text, /GITHUB_APP_CLIENT_ID/)
 })
+
+test('a person can pick their own image; the choice wins over the coding default and is cleared by {}', async () => {
+  const { userd, usersDir, docker, settle } = fixture({ imageDev: '' })
+  const first = await userd.ensure('dave-coding@example.com')
+  await settle()
+  const id = first.id
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'agent-os-dsh:test')
+  assert.deepEqual(userd.imageChoiceOf(id), { image: 'agent-os-dsh:test', chosen: null, default: 'agent-os-dsh:test', coding: null })
+
+  // The person asks for the coding image (or any validated reference).
+  const chose = userd.setUserImage(id, 'ghcr.io/me/dsh-coding:1')
+  assert.equal(chose.chosen, 'ghcr.io/me/dsh-coding:1')
+  assert.equal(chose.image, 'ghcr.io/me/dsh-coding:1')
+  // The choice is what the container config gets, and it survives a restart.
+  assert.equal(userd.containerConfig(id).Image, 'ghcr.io/me/dsh-coding:1')
+  await userd.stop(id)
+  await userd.ensure('dave-coding@example.com')
+  await settle()
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'ghcr.io/me/dsh-coding:1')
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Labels['agent-os.image'], 'ghcr.io/me/dsh-coding:1')
+
+  // Junk is refused and leaves the choice alone.
+  assert.equal(userd.setUserImage(id, 'bad image').error, 'bad_image_reference')
+  assert.equal(userd.imageChoiceOf(id).chosen, 'ghcr.io/me/dsh-coding:1')
+
+  // Clearing {} goes back to the automatic choice.
+  const cleared = userd.setUserImage(id)
+  assert.equal(cleared.chosen, null)
+  assert.equal(cleared.image, 'agent-os-dsh:test')
+  assert.equal(userd.containerConfig(id).Image, 'agent-os-dsh:test')
+  assert.ok(existsSync(join(usersDir, 'registry.json')))
+})
+
+test('the image choice API is bearer-protected and only the person themselves can change it', async () => {
+  const { userd } = fixture()
+  const id = userd.registry.create('erin-coding@example.com')
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const call = (path, body, token = 't') => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST', body: JSON.stringify(body),
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+
+  assert.equal((await call(`/users/${id}/image`, { image: 'my-dsh:1' }, 'wrong')).status, 401)
+  const set = await call(`/users/${id}/image`, { image: 'my-dsh:1' })
+  assert.equal(set.status, 200)
+  assert.equal(set.body.chosen, 'my-dsh:1')
+  const got = await fetch(`http://127.0.0.1:${port}/users/${id}/image`, { headers: { authorization: 'Bearer t' } })
+    .then((res) => res.json())
+  assert.equal(got.chosen, 'my-dsh:1')
+  // Unknown user id: 404, never a registration.
+  assert.equal((await call('/users/u000000000000/image', { image: 'x:1' })).status, 404)
+  // A node host still reports its own image, not the registry choice.
+  userd.registerNode('erin-coding@example.com', { id: 'n_abcdefgh1234' })
+  const ensured = await userd.ensure('erin-coding@example.com')
+  assert.equal(ensured.node, true)
+  assert.equal(ensured.image, null)
+})

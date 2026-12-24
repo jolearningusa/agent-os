@@ -196,6 +196,17 @@ export class Registry {
 
   entries() { return Object.entries(this.data.users).map(([email, u]) => ({ email, ...u })) }
 
+  imageFor(id) { return Object.values(this.data.users).find((u) => u.id === id)?.image }
+
+  /** The person's image choice: a validated reference, or null for the automatic slim/coding image. */
+  setImage(id, image) {
+    const user = Object.values(this.data.users).find((u) => u.id === id)
+    if (!user) return false
+    user.image = image
+    this.save()
+    return true
+  }
+
   create(email) {
     const id = newUserId()
     for (const sub of ['home', 'workspace']) mkdirSync(join(this.dir, id, sub), { recursive: true, mode: 0o700 })
@@ -382,11 +393,40 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return { node: publicNode(node) }
   }
 
-  /** Image for a person's container: dsh-dev when they have a coding workspace, else the slim image. */
+  /**
+   * Image for a person's container, in order: the image they chose
+   * (POST /users/:id/image), then dsh-dev when they have a coding workspace,
+   * then the slim image. A choice wins over the coding default: someone who
+   * picked an image asked for that one, not for the automatic one.
+   */
   const imageFor = (id) => {
+    const chosen = registry.imageFor(id)
+    if (chosen) return chosen
     if (!cfg.imageDev) return cfg.image
     const coding = hasCodingWorkspace({ home: homeOf(id), workspaceRoot: workspaceRootOf(cfg.usersDir, id) })
     return coding ? cfg.imageDev : cfg.image
+  }
+
+  /** The image a person will get at their next start, and the choices they can pick. */
+  function imageChoiceOf(id) {
+    return {
+      image: imageFor(id),
+      chosen: registry.imageFor(id) ?? null,
+      default: cfg.image,
+      coding: cfg.imageDev || null,
+    }
+  }
+
+  /** Set (or clear) the signed-in person's image choice. Never starts a container. */
+  function setUserImage(id, image) {
+    let chosen = null
+    if (image !== undefined) {
+      const ref = imageReference(image)
+      if (ref.error) return ref
+      chosen = ref.image
+    }
+    if (!registry.setImage(id, chosen)) return { error: 'not_found' }
+    return imageChoiceOf(id)
   }
 
   /** Render (or remove) the coding bundles patch in the person's DSH home. */
@@ -1179,9 +1219,18 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       if (req.method === 'GET' && url.pathname === '/usage') {
         return sendJson(res, 200, { usage: usage(Number(url.searchParams.get('days') ?? 30)) })
       }
-      const m = url.pathname.match(/^\/users\/([^/]+)\/(browser-secret|activity|stop)$/)
+      const m = url.pathname.match(/^\/users\/([^/]+)\/(browser-secret|activity|stop|image)$/)
       if (m && USER_ID_RE.test(m[1]) && registry.emailFor(m[1])) {
         const [, id, action] = m
+        if (req.method === 'GET' && action === 'image') {
+          return sendJson(res, 200, imageChoiceOf(id))
+        }
+        if (req.method === 'POST' && action === 'image') {
+          const body = JSON.parse((await readBody(req)) || '{}')
+          if (body.image !== undefined && typeof body.image !== 'string') return sendJson(res, 400, { error: 'bad_image_reference' })
+          const out = setUserImage(id, body.image)
+          return sendJson(res, out.error ? 400 : 200, out)
+        }
         if (req.method === 'GET' && action === 'browser-secret') {
           const s = await state(id)
           const secret = s.state === 'ready' ? secretOf(id) : undefined
@@ -1206,6 +1255,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   return {
     server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, specialistsOf, whois, runningUsers,
     nodesOf, registerNode, setNodeImage, reportNode, revokeNode, nodeState, findNode,
+    imageChoiceOf, setUserImage,
   }
 }
 

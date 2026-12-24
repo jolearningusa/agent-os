@@ -686,10 +686,12 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
 - **Tests** (`docker/platform/coding.test.mjs`, `tests/test_dsh_docker.py`
   `DshCodingWorkspaceCw1Test`): manifest validation and round-trip, the
   rendered rows with and without servers, the plain-YAML output, the patch
-  file's life cycle, `userd` choosing `dsh-dev` only for coding people, and
-  the entrypoint passing the patch last only when the file exists. Building
-  the image and running the bundles in a container (AC-2, AC-3, AC-6 in a
-  live DSH) needs a build on a machine with Docker and is recorded in the PR.
+  file's life cycle, `userd` choosing `dsh-dev` only for coding people, the
+  per-person image choice (set, restart, clear, bad input, bearer protection),
+  and the entrypoint passing the patch last only when the file exists.
+  Building the image and running the bundles in a container (AC-2, AC-3, AC-6
+  in a live DSH) needs a build on a machine with Docker and is recorded in the
+  PR.
 
 ### Implementation: CW2 (forms and manifest, no clone yet)
 
