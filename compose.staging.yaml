@@ -29,10 +29,6 @@ services:
     profiles: !override ["multiuser"]
     environment:
       SESSION_INDEX_MODE: staging
-  # No Cloudflare Tunnel for staging.
-  cloudflared:
-    deploy:
-      replicas: 0
   # The proxy also joins the live network, where `ollama` is the live
   # stack's Ollama. Nothing else in staging joins it.
   model-proxy:

@@ -1,15 +1,16 @@
 // Tests for userd, model-proxy and the gate's per-person mode:
 //   node --test docker/platform/platform.test.mjs
-// A fake Docker API (in memory), fake upstreams and a fake Access key server
-// stand in for the real ones, so this runs offline with no Docker.
+// A fake Docker API (in memory) and fake upstreams stand in for the real
+// ones, so this runs offline with no Docker.
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { dshCookieName, start as startGate } from '../access-gate/gate.mjs'
+import { dshCookieName } from '../access-gate/gate.mjs'
+import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { collectUsage, createModelProxy, usageScanner } from './model-proxy.mjs'
 import { modelToken, userFromModelToken } from './tokens.mjs'
 import { browserSecret, createUserd, newUserId } from './userd.mjs'
@@ -435,19 +436,6 @@ test('model proxy swaps tokens for the real key, routes Ollama, counts usage', a
 // ---- gate in per-person mode ---------------------------------------------------
 
 test('gate routes each signed-in person to their own DSH and shows a starting page', async () => {
-  const TEAM = 'team.example'
-  const AUD = 'aud'
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' }
-  const jwt = (email) => {
-    const now = Math.floor(Date.now() / 1000)
-    const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
-    const b = Buffer.from(JSON.stringify({ iss: `https://${TEAM}`, aud: [AUD], email, exp: now + 300 })).toString('base64url')
-    return `${h}.${b}.${createSign('RSA-SHA256').update(`${h}.${b}`).sign(privateKey).toString('base64url')}`
-  }
-  const certs = http.createServer((req, res) => res.end(JSON.stringify({ keys: [jwk] })))
-  const certsPort = await listen(certs)
-
   // One echo server stands in for each person's DSH.
   const dsh = http.createServer((req, res) => res.end(JSON.stringify({ cookie: req.headers.cookie, user: req.headers['x-agent-os-user'] })))
   const dshPort = await listen(dsh)
@@ -458,6 +446,11 @@ test('gate routes each signed-in person to their own DSH and shows a starting pa
   const userd = http.createServer(async (req, res) => {
     let body = ''
     for await (const c of req) body += c
+    // Ignore probes that are not the gate (HEAD /, health checks).
+    if (req.url !== '/ensure' && !/^\/users\/\w+\/browser-secret$/.test(req.url ?? '')) {
+      res.statusCode = 404
+      return res.end()
+    }
     assert.equal(req.headers.authorization, 'Bearer t')
     if (req.url === '/ensure') {
       const { email } = JSON.parse(body)
@@ -468,17 +461,14 @@ test('gate routes each signed-in person to their own DSH and shows a starting pa
   })
   const userdPort = await listen(userd)
 
-  const gate = startGate({
-    listenPort: 0, upstreamHost: 'unused', upstreamPort: dshPort, teamDomain: TEAM, audience: AUD, emailDomain: 'example.com',
-    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+  const { port: gatePort, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: dshPort, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
     hostFor: (id) => (id === 'uaaaaaaaaaaaa' ? '127.0.0.1' : `dsh-${id}`),
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); certs.close(); dsh.close(); userd.close() })
-  const gatePort = gate.address().port
+  closers.push(() => { close(); dsh.close(); userd.close() })
 
   const get = (email, accept = 'text/html') => new Promise((resolve, reject) => {
-    http.get({ host: '127.0.0.1', port: gatePort, path: '/', headers: { host: 'agent.example', accept, 'cf-access-jwt-assertion': jwt(email) } }, (res) => {
+    http.get({ host: '127.0.0.1', port: gatePort, path: '/', headers: { host: 'agent.example', accept, ...loginHeaders(email) } }, (res) => {
       let text = ''
       res.on('data', (c) => { text += c })
       res.on('end', () => resolve({ status: res.statusCode, text, headers: res.headers }))

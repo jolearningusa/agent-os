@@ -87,24 +87,22 @@ services:
         DSH_VARIANT: dev
     logging: *default-logging
 
-  # Access gate: the tunnel's only way in to DSH. Checks the Cloudflare
-  # Access login (signed JWT, allowed email domain) on every request and
-  # logs the browser in to DSH, so no DSH token link is needed. Runs from the
-  # DSH image; reads only DSH's browser-session secret. Profile `tunnel`.
+  # Access gate: the only way in to DSH. Platform mode (Google session on
+  # the public listener, Tailscale login on the tailnet listener) and logs
+  # the browser in to DSH, so no DSH token link is needed. Runs from the
+  # DSH image; reads only DSH's browser-session secret. Profile `multiuser`.
   access-gate:
     image: ${STACK:-agent-os}-dsh:local
-    profiles: ["tunnel"]
+    profiles: ["multiuser"]
     # Fixed name: userd joins it to each person's network by this name.
     container_name: ${STACK:-agent-os}-access-gate
     restart: unless-stopped
     entrypoint: ["/usr/bin/tini", "--", "node", "/usr/local/lib/access-gate.mjs"]
     environment:
+      GATE_AUTH: platform
       GATE_PORT: "8080"
       GATE_UPSTREAM_HOST: dsh
       GATE_UPSTREAM_PORT: "3080"
-      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
-      ACCESS_AUD: ${ACCESS_AUD:-}
-      ACCESS_ALLOWED_EMAIL_DOMAIN: ${ACCESS_ALLOWED_EMAIL_DOMAIN:-}
       DSH_CREDENTIALS_FILE: /data/dsh-home/.credentials.yaml
       # Set (to http://userd:8070) to route each person to their own DSH.
       USERD_URL: ${PLATFORM_USERD_URL:-}
@@ -112,9 +110,8 @@ services:
       # Set (to http://catalogd:8075) for the Catalog page, /m/catalog.
       CATALOGD_URL: ${PLATFORM_CATALOGD_URL:-}
       CATALOGD_TOKEN: ${CATALOGD_TOKEN:-}
-      # Used with GATE_AUTH=platform (docs/dsh_specs/dsh-login.md; set by
-      # compose.staging.yaml): authd decides who comes in, and
-      # GATE_TAILNET_PORT is the tailscale serve entrance.
+      # GATE_AUTH=platform (docs/dsh_specs/dsh-login.md): authd decides who
+      # comes in, and GATE_TAILNET_PORT is the tailnet / break-glass entrance.
       GATE_TAILNET_PORT: "8081"
       AUTHD_URL: ${PLATFORM_AUTHD_URL:-}
       AUTHD_TOKEN: ${AUTHD_TOKEN:-}
@@ -457,30 +454,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
-    logging: *default-logging
-
-  # Cloudflare Tunnel: connects outward to Cloudflare, so no port is opened
-  # on the host or router. Only starts with COMPOSE_PROFILES=tunnel (set in
-  # the server's .env), never on a developer Mac by default. The public
-  # hostname and its Cloudflare Access login are set in the Cloudflare
-  # dashboard; the hostname points at http://access-gate:8080.
-  cloudflared:
-    image: cloudflare/cloudflared:2026.12.0
-    profiles: ["tunnel"]
-    restart: unless-stopped
-    command: ["tunnel", "--no-autoupdate", "run"]
-    environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
-    depends_on:
-      access-gate:
-        condition: service_healthy
-    read_only: true
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - agent-os
     logging: *default-logging
 
 networks:

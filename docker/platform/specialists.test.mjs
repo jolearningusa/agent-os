@@ -1,13 +1,12 @@
 // Tests for W3 specialists: schema, YAML blocks, userd APIs, preset render.
 //   node --test docker/platform/specialists.test.mjs
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { start as startGate } from '../access-gate/gate.mjs'
+import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { createUserd } from './userd.mjs'
 import {
   dumpSpecialist, listSpecialists, readSpecialistFile, renderSpecialistsPatch,
@@ -291,15 +290,6 @@ test('userd lists and saves only the asking person\'s specialists and starts no 
 })
 
 test('gate specialists page lists, creates, escapes, and stays under /m/', async () => {
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' }
-  const jwt = (email) => {
-    const now = Math.floor(Date.now() / 1000)
-    const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
-    const b = Buffer.from(JSON.stringify({ iss: 'https://team.example', aud: ['aud'], email, exp: now + 300 })).toString('base64url')
-    return `${h}.${b}.${createSign('RSA-SHA256').update(`${h}.${b}`).sign(privateKey).toString('base64url')}`
-  }
-  const certs = http.createServer((req, res) => res.end(JSON.stringify({ keys: [jwk] })))
   const specialists = [{
     name: 'tax-assistant', title: '<Tax>', description: 'papers', persona: 'Cite forms',
     layer: 'person', skills: { allow: ['pdf'] }, mcp: { allow: ['memory'] }, delegates_to: [],
@@ -322,33 +312,31 @@ test('gate specialists page lists, creates, escapes, and stays under /m/', async
     }
     res.end(JSON.stringify({ id: 'uaaaaaaaaaaaa', specialists }))
   })
-  const [certsPort, userdPort] = [await listen(certs), await listen(fakeUserd)]
-  const gate = startGate({
-    listenPort: 0, upstreamHost: 'unused', upstreamPort: 1, teamDomain: 'team.example', audience: 'aud', emailDomain: 'example.com',
-    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+  const userdPort = await listen(fakeUserd)
+  const { port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); certs.close(); fakeUserd.close() })
-  const headers = (email, extra = {}) => ({ 'cf-access-jwt-assertion': jwt(email), ...extra })
-  const page = await fetch(`http://127.0.0.1:${gate.address().port}/m/specialists`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
+  closers.push(() => { close(); fakeUserd.close() })
+  const headers = (email, extra = {}) => loginHeaders(email, extra)
+  const page = await fetch(`http://127.0.0.1:${port}/m/specialists`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
   assert.equal(page.status, 200)
   const html = await page.text()
   assert.match(html, /settings file has an error \(nope\)/)
   assert.match(html, /&#60;Tax&#62;/)
   assert.ok(!html.includes('<Tax>'))
   assert.match(html, /Create a specialist/)
-  const created = await fetch(`http://127.0.0.1:${gate.address().port}/m/specialists`, {
+  const created = await fetch(`http://127.0.0.1:${port}/m/specialists`, {
     method: 'POST',
-    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${port}` }),
     body: 'action=save&name=tax-assistant&title=Tax+assistant&persona=Tax',
     redirect: 'manual',
   })
   assert.equal(created.status, 303)
-  const json = await fetch(`http://127.0.0.1:${gate.address().port}/m/specialists`, { headers: headers('alice-test@example.com', { accept: 'application/json' }) })
+  const json = await fetch(`http://127.0.0.1:${port}/m/specialists`, { headers: headers('alice-test@example.com', { accept: 'application/json' }) })
   assert.equal((await json.json()).specialists[0].name, 'tax-assistant')
-  const index = await fetch(`http://127.0.0.1:${gate.address().port}/m/`, { headers: headers('alice-test@example.com') })
+  const index = await fetch(`http://127.0.0.1:${port}/m/`, { headers: headers('alice-test@example.com') })
   assert.match(await index.text(), /href="\/m\/specialists"/)
-  assert.equal((await fetch(`http://127.0.0.1:${gate.address().port}/m/specialists`)).status, 403)
+  assert.equal((await fetch(`http://127.0.0.1:${port}/m/specialists`)).status, 403)
 })
 
 test('dumpSpecialist writes a persona block', () => {

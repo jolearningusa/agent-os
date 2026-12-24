@@ -4,13 +4,13 @@
 // Spec: docs/dsh_specs/dsh-workspaces-specialists.md ("catalogd", first
 // version of the page).
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { catalogPage, sameOrigin, skillSwitch, start as startGate } from '../access-gate/gate.mjs'
+import { catalogPage, sameOrigin, skillSwitch } from '../access-gate/gate.mjs'
+import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { createUserd, isAdmin, readAdmins, readTeams, teamsFor } from './userd.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
@@ -187,18 +187,7 @@ test('the page groups items by kind and, inside Agent Cloud, drops its own navig
 
 // ---- gate against a stand-in catalogd ---------------------------------------------
 
-// One key for every rig: the gate caches Access keys for the whole process.
-const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-
 async function rig() {
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' }
-  const jwt = (email) => {
-    const now = Math.floor(Date.now() / 1000)
-    const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
-    const b = Buffer.from(JSON.stringify({ iss: 'https://team.example', aud: ['aud'], email, exp: now + 300 })).toString('base64url')
-    return `${h}.${b}.${createSign('RSA-SHA256').update(`${h}.${b}`).sign(privateKey).toString('base64url')}`
-  }
-  const certs = http.createServer((req, res) => res.end(JSON.stringify({ keys: [jwk] })))
   const userdAsked = []
   const fakeUserd = http.createServer(async (req, res) => {
     let body = ''
@@ -207,6 +196,7 @@ async function rig() {
     if (req.url === '/ensure') return res.end('{"id":"uaaaaaaaaaaaa","state":"ready","host":"localhost"}')
     if (req.url.endsWith('/browser-secret')) return res.end(JSON.stringify({ secret: Buffer.alloc(32, 7).toString('base64url') }))
     if (req.url.endsWith('/activity')) { res.statusCode = 204; return res.end() }
+    if (!body) { res.statusCode = 404; return res.end() }
     const { email } = JSON.parse(body)
     if (email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
     const known = email !== 'new-test@example.com'
@@ -390,23 +380,22 @@ async function rig() {
   })
   const dshAsked = []
   const dsh = http.createServer((req, res) => { dshAsked.push(req.url); res.end('dsh') })
-  const [certsPort, userdPort, catalogdPort, dshPort] = await Promise.all([certs, fakeUserd, fakeCatalogd, dsh].map(listen))
-  const gate = startGate({
-    listenPort: 0, upstreamHost: 'unused', upstreamPort: dshPort, teamDomain: 'team.example', audience: 'aud', emailDomain: 'example.com',
-    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+  const [userdPort, catalogdPort, dshPort] = await Promise.all([fakeUserd, fakeCatalogd, dsh].map(listen))
+  const { gate, port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: dshPort,
+    userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
     catalogdUrl: `http://127.0.0.1:${catalogdPort}`, catalogdToken: 'cat-token',
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); certs.close(); fakeUserd.close(); fakeCatalogd.close(); dsh.close() })
-  const url = `http://127.0.0.1:${gate.address().port}/m/catalog`
-  const get = (email, accept = 'text/html') => fetch(url, { headers: { accept, ...(email ? { 'cf-access-jwt-assertion': jwt(email) } : {}) } })
+  closers.push(() => { close(); fakeUserd.close(); fakeCatalogd.close(); dsh.close() })
+  const url = `http://127.0.0.1:${port}/m/catalog`
+  const get = (email, accept = 'text/html') => fetch(url, { headers: loginHeaders(email, { accept }) })
   const post = (email, form, headers = { 'sec-fetch-site': 'same-origin' }, query = '') => fetch(url + query, {
     method: 'POST', redirect: 'manual', body: new URLSearchParams(form).toString(),
-    headers: { 'content-type': 'application/x-www-form-urlencoded', 'cf-access-jwt-assertion': jwt(email), ...headers },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...loginHeaders(email), ...headers },
   })
-  const origin = `http://127.0.0.1:${gate.address().port}`
+  const origin = `http://127.0.0.1:${port}`
   const raw = (path, email = 'alice-test@example.com') => fetch(origin + path, {
-    redirect: 'manual', headers: { accept: 'text/html', 'cf-access-jwt-assertion': jwt(email) },
+    redirect: 'manual', headers: loginHeaders(email, { accept: 'text/html' }),
   })
   return { get, post, raw, state, userdAsked, catalogdAsked, dshAsked }
 }
@@ -667,18 +656,16 @@ test('a person requests a discovered item, goes back to the same search, and see
 })
 
 test('without catalogd the gate answers the page itself instead of passing it to DSH', async () => {
-  const certs = http.createServer((req, res) => res.end('{"keys":[]}'))
   const fakeUserd = http.createServer((req, res) => res.end('{"id":"uaaaaaaaaaaaa"}'))
-  const [certsPort, userdPort] = await Promise.all([certs, fakeUserd].map(listen))
-  const gate = startGate({
-    authMode: 'tailscale', allowedLogins: ['alice-test@example.com'], listenPort: 0, upstreamHost: 'unused', upstreamPort: 1,
-    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+  const userdPort = await listen(fakeUserd)
+  const { port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: 1,
+    userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
     catalogdUrl: '', catalogdToken: '',
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); certs.close(); fakeUserd.close() })
-  const res = await fetch(`http://127.0.0.1:${gate.address().port}/m/catalog`, {
-    headers: { accept: 'text/html', 'tailscale-user-login': 'alice-test@example.com' },
+  closers.push(() => { close(); fakeUserd.close() })
+  const res = await fetch(`http://127.0.0.1:${port}/m/catalog`, {
+    headers: loginHeaders('alice-test@example.com', { accept: 'text/html' }),
   })
   assert.equal(res.status, 503)
   assert.match(await res.text(), /catalog is unavailable/)
@@ -710,13 +697,12 @@ test('without userd the gate keeps /m to itself (404), not DSH', async () => {
   const dshAsked = []
   const dsh = http.createServer((req, res) => { dshAsked.push(req.url); res.end('dsh') })
   const dshPort = await listen(dsh)
-  const gate = startGate({
-    authMode: 'tailscale', allowedLogins: ['alice-test@example.com'], listenPort: 0, upstreamHost: '127.0.0.1', upstreamPort: dshPort,
+  const { port, close } = await startTailnetGate({
+    upstreamHost: '127.0.0.1', upstreamPort: dshPort,
     credentialsFile: join(dir, 'cred.yaml'), userdUrl: '', userdToken: '', catalogdUrl: '', catalogdToken: '',
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); dsh.close() })
-  const res = await fetch(`http://127.0.0.1:${gate.address().port}/m/catalog`, { headers: { 'tailscale-user-login': 'alice-test@example.com' } })
+  closers.push(() => { close(); dsh.close() })
+  const res = await fetch(`http://127.0.0.1:${port}/m/catalog`, { headers: loginHeaders('alice-test@example.com') })
   assert.equal(res.status, 404)
   assert.deepEqual(dshAsked, [])
 })

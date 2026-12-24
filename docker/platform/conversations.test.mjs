@@ -4,14 +4,14 @@
 // Logs are written the way DSH writes them: a header line, one event per
 // line, and for compressed logs one zstd frame per append batch.
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import zlib from 'node:zlib'
-import { conversationsPage, start as startGate } from '../access-gate/gate.mjs'
+import { conversationsPage } from '../access-gate/gate.mjs'
+import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { conversationIndex, logLines, zstdFrameLength } from './sessions.mjs'
 import { createUserd } from './userd.mjs'
 
@@ -170,20 +170,12 @@ test('gate page escapes titles and folders, and answers JSON to API clients', ()
 })
 
 test('gate serves the signed-in person\'s list from userd, never from their DSH', async () => {
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' }
-  const jwt = (email) => {
-    const now = Math.floor(Date.now() / 1000)
-    const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
-    const b = Buffer.from(JSON.stringify({ iss: 'https://team.example', aud: ['aud'], email, exp: now + 300 })).toString('base64url')
-    return `${h}.${b}.${createSign('RSA-SHA256').update(`${h}.${b}`).sign(privateKey).toString('base64url')}`
-  }
-  const certs = http.createServer((req, res) => res.end(JSON.stringify({ keys: [jwk] })))
   const asked = []
   const fakeUserd = http.createServer(async (req, res) => {
     let body = ''
     for await (const c of req) body += c
     asked.push(`${req.method} ${req.url} ${body}`)
+    if (!body) { res.statusCode = 404; return res.end() }
     const { email } = JSON.parse(body)
     if (email === 'eve-test@example.com') { res.statusCode = 403; return res.end('{"error":"not_invited"}') }
     if (req.url === '/workspaces/list') {
@@ -191,15 +183,13 @@ test('gate serves the signed-in person\'s list from userd, never from their DSH'
     }
     res.end(JSON.stringify({ id: 'uaaaaaaaaaaaa', conversations: [{ id: 'a1', title: 'Alice only', cwd: '/workspace', messages: 2, source: 'dsh', updated_at: '2026-12-15T08:00:00.000Z' }] }))
   })
-  const [certsPort, userdPort] = [await listen(certs), await listen(fakeUserd)]
-  const gate = startGate({
-    listenPort: 0, upstreamHost: 'unused', upstreamPort: 1, teamDomain: 'team.example', audience: 'aud', emailDomain: 'example.com',
-    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+  const userdPort = await listen(fakeUserd)
+  const { port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); certs.close(); fakeUserd.close() })
-  const get = (email, accept = 'text/html') => fetch(`http://127.0.0.1:${gate.address().port}/m/conversations`, {
-    headers: { accept, ...(email ? { 'cf-access-jwt-assertion': jwt(email) } : {}) },
+  closers.push(() => { close(); fakeUserd.close() })
+  const get = (email, accept = 'text/html') => fetch(`http://127.0.0.1:${port}/m/conversations`, {
+    headers: loginHeaders(email, { accept }),
   })
 
   const page = await get('alice-test@example.com')
@@ -210,7 +200,7 @@ test('gate serves the signed-in person\'s list from userd, never from their DSH'
     'POST /workspaces/list {"email":"alice-test@example.com"}',
   ], 'no /ensure: the list does not start a workspace')
   assert.match(await (await get('alice-test@example.com')).text(), /Home/)
-  assert.equal((await get(undefined)).status, 403, 'no Access login, no list')
+  assert.equal((await get(undefined)).status, 403, 'no Tailscale login, no list')
   assert.equal((await get('eve-test@example.com')).status, 403)
 })
 

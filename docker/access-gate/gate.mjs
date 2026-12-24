@@ -1,22 +1,21 @@
-// Access gate: lets people who signed in through Cloudflare Access into DSH
-// without DSH's launch-token link.
-// Spec: docs/dsh_specs/dsh-server-deploy.md ("Login through Cloudflare Access")
+// Access gate: lets signed-in people into DSH without DSH's launch-token link.
+// Spec: docs/dsh_specs/dsh-login.md, docs/dsh_specs/dsh-public-login.md
 // and docs/dsh_specs/dsh-per-user.md (one DSH per person).
 //
-// Single mode (no USERD_URL):  cloudflared -> access-gate:8080 -> dsh:3080
-// Per-person mode (USERD_URL): cloudflared -> access-gate:8080 -> dsh-<id>:3080,
-//   where userd maps the Access email to a person id, starts that person's
-//   container on demand and hands the gate its browser-session secret.
+// GATE_AUTH=platform (the only mode after P4). Two listeners:
+//   public  :8080  Funnel -> access-gate -> Google session via authd
+//   tailnet :8081  loopback / staging Serve / break glass -> Tailscale login via authd
+// Single mode (no USERD_URL):  access-gate -> dsh:3080
+// Per-person mode (USERD_URL): access-gate -> dsh-<id>:3080, where userd maps
+//   the email to a person id, starts that person's container on demand and
+//   hands the gate its browser-session secret.
 //
-// Every request must carry a Cloudflare Access JWT (Cf-Access-Jwt-Assertion)
-// signed by the team's keys, for this application's audience, unexpired, for
-// an email in ACCESS_ALLOWED_EMAIL_DOMAIN. Otherwise the gate answers 403 and
-// DSH never sees the request. For an accepted request the gate replaces any
-// DSH browser cookie with a fresh one it signs with DSH's own browser-session
-// secret (read-only from DSH's home), so DSH treats the browser as logged in.
-// Requests that do not come through the gate (the loopback port) still need
-// DSH's token. No dependencies beyond Node itself.
-import { createHash, createHmac, createPublicKey, createVerify } from 'node:crypto'
+// For an accepted request the gate replaces any DSH browser cookie with a
+// fresh one it signs with DSH's own browser-session secret (read-only from
+// DSH's home), so DSH treats the browser as logged in. Requests that do not
+// come through the gate (the loopback port) still need DSH's token. No
+// dependencies beyond Node itself.
+import { createHash, createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -29,8 +28,6 @@ const env = (name, fallback) => {
   }
   return value
 }
-
-const list = (text) => String(text ?? '').split(/[\s,]+/).map((v) => v.trim().toLowerCase()).filter(Boolean)
 
 // Session and OAuth cookies set by authd (docs/dsh_specs/dsh-login.md, G2).
 // Kept in sync with docker/authd/authd.mjs; gate.mjs is copied on its own.
@@ -52,8 +49,8 @@ export const AUTH_RATE_LIMIT = 20
 export const AUTH_RATE_WINDOW_MS = 60_000
 const AUTH_RATE_PATHS = new Set(['/__auth/google/start', '/__auth/google/callback'])
 
-/** Client IP for the public entrance. Serve (and, during rollout, cloudflared)
- *  set X-Forwarded-For; :8080 is reachable only from the compose network. */
+/** Client IP for the public entrance. Serve sets X-Forwarded-For; :8080 is
+ *  reachable only from the compose network. */
 export function clientIp(req) {
   const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
   if (forwarded) return forwarded
@@ -94,107 +91,35 @@ export function createAuthRateLimiter({
 }
 
 export const config = () => {
-  // access (default): Cloudflare Access JWT. tailscale: the login that
-  // `tailscale serve` on the host puts in Tailscale-User-Login (staging,
-  // docs/dsh_specs/dsh-staging.md); the gate is then published on the host's
-  // loopback only, so nothing but tailscale serve can reach it.
   // platform: our own login (docs/dsh_specs/dsh-login.md). Two listeners:
-  // the public one (GATE_PORT, for cloudflared) forwards /__auth/* to authd
+  // the public one (GATE_PORT, for Funnel) forwards /__auth/* to authd
   // for Google sign-in and resolves the agentos_session cookie with authd;
-  // the tailnet one (GATE_TAILNET_PORT, published on the host's loopback for
-  // tailscale serve) asks authd which Tailscale logins get in.
-  const authMode = process.env.GATE_AUTH || 'access'
-  if (!['access', 'tailscale', 'platform'].includes(authMode)) {
-    console.error(`access-gate: GATE_AUTH must be access, tailscale or platform, not ${authMode}`)
+  // the tailnet one (GATE_TAILNET_PORT, published on the host's loopback)
+  // asks authd which Tailscale logins get in.
+  const authMode = process.env.GATE_AUTH || 'platform'
+  if (authMode !== 'platform') {
+    console.error(`access-gate: GATE_AUTH must be platform, not ${authMode}`)
     process.exit(1)
   }
-  const access = authMode === 'access'
-  const platform = authMode === 'platform'
   return {
     authMode,
     listenPort: Number(env('GATE_PORT', '8080')),
     upstreamHost: env('GATE_UPSTREAM_HOST', 'dsh'),
     upstreamPort: Number(env('GATE_UPSTREAM_PORT', '3080')),
-    teamDomain: access ? env('ACCESS_TEAM_DOMAIN') : '',
-    audience: access ? env('ACCESS_AUD') : '',
-    emailDomain: access ? env('ACCESS_ALLOWED_EMAIL_DOMAIN').toLowerCase().replace(/^@/, '') : '',
-    allowedLogins: authMode === 'tailscale' ? list(env('GATE_ALLOWED_LOGINS')) : [],
-    tailnetPort: platform ? Number(env('GATE_TAILNET_PORT', '8081')) : 0,
-    authdUrl: platform ? env('AUTHD_URL') : '',
-    authdToken: platform ? env('AUTHD_TOKEN') : '',
+    tailnetPort: Number(env('GATE_TAILNET_PORT', '8081')),
+    authdUrl: env('AUTHD_URL'),
+    authdToken: env('AUTHD_TOKEN'),
     credentialsFile: env('DSH_CREDENTIALS_FILE', '/data/dsh-home/.credentials.yaml'),
     userdUrl: process.env.USERD_URL || '',
     userdToken: process.env.USERD_URL ? env('USERD_TOKEN') : '',
     // catalogd for /m/catalog (docs/dsh_specs/dsh-workspaces-specialists.md).
     catalogdUrl: process.env.CATALOGD_URL || '',
     catalogdToken: process.env.CATALOGD_URL ? env('CATALOGD_TOKEN') : '',
-    // Only tests override this; production always uses the team's own keys.
-    certsUrl: access ? process.env.ACCESS_CERTS_URL || `https://${env('ACCESS_TEAM_DOMAIN')}/cdn-cgi/access/certs` : '',
   }
 }
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url')
 const fromB64url = (text) => Buffer.from(text, 'base64url')
-
-// ---- Cloudflare Access JWT -------------------------------------------------
-
-/**
- * Verify a Cloudflare Access JWT.
- * @returns the email on success, or a short reason string prefixed "deny:".
- */
-export function verifyAccessJwt(token, keys, { teamDomain, audience, emailDomain }, nowSeconds = Date.now() / 1000) {
-  if (typeof token !== 'string') return 'deny:no-jwt'
-  const parts = token.split('.')
-  if (parts.length !== 3) return 'deny:malformed'
-  let header, claims
-  try {
-    header = JSON.parse(fromB64url(parts[0]).toString('utf8'))
-    claims = JSON.parse(fromB64url(parts[1]).toString('utf8'))
-  } catch {
-    return 'deny:malformed'
-  }
-  if (header.alg !== 'RS256') return 'deny:alg'
-  const jwk = keys.find((k) => k.kid === header.kid)
-  if (!jwk) return 'deny:unknown-kid'
-  const verifier = createVerify('RSA-SHA256')
-  verifier.update(`${parts[0]}.${parts[1]}`)
-  if (!verifier.verify(createPublicKey({ key: jwk, format: 'jwk' }), fromB64url(parts[2]))) return 'deny:signature'
-  if (claims.iss !== `https://${teamDomain}`) return 'deny:issuer'
-  const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
-  if (!auds.includes(audience)) return 'deny:audience'
-  if (typeof claims.exp !== 'number' || claims.exp <= nowSeconds) return 'deny:expired'
-  if (typeof claims.nbf === 'number' && claims.nbf > nowSeconds + 60) return 'deny:not-yet-valid'
-  const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : ''
-  if (!email.endsWith(`@${emailDomain}`)) return 'deny:email'
-  return email
-}
-
-let cachedKeys = []
-let keysFetchedAt = 0
-
-async function accessKeys(certsUrl, force = false) {
-  if (!force && cachedKeys.length > 0 && Date.now() - keysFetchedAt < 10 * 60 * 1000) return cachedKeys
-  if (force && Date.now() - keysFetchedAt < 30 * 1000) return cachedKeys
-  const res = await fetch(certsUrl, { signal: AbortSignal.timeout(5000) })
-  if (!res.ok) throw new Error(`certs ${res.status}`)
-  const body = await res.json()
-  cachedKeys = Array.isArray(body.keys) ? body.keys : []
-  keysFetchedAt = Date.now()
-  return cachedKeys
-}
-
-/**
- * The person `tailscale serve` vouches for. Serve strips client-sent copies
- * of this header and leaves it empty for tagged devices (CI), so an empty or
- * unlisted login is refused. Only a login on GATE_ALLOWED_LOGINS gets in:
- * people a device is shared with also get the header.
- */
-export function tailscaleLogin(req, allowedLogins) {
-  const login = String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()
-  if (!login) return 'deny:no-tailscale-login'
-  if (!login.includes('@')) return 'deny:bad-tailscale-login'
-  return allowedLogins.includes(login) ? login : 'deny:login-not-allowed'
-}
 
 /**
  * Platform mode, tailnet entrance: authd maps the Tailscale login to an
@@ -332,18 +257,8 @@ export function headerName(value) {
 }
 
 async function authenticate(req, cfg, entrance) {
-  if (cfg.authMode === 'platform') {
-    if (entrance === 'tailnet') return cfg.tailnetUser(req)
-    return cfg.publicUser(req)
-  }
-  if (cfg.authMode === 'tailscale') return tailscaleLogin(req, cfg.allowedLogins)
-  const token = req.headers['cf-access-jwt-assertion']
-  let result = verifyAccessJwt(token, await accessKeys(cfg.certsUrl), cfg)
-  if (result === 'deny:unknown-kid') {
-    // Cloudflare rotates keys; refetch once.
-    result = verifyAccessJwt(token, await accessKeys(cfg.certsUrl, true), cfg)
-  }
-  return result
+  if (entrance === 'tailnet') return cfg.tailnetUser(req)
+  return cfg.publicUser(req)
 }
 
 // ---- DSH browser cookie (vendor/dsh/packages/client/connection/src/browser-auth.ts)
@@ -1811,15 +1726,15 @@ export function start(cfg = config()) {
     return router.resolve(email)
   }
 
-  if (cfg.authMode === 'platform' && !cfg.tailnetUser) {
+  if (!cfg.tailnetUser) {
     const client = authdClient(cfg)
-    cfg = { ...cfg, tailnetUser: client, publicUser: client.publicUser }
+    cfg = { ...cfg, authMode: 'platform', tailnetUser: client, publicUser: client.publicUser }
   }
-  // Admin API (G5): only exists in platform mode, where authd holds the users.
-  const admin = cfg.authMode === 'platform' ? adminClient(cfg) : undefined
+  // Admin API (G5): authd holds the users.
+  const admin = adminClient(cfg)
   const server = http.createServer()
   // Which entrance a request came through: the listener it reached, never a header.
-  const tailnetServer = cfg.authMode === 'platform' ? http.createServer() : undefined
+  const tailnetServer = http.createServer()
   const entranceOf = (req) => (tailnetServer && req.socket.server === tailnetServer ? 'tailnet' : 'public')
   const allowAuth = cfg.authRateLimiter ?? createAuthRateLimiter()
 
@@ -1834,7 +1749,7 @@ export function start(cfg = config()) {
       console.log('access-gate: entrance=funnel')
     }
     // Browser sign-in routes are served by authd, on the public entrance only.
-    if (cfg.authMode === 'platform' && entrance === 'public' && req.url.split('?')[0].startsWith('/__auth/')) {
+    if (entrance === 'public' && req.url.split('?')[0].startsWith('/__auth/')) {
       if (isAuthRateLimitedPath(req.url) && !allowAuth(clientIp(req))) {
         res.writeHead(429, { 'content-type': 'text/plain', 'cache-control': 'no-store', 'retry-after': '60' })
         return res.end('Too many requests\n')
@@ -1852,11 +1767,11 @@ export function start(cfg = config()) {
       email = await authenticate(req, cfg, entrance)
     } catch (err) {
       res.writeHead(503, { 'content-type': 'text/plain' })
-      res.end(cfg.authMode === 'platform' ? 'access-gate: cannot reach the login service\n' : 'access-gate: cannot reach Cloudflare Access keys\n')
+      res.end('access-gate: cannot reach the login service\n')
       console.error(`access-gate: ${err.message}`)
       return
     }
-    if (email === 'deny:no-session' && cfg.authMode === 'platform') return needsLogin(req, res)
+    if (email === 'deny:no-session') return needsLogin(req, res)
     if (email.startsWith('deny:')) return deny(res, email)
     if (req.method === 'GET' && req.url.split('?')[0] === '/m/api/me') {
       // Who is signed in, for the account menu (docs/dsh_specs/dsh-login.md).
@@ -1939,7 +1854,7 @@ export function start(cfg = config()) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
       return
     }
-    if (email === 'deny:no-session' && cfg.authMode === 'platform') {
+    if (email === 'deny:no-session') {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       return
     }
@@ -1978,15 +1893,11 @@ export function start(cfg = config()) {
   }
   const where = multi ? `per-person DSH via userd ${cfg.userdUrl}` : `upstream ${cfg.upstreamHost}:${cfg.upstreamPort}`
   server.listen(cfg.listenPort, () => {
-    const who = cfg.authMode === 'platform' ? 'public entrance (Google sign-in via authd)'
-      : cfg.authMode === 'tailscale' ? `Tailscale logins (${cfg.allowedLogins.length} allowed)` : `team ${cfg.teamDomain}, emails @${cfg.emailDomain}`
-    console.log(`access-gate: listening on :${cfg.listenPort}, ${who}, ${where}`)
+    console.log(`access-gate: listening on :${cfg.listenPort}, public entrance (Google sign-in via authd), ${where}`)
   })
-  if (tailnetServer) {
-    tailnetServer.listen(cfg.tailnetPort, () => console.log(`access-gate: tailnet entrance on :${cfg.tailnetPort}, logins via authd`))
-    server.tailnet = tailnetServer
-    server.on('close', () => tailnetServer.close())
-  }
+  tailnetServer.listen(cfg.tailnetPort, () => console.log(`access-gate: tailnet entrance on :${cfg.tailnetPort}, logins via authd`))
+  server.tailnet = tailnetServer
+  server.on('close', () => tailnetServer.close())
   return server
 }
 

@@ -1,8 +1,8 @@
 # Public Google sign-in over Tailscale Funnel, without Cloudflare
 
-Status: Draft (P1 code) · Owner: Claude (thread "Design Google login for agent-os") ·
+Status: Draft (P1–P4 code) · Owner: Claude (thread "Design Google login for agent-os") ·
 Related: [Our own login](dsh-login.md) (authd, gate entrances, G1–G5),
-[Deploy DSH to a home server](dsh-server-deploy.md) (Cloudflare Tunnel today),
+[Deploy DSH to a home server](dsh-server-deploy.md) (Funnel public address, break glass),
 [Staging copy of the platform](dsh-staging.md) (tailnet only)
 
 Date: 2026-12-24.
@@ -136,16 +136,19 @@ check below fails in that case instead of serving a wrong URL.
 ## Architecture
 
 ```text
-public (anyone):  browser ─► Funnel  https://agent-cloud.<tailnet>.ts.net/  (TLS ends on the server)
-                     ─► funnel container (own node agent-cloud) ─► access-gate :8080 (public entrance)
-                                                            │ /__auth/* ─► authd ─► Google
-tailnet (members): browser ─► svc:agent-w https://agent-w.<tailnet>.ts.net/
-                     ─► 127.0.0.1:3182 ─► access-gate :8081 (tailnet entrance) ─► authd
-both ─► userd ─► the person's DSH   (same user id for the same email)
+anyone:  browser ─► Funnel  https://agent-cloud.<tailnet>.ts.net/  (TLS ends on the server)
+            ─► funnel container (own node agent-cloud) ─► access-gate :8080 (public entrance)
+                                                       │ /__auth/* ─► authd ─► Google
+            ─► userd ─► the person's DSH   (same user id for the same email)
+break glass (owner, server loopback only):
+         127.0.0.1:3182 ─► access-gate :8081 (tailnet entrance) ─► authd
+staging: tailscale serve :8443 ─► 127.0.0.1:3181 ─► access-gate :8081
 ```
 
-Nothing else changes: authd, sessions, admission rules, the tailnet entrance
-and per-person DSH are as built in G1–G5.
+After P4, production has one public address. The live tailnet listener stays
+on loopback for the deploy health check and break glass. Staging keeps its
+own tailnet entrance. authd, sessions, admission rules and per-person DSH
+are as built in G1–G5.
 
 ## Changes (for the implementing agent)
 
@@ -172,16 +175,16 @@ and per-person DSH are as built in G1–G5.
      }
      ```
 2. **Cloudflare off**: `COMPOSE_PROFILES=multiuser,funnel` (no `tunnel`)
-   is the normal live setting; `cloudflared` stays defined only for rollback until
-   P4. `deploy.sh`:
+   is the normal live setting. After P4, `cloudflared` is gone from the
+   compose file; rollback is the previous `--ref`. `deploy.sh`:
    - with the platform overlay, require `GOOGLE_CLIENT_ID`,
      `GOOGLE_CLIENT_SECRET`, `AUTH_PUBLIC_URL`, `AUTH_ALLOWED_DOMAINS`
-     whenever `PUBLIC_ENTRANCE` is `funnel` or `forwarder` (new `.env` key; values `funnel`,
-     `forwarder`, `tunnel`, `none`), not only with the `tunnel` profile;
+     whenever `PUBLIC_ENTRANCE` is `funnel` or `forwarder` (`.env` key; after
+     P4 the values are `funnel`, `forwarder`, `none`);
    - with `PUBLIC_ENTRANCE=funnel`, require the `funnel` profile in
      `COMPOSE_PROFILES`, and require `PUBLIC_NODE_AUTHKEY` only while the
      `funnel-state` volume holds no node state (first deploy);
-   - require `CLOUDFLARE_TUNNEL_TOKEN` only when `PUBLIC_ENTRANCE=tunnel`;
+   - refuse a leftover `tunnel` profile or `compose.tailscale.yaml`;
    - watch `access-gate` health whenever the platform overlay is on;
    - after the deploy with `funnel`: run
      `docker compose exec funnel tailscale status --json` and fail unless the
@@ -415,8 +418,8 @@ commands.
 3. **P3 (Cloudflare off)**: `COMPOSE_PROFILES=multiuser,funnel` (drop
    `tunnel`), keep `PUBLIC_ENTRANCE=funnel`, redeploy; AC-3,
    AC-5. Invite the first outside testers.
-4. **P4 (one entrance, after P3 has worked for a few days)**: see "End
-   state: one entrance".
+4. **P4 (one entrance)**: see "End state: one entrance". The owner asked
+   on 2026-12-23 to start P4 without waiting several days after P3.
    - Owner: stop serving `svc:agent-w` on the server
      (`tailscale serve --service=svc:agent-w --https=443 off`; keep the
      Service defined for break glass); delete the Cloudflare tunnel, the
@@ -432,10 +435,27 @@ commands.
      `.env.example` and `deploy.sh`; relabels the 3182 health line; adds
      the break-glass section to `dsh-server-deploy.md`; updates tests. The
      platform tailnet listener stays (staging, break glass).
+     `access-gate` uses profile `multiuser` (the `tunnel` profile is gone).
+     Staging `COMPOSE_PROFILES` is `multiuser`.
    - Check AC-8 and AC-9.
+
+### As built (P4)
+
+P4 removes the Cloudflare tunnel service, the `tunnel` profile,
+`PUBLIC_ENTRANCE=tunnel`, `GATE_AUTH=access`, `GATE_AUTH=tailscale`,
+`compose.tailscale.yaml` and `TAILSCALE_URL`. The gate default is
+`platform`. Live `deploy.sh` requires `PUBLIC_ENTRANCE` of `funnel` or
+`forwarder`, refuses `compose.tailscale.yaml` and a leftover `tunnel`
+profile, and prints the loopback health line as `(gate)`. After the P4
+image is deployed, `--remove-orphans` drops a leftover `cloudflared`
+container because that service is no longer in the compose file. Owner
+dashboard and `.env` steps stay with the owner; this PR does not change
+the live server.
 
 Rollback (P2/P3): put `tunnel` back in `COMPOSE_PROFILES`, drop `funnel`,
 and redeploy (the `funnel` container stops, so the public URL is gone).
+Rollback after P4: `deploy.sh --ref` with the previous commit, which still
+has `cloudflared` and the old gate modes.
 
 ## Open questions
 

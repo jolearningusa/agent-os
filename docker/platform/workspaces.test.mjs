@@ -1,13 +1,13 @@
 // Tests for W1 workspaces: manifests, userd APIs, gate pages, icons, grouping.
 //   node --test docker/platform/workspaces.test.mjs
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { conversationsPage, start as startGate } from '../access-gate/gate.mjs'
+import { conversationsPage } from '../access-gate/gate.mjs'
+import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { createUserd } from './userd.mjs'
 import {
   addWorkspaceRepo, agentsMd, createWorkspace, detectToolchains, detectWorkspaceToolchains,
@@ -168,15 +168,6 @@ test('userd lists and creates only the asking person\'s workspaces and starts no
 })
 
 test('gate workspaces page lists, creates, escapes, and groups conversations', async () => {
-  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1' }
-  const jwt = (email) => {
-    const now = Math.floor(Date.now() / 1000)
-    const h = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'k1' })).toString('base64url')
-    const b = Buffer.from(JSON.stringify({ iss: 'https://team.example', aud: ['aud'], email, exp: now + 300 })).toString('base64url')
-    return `${h}.${b}.${createSign('RSA-SHA256').update(`${h}.${b}`).sign(privateKey).toString('base64url')}`
-  }
-  const certs = http.createServer((req, res) => res.end(JSON.stringify({ keys: [jwk] })))
   const spaces = [{
     id: '11111111-1111-4111-8111-111111111111', title: '<Home>', icon: '🏠', icon_kind: 'emoji',
     threads: 1, default_specialist: null, path: '/workspace/home', error: { path: 'icon', message: 'bad' },
@@ -205,15 +196,13 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
     }
     res.end(JSON.stringify({ id: 'uaaaaaaaaaaaa', workspaces: spaces }))
   })
-  const [certsPort, userdPort] = [await listen(certs), await listen(fakeUserd)]
-  const gate = startGate({
-    listenPort: 0, upstreamHost: 'unused', upstreamPort: 1, teamDomain: 'team.example', audience: 'aud', emailDomain: 'example.com',
-    credentialsFile: '/nonexistent', certsUrl: `http://127.0.0.1:${certsPort}/`, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+  const userdPort = await listen(fakeUserd)
+  const { port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
   })
-  await new Promise((r) => gate.once('listening', r))
-  closers.push(() => { gate.close(); certs.close(); fakeUserd.close() })
-  const headers = (email, extra = {}) => ({ 'cf-access-jwt-assertion': jwt(email), ...extra })
-  const page = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
+  closers.push(() => { close(); fakeUserd.close() })
+  const headers = (email, extra = {}) => loginHeaders(email, extra)
+  const page = await fetch(`http://127.0.0.1:${port}/m/workspaces`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
   assert.equal(page.status, 200)
   const html = await page.text()
   assert.match(html, /settings file has an error \(icon\)/)
@@ -234,27 +223,27 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   assert.match(html, /name="repos"/)
   assert.match(html, /Toolchains: node/)
   assert.match(html, /value="web"/)
-  const skillSave = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+  const skillSave = await fetch(`http://127.0.0.1:${port}/m/workspaces`, {
     method: 'POST',
-    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${port}` }),
     body: 'action=skill-save&id=22222222-2222-4222-8222-222222222222&name=tax-notes&description=n&body=b',
     redirect: 'manual',
   })
   assert.equal(skillSave.status, 303)
-  const json = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, { headers: headers('alice-test@example.com', { accept: 'application/json' }) })
+  const json = await fetch(`http://127.0.0.1:${port}/m/workspaces`, { headers: headers('alice-test@example.com', { accept: 'application/json' }) })
   assert.equal((await json.json()).workspaces[0].path, '/workspace/home')
-  const created = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+  const created = await fetch(`http://127.0.0.1:${port}/m/workspaces`, {
     method: 'POST',
-    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${port}` }),
     body: 'action=create&title=Garden&icon=🌱',
     redirect: 'manual',
   })
   assert.equal(created.status, 303)
   // CW2: the coding form sends kind + parsed repos, repo-add goes to its own
   // userd route, and both redirect with a GitHub Connect notice.
-  const coding = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+  const coding = await fetch(`http://127.0.0.1:${port}/m/workspaces`, {
     method: 'POST',
-    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${port}` }),
     body: 'action=create-coding&title=Web&repos=web%20https%3A%2F%2Fgithub.com%2Fa%2Fweb.git%20main&toolchains=node%2Cpython',
     redirect: 'manual',
   })
@@ -264,9 +253,9 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   assert.equal(last.kind, 'coding')
   assert.deepEqual(last.repos, [{ name: 'web', url: 'https://github.com/a/web.git', branch: 'main' }])
   assert.deepEqual(last.toolchains, ['node', 'python'])
-  const repoAdd = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`, {
+  const repoAdd = await fetch(`http://127.0.0.1:${port}/m/workspaces`, {
     method: 'POST',
-    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${gate.address().port}` }),
+    headers: headers('alice-test@example.com', { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${port}` }),
     body: 'action=repo-add&id=22222222-2222-4222-8222-222222222222&name=api&url=https%3A%2F%2Fgithub.com%2Fa%2Fapi.git&branch=main',
     redirect: 'manual',
   })
@@ -275,17 +264,17 @@ test('gate workspaces page lists, creates, escapes, and groups conversations', a
   assert.equal(repoCalls.length, 1)
   assert.equal(repoCalls[0].action, 'add')
   assert.equal(repoCalls[0].name, 'api')
-  const noticed = await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces?notice=repo-added`, {
+  const noticed = await fetch(`http://127.0.0.1:${port}/m/workspaces?notice=repo-added`, {
     headers: headers('alice-test@example.com', { accept: 'text/html' }),
   })
   assert.match(await noticed.text(), /Repository recorded in the workspace manifest/)
-  const conv = await fetch(`http://127.0.0.1:${gate.address().port}/m/conversations`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
+  const conv = await fetch(`http://127.0.0.1:${port}/m/conversations`, { headers: headers('alice-test@example.com', { accept: 'text/html' }) })
   const convHtml = await conv.text()
   assert.match(convHtml, /Alice only/)
   assert.match(convHtml, /🏠/)
-  const index = await fetch(`http://127.0.0.1:${gate.address().port}/m/`, { headers: headers('alice-test@example.com') })
+  const index = await fetch(`http://127.0.0.1:${port}/m/`, { headers: headers('alice-test@example.com') })
   assert.match(await index.text(), /href="\/m\/workspaces"/)
-  assert.equal((await fetch(`http://127.0.0.1:${gate.address().port}/m/workspaces`)).status, 403)
+  assert.equal((await fetch(`http://127.0.0.1:${port}/m/workspaces`)).status, 403)
 })
 
 function skillMd(name, description, body) {

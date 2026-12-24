@@ -1,28 +1,21 @@
 # Live on our own login (docs/dsh_specs/dsh-login.md, G3 + G4) and the
-# public Funnel entrance (docs/dsh_specs/dsh-public-login.md, P1). Use with
+# public Funnel entrance (docs/dsh_specs/dsh-public-login.md). Use with
 #   COMPOSE_FILE=compose.yaml:compose.gpu.yaml:compose.platform.yaml   (or without gpu)
-# Live stays on COMPOSE_PROFILES=tunnel,multiuser until the owner sets
-# PUBLIC_ENTRANCE. After P3 the normal setting is COMPOSE_PROFILES=multiuser
-# (add funnel when PUBLIC_ENTRANCE=funnel).
-# One access-gate in platform mode serves both entrances: the public listener
-# (8080) stays on the agent-os network (Funnel, and during rollout the
-# Cloudflare Tunnel), and the tailnet listener (8081) is published on the
-# host loopback for tailscale serve:
+# After P4 the normal setting is COMPOSE_PROFILES=multiuser,funnel.
+# One access-gate in platform mode serves both listeners: the public
+# listener (8080) stays on the agent-os network for Funnel, and the tailnet
+# listener (8081) is published on the host loopback for the deploy health
+# check and break glass:
 #   tailscale serve --bg --service=svc:agent-w --https=443 http://127.0.0.1:3182
 # Both entrances ask authd who the person is, so a Google login and a
 # Tailscale login open the same DSH through the same userd registry.
-# The old compose.tailscale.yaml (a second gate, GATE_AUTH=tailscale) is kept
-# for rollback by --ref; do not enable both overlays at once.
 services:
   access-gate:
     environment:
       GATE_AUTH: platform
-    # Run with multiuser so the public listener stays up when the tunnel
-    # profile is off. The public listener is still unpublished on the host.
-    profiles: ["tunnel", "multiuser"]
+    profiles: ["multiuser"]
     # Only the tailnet listener reaches the host; the public listener stays
-    # inside the agent-os network where funnel (or, during rollout, cloudflared)
-    # can reach it.
+    # inside the agent-os network where funnel can reach it.
     ports:
       - "127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}:8081"
 

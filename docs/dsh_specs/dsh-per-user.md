@@ -45,7 +45,7 @@ per chat.
 ## Architecture
 
 ```text
-browser ─► Cloudflare Access ─► tunnel ─► access-gate:8080
+browser ─► Funnel (agent-cloud) ─► access-gate:8080
                                              │ email ─► userd: POST /ensure
                                              │          (registry, start dsh-<id>)
                                              ▼
@@ -59,7 +59,7 @@ browser ─► Cloudflare Access ─► tunnel ─► access-gate:8080
 
 | Service | Holds | Reachable from |
 |---|---|---|
-| `access-gate` | `USERD_TOKEN` | `cloudflared` only (no published port) |
+| `access-gate` | `USERD_TOKEN` | `funnel` on the compose network (public `:8080`); tailnet `:8081` on host loopback only |
 | `userd` | The Docker socket, `USERD_TOKEN`, `MODEL_PROXY_SECRET` | The `agent-os` network only; every call except `/health` needs the bearer token |
 | `model-proxy` | The real `DEEPSEEK_API_KEY`, `MODEL_PROXY_SECRET` | `agent-os` and every person's network |
 | `ollama` | Model files (volume `ollama-models`) | `agent-os` only, so only through the proxy |
