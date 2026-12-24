@@ -171,8 +171,8 @@ and per-person DSH are as built in G1–G5.
        "AllowFunnel": {"${TS_CERT_DOMAIN}:443": true}
      }
      ```
-2. **Cloudflare off**: `COMPOSE_PROFILES=multiuser` (no `tunnel`) is the
-   normal live setting; `cloudflared` stays defined only for rollback until
+2. **Cloudflare off**: `COMPOSE_PROFILES=multiuser,funnel` (no `tunnel`)
+   is the normal live setting; `cloudflared` stays defined only for rollback until
    P4. `deploy.sh`:
    - with the platform overlay, require `GOOGLE_CLIENT_ID`,
      `GOOGLE_CLIENT_SECRET`, `AUTH_PUBLIC_URL`, `AUTH_ALLOWED_DOMAINS`
@@ -404,11 +404,14 @@ commands.
 1. **P1 (code)**: changes 1, 2, 4, 5, 6. Done in PR 157 (merged
    2026-12-24). Live unchanged until the owner sets `PUBLIC_ENTRANCE`.
 2. **P2 (prove Google + Funnel)**: owner steps 1–3 with the tunnel still
-   running (`COMPOSE_PROFILES=tunnel,multiuser`, `PUBLIC_ENTRANCE=funnel`
-   accepted alongside). Check AC-1, AC-2, AC-4. If Google refuses the
+   running: `COMPOSE_PROFILES=tunnel,multiuser,funnel`,
+   `PUBLIC_ENTRANCE=funnel` (`deploy.sh` then needs both the tunnel token,
+   because the `tunnel` profile is on, and the Google keys plus
+   `PUBLIC_NODE_AUTHKEY` for the first funnel deploy). Check AC-1, AC-2, AC-4. If Google refuses the
    `ts.net` redirect, keep the tunnel and set up option B (cloud forwarder)
    before P3.
-3. **P3 (Cloudflare off)**: `COMPOSE_PROFILES=multiuser`, redeploy; AC-3,
+3. **P3 (Cloudflare off)**: `COMPOSE_PROFILES=multiuser,funnel` (drop
+   `tunnel`), keep `PUBLIC_ENTRANCE=funnel`, redeploy; AC-3,
    AC-5. Invite the first outside testers.
 4. **P4 (one entrance, after P3 has worked for a few days)**: see "End
    state: one entrance".
