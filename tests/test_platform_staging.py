@@ -304,6 +304,15 @@ class WorkflowTest(unittest.TestCase):  # AC-6
         self.assertIn('environment: staging', self.text)
         self.assertIn('group: deploy-staging', self.text)
 
+    def test_job_outlasts_a_full_build_and_the_health_wait(self):
+        # Otherwise GitHub cancels the job before deploy.sh prints why a
+        # service is unhealthy.
+        job_minutes = int(re.search(r'(?m)^    timeout-minutes: (\d+)$', self.text)[1])
+        deploy = DEPLOY.read_text(encoding='utf-8')
+        health_wait_seconds = int(re.search(r'(?m)^timeout=(\d+)$', deploy)[1])
+        full_build_minutes = 45
+        self.assertGreaterEqual(job_minutes, full_build_minutes + health_wait_seconds / 60)
+
     def test_actions_pinned_and_host_key_checked(self):
         for line in re.findall(r'uses: (\S+)', self.text):
             self.assertRegex(line, r'@[0-9a-f]{40}$')

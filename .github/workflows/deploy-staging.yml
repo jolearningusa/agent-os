@@ -21,7 +21,10 @@ jobs:
   deploy:
     if: vars.STAGING_ENABLED == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # deploy.sh waits up to 20 minutes for the services after the build, and a
+    # full rebuild on the server can take over 30. Keep this above the sum, so
+    # deploy.sh itself fails and prints the unhealthy service's log.
+    timeout-minutes: 75
     environment: staging
     steps:
       # Joins the tailnet as an ephemeral node tagged tag:ci; the tailnet
