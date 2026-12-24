@@ -326,7 +326,12 @@ class DshDiscoverOverlayTest(unittest.TestCase):
             self.assertIn("removed stale lock .credentials.yaml.lock", out.stderr)
 
 
-DOCKERFILE_DEV = ROOT / "docker" / "dsh" / "Dockerfile.dev"
+def dockerfile_stage(name):
+    """One build stage of docker/dsh/Dockerfile, from its FROM line to the next."""
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    match = re.search(rf"(?ms)^FROM \S+ AS {name}\n.*?(?=^FROM |\Z)", text)
+    assert match, name
+    return match.group(0)
 
 
 class DshCodingWorkspaceCw1Test(unittest.TestCase):
@@ -336,7 +341,7 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
         self.compose = COMPOSE.read_text(encoding="utf-8")
         self.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
         self.entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
-        self.dev = DOCKERFILE_DEV.read_text(encoding="utf-8")
+        self.dev = dockerfile_stage("tools")
 
     def service_block(self, name):
         match = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z-]+:\n|^\S)", self.compose)
@@ -418,8 +423,6 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
 
     def test_dsh_dev_image_has_the_toolchains_and_language_servers(self):
         text = self.dev
-        self.assertRegex(text, r"(?m)^FROM \$\{DSH_IMAGE\}$")
-        self.assertRegex(text, r"(?m)^ARG DSH_IMAGE=")
         for package in ("git", "gh", "ripgrep", "python3", "build-essential", "cmake", "ninja-build", "gdb", "clangd"):
             self.assertRegex(text, rf"apt-get install[^\n]*\\?\n?(?:[^\n]*\n)*?[^\n]*\b{package}\b", package)
         self.assertIn("uv", text)
@@ -434,12 +437,36 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
         for tool in tools:
             self.assertIn(tool, text, tool)
         self.assertIn('command -v "$bin"', text)
-        self.assertRegex(text, r"(?m)^USER node$")
-        self.assertRegex(text, r"(?m)^WORKDIR /workspace$")
-        self.assertIn("ENTRYPOINT [\"/usr/bin/tini\", \"--\", \"/usr/local/bin/dsh-entrypoint\"]", text)
-        # Everything the image adds is installed as root before switching back.
-        self.assertLess(text.index("USER root"), text.index("apt-get update"))
-        self.assertLess(text.index("apt-get update"), text.rindex("USER node"))
+        # Installed as root; the image itself runs as node.
+        self.assertNotRegex(text, r"(?m)^USER ")
+        self.assertRegex(dockerfile_stage("dev-image"), r"(?m)^USER node$")
+
+    def test_toolchains_do_not_depend_on_dsh_or_platform_files(self):
+        # Otherwise every deploy reruns apt-get, pip, npm and rustup.
+        self.assertTrue(self.dev.startswith("FROM base AS tools\n"))
+        base = dockerfile_stage("base")
+        self.assertNotRegex(base, r"(?m)^(COPY|ADD) ")
+        copied = re.findall(r"(?m)^COPY (?:--\S+ )*(\S+) ", self.dev)
+        self.assertEqual(copied, ["docker/dsh/check-lsp.mjs", "docker/dsh/gh-wrapper.sh",
+                                  "docker/dsh/github.gitconfig"])
+        # Files are copied after the installs, so changing one keeps them.
+        self.assertLess(self.dev.index("rustup component add"), self.dev.index("\nCOPY "))
+        # Every package install sits in one of these two cached stages.
+        installs = self.dockerfile.count("apt-get update")
+        self.assertEqual(installs, base.count("apt-get update") + self.dev.count("apt-get update"))
+        # The refresh value comes before the first install.
+        self.assertLess(base.index("ARG BASE_REFRESH="), base.index("apt-get update"))
+
+    def test_both_images_end_with_the_same_files(self):
+        self.assertTrue(dockerfile_stage("slim-image").startswith("FROM build AS"))
+        dev = dockerfile_stage("dev-image")
+        self.assertTrue(dev.startswith("FROM tools AS"))
+        self.assertIn("--from=build /opt/dsh/ /opt/dsh/", dev)
+        shared = self.dockerfile[self.dockerfile.index("FROM ${DSH_VARIANT}-image"):]
+        self.assertIn("docker/platform/userd.mjs", shared)
+        self.assertRegex(shared, r"(?m)^WORKDIR /workspace$")
+        self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/dsh-entrypoint"]', shared)
+        self.assertRegex(self.dockerfile, r"(?m)^ARG DSH_VARIANT=slim$")
 
     def test_dsh_dev_build_starts_pyright_instead_of_asking_for_help(self):
         # `pyright-langserver --help` exits 1, which broke every staging deploy.
@@ -479,8 +506,12 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
         dev = self.service_block("dsh-dev")
         self.assertIn("image: ${STACK:-agent-os}-dsh-dev:local", dev)
         self.assertIn('profiles: ["multiuser"]', dev)
-        self.assertIn("dockerfile: docker/dsh/Dockerfile.dev", dev)
-        self.assertIn("DSH_IMAGE: ${STACK:-agent-os}-dsh:local", dev)
+        self.assertIn("dockerfile: docker/dsh/Dockerfile\n", dev)
+        self.assertIn("DSH_VARIANT: dev", dev)
+        # Built from this checkout, not from the image an earlier deploy left.
+        self.assertNotIn("-dsh:local", dev)
+        self.assertIn("BASE_REFRESH: ${DSH_BASE_REFRESH:-}", self.service_block("dsh"))
+        self.assertIn("<<: *dsh-build-args", dev)
         # Not a service of its own: no ports, no mounts, no docker socket.
         for forbidden in ("ports:", "volumes:", "docker.sock", "healthcheck:"):
             self.assertNotIn(forbidden, dev, forbidden)
@@ -510,7 +541,7 @@ class DshCodingWorkspaceCw4Test(unittest.TestCase):
     def setUp(self):
         self.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
         self.entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
-        self.dev = DOCKERFILE_DEV.read_text(encoding="utf-8")
+        self.dev = dockerfile_stage("tools")
         self.wrapper = (ROOT / "docker" / "dsh" / "gh-wrapper.sh").read_text(encoding="utf-8")
         self.gitconfig = (ROOT / "docker" / "dsh" / "github.gitconfig").read_text(encoding="utf-8")
 

@@ -196,7 +196,7 @@ a rollback to it is a `deploy.sh --ref <previous sha>` away.
 
 | Item | Value |
 |---|---|
-| Command | `scripts/platform/deploy.sh [--host USER@HOST] [--ref REF] [--dir DIR] [--data-dir DIR] [--repo URL] [--status] [--timeout S]` |
+| Command | `scripts/platform/deploy.sh [--host USER@HOST] [--ref REF] [--dir DIR] [--data-dir DIR] [--repo URL] [--status] [--timeout S] [--multiuser] [--refresh-base]` |
 | Checkout | `~/agent-os` (detached at the deployed commit; `vendor/dsh` submodule only) |
 | Data | `~/agent-os-data/dsh-home` (sessions, settings), `~/agent-os-data/workspace` |
 | Config | `~/agent-os/.env`, mode 600, created once and never overwritten |
@@ -205,6 +205,26 @@ a rollback to it is a `deploy.sh --ref <previous sha>` away.
 | Tunnel | service `cloudflared` (profile `tunnel`), image `cloudflare/cloudflared:2026.12.0`, token `CLOUDFLARE_TUNNEL_TOKEN`, no ports; TLS transport only after G4 |
 | Gate | one service `access-gate` (profiles `tunnel` and `multiuser` on the platform overlay), `GATE_AUTH=platform` from `compose.platform.yaml`; public 8080 on the `agent-os` network only, tailnet 8081 published on the host loopback; `authd` decides who comes in, no `ACCESS_*` keys |
 | Funnel | service `funnel` (profile `funnel`) from `compose.platform.yaml`; see [dsh-public-login.md](dsh-public-login.md). Off until the owner sets `PUBLIC_ENTRANCE=funnel` |
+
+### Base image and packages
+
+A deploy does not run `apt-get`, `pip`, `npm install -g` or `rustup` again.
+Those installs are in the `base` and `tools` stages of
+`docker/dsh/Dockerfile`, which contain none of our code, so Docker takes them
+from its build cache. They run again only when:
+
+- their lines in the Dockerfile change, or the server's build cache was
+  cleared (for example `docker builder prune`), or
+- someone deploys with `--refresh-base` (off by default). It pulls the Node
+  base image again and writes the time to `DSH_BASE_REFRESH` in `.env`, which
+  compose passes to the build. Later deploys keep that value and reuse the
+  refreshed packages.
+
+Because packages otherwise stay as they are, run `--refresh-base` once in a
+while for security updates. It covers the two DSH images, rebuilds DSH too and
+adds several minutes. The staging key accepts only a commit, so refresh
+staging on the server:
+`~/agent-os-staging/scripts/platform/deploy.sh --dir ~/agent-os-staging --data-dir ~/agent-os-staging-data --refresh-base`.
 
 How `--host` works: the script sends its own text to the host as an SSH
 command argument (`bash -c <script>`) with stdin closed, so commands it runs

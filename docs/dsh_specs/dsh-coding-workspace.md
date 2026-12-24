@@ -659,8 +659,12 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   `USERD_IMAGE`; empty `USERD_IMAGE_DEV` keeps the slim image always. The
   choice is made when `userd` builds the container config, so it takes effect
   at the person's next start; a running container is not replaced.
-- **`dsh-dev` image** (`docker/dsh/Dockerfile.dev`, compose service `dsh-dev`,
-  profile `multiuser`, no ports or mounts, built on top of the slim image):
+- **`dsh-dev` image** (`docker/dsh/Dockerfile` with `DSH_VARIANT=dev`, compose
+  service `dsh-dev`, profile `multiuser`, no ports or mounts). The toolchains
+  are their own stage, without DSH in it, and the built DSH is copied on top,
+  so a deploy does not reinstall them (changed 2026-12-24; before, the image
+  was built on the slim image, which also meant it got the DSH of the
+  previous deploy). `deploy.sh --refresh-base` renews them. Contents:
   apt `git gh ripgrep python3 python3-pip python3-venv build-essential cmake
   ninja-build gdb clangd`; `uv` via pip; `typescript-language-server`,
   `typescript`, `pyright` globally via npm; Rust stable via rustup in

@@ -15,6 +15,7 @@ usage() {
   cat <<'EOF'
 Usage: deploy.sh [--host USER@HOST] [--ref REF] [--dir DIR] [--data-dir DIR]
                  [--repo URL] [--status] [--timeout SECONDS] [--multiuser]
+                 [--refresh-base]
 
   --host      Run on this SSH host instead of here (LAN address or Tailscale name).
   --ref       Branch, tag or commit to deploy (default: main). An older commit
@@ -28,6 +29,10 @@ Usage: deploy.sh [--host USER@HOST] [--ref REF] [--dir DIR] [--data-dir DIR]
   --multiuser Turn on one DSH per person (docs/dsh_specs/dsh-per-user.md): adds
               the multiuser settings and fresh internal secrets to .env once.
               Later deploys keep them without the flag.
+  --refresh-base  Also update the base image and reinstall the packages and
+              toolchains in the DSH images (apt, pip, npm, Rust). Off by
+              default: a deploy reuses what is installed. Run it once in a
+              while for security updates; it adds several minutes.
 EOF
 }
 
@@ -38,6 +43,7 @@ data=""
 repo="$DEFAULT_REPO"
 status_only=0
 multiuser=0
+refresh_base=0
 timeout=1200
 forward=()
 
@@ -50,6 +56,7 @@ while [ $# -gt 0 ]; do
     --repo) repo="${2:?--repo needs a value}"; forward+=(--repo "$repo"); shift 2 ;;
     --status) status_only=1; forward+=(--status); shift ;;
     --multiuser) multiuser=1; forward+=(--multiuser); shift ;;
+    --refresh-base) refresh_base=1; forward+=(--refresh-base); shift ;;
     --timeout) timeout="${2:?--timeout needs a value}"; forward+=(--timeout "$timeout"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "deploy: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -439,6 +446,20 @@ if has_profile multiuser; then
 fi
 if [ "$(id -u)" != 1000 ]; then
   echo "warning: the container runs as uid 1000; make sure it can write $(env_value DSH_HOME_DIR) and $(env_value DSH_WORKSPACE)" >&2
+fi
+
+# The base image and the packages on it change only when asked to. The build
+# uses the server's own copy of the base image while there is one, even if the
+# tag was republished; the date stays in .env so later deploys reuse the
+# refreshed packages.
+base_image="$(sed -n 's/^ARG NODE_IMAGE=//p' docker/dsh/Dockerfile)"
+if [ "$refresh_base" = 1 ]; then
+  say "refreshing the base image and packages"
+  docker pull --quiet "$base_image"
+  sed -i.bak '/^DSH_BASE_REFRESH=/d' .env && rm -f .env.bak
+  printf 'DSH_BASE_REFRESH=%s\n' "$(date -u +%FT%TZ)" >> .env
+elif ! docker image inspect "$base_image" >/dev/null 2>&1; then
+  docker pull --quiet "$base_image"
 fi
 
 say "build and start (the first build takes several minutes)"
