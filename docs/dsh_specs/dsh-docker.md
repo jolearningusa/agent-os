@@ -24,7 +24,9 @@ In scope:
 - `docker/dsh/Dockerfile` builds the pinned `vendor/dsh` checkout (Node
   24.22.3, pnpm 11.28.5, `pnpm install --frozen-lockfile`, `pnpm run build`).
   The pin is upstream release `dsh-v0.3.0-rc.4` (commit `22a53e1`), mirrored
-  unmodified in our fork; DSH 0.3.0-rc.4 requires Node `^24.22.3`.
+  unmodified in our fork; DSH 0.3.0-rc.4 requires Node `^24.22.3`. The same
+  file builds the coding image with `DSH_VARIANT=dev`
+  ([dsh-coding-workspace.md](dsh-coding-workspace.md), CW1).
 - `compose.yaml` service `dsh`: web UI on `127.0.0.1:3080`, chat history in a
   host folder, one mounted workspace, healthcheck, restart policy, log
   rotation, shared `agent-os` network.

@@ -19,6 +19,9 @@ services:
     build:
       context: .
       dockerfile: docker/dsh/Dockerfile
+      args: &dsh-build-args
+        # Set by `deploy.sh --refresh-base`; a new value reinstalls packages.
+        BASE_REFRESH: ${DSH_BASE_REFRESH:-}
     restart: unless-stopped
     # The single shared DSH. On the multi-user server (profile multiuser) set
     # DSH_SINGLE_REPLICAS=0 once everyone has their own (docs/dsh_specs/dsh-per-user.md).
@@ -78,9 +81,10 @@ services:
     profiles: ["multiuser"]
     build:
       context: .
-      dockerfile: docker/dsh/Dockerfile.dev
+      dockerfile: docker/dsh/Dockerfile
       args:
-        DSH_IMAGE: ${STACK:-agent-os}-dsh:local
+        <<: *dsh-build-args
+        DSH_VARIANT: dev
     logging: *default-logging
 
   # Access gate: the tunnel's only way in to DSH. Checks the Cloudflare

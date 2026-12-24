@@ -41,6 +41,45 @@ class PlatformDeployTest(unittest.TestCase):
         self.assertNotIn('echo "$2"', set_env)
         self.assertIn("openssl rand -hex 32", self.text)
 
+    def run_base_refresh(self, tmp, flag, image_present=True):
+        """Run the script's base-image block against a fake docker."""
+        block = self.text[self.text.index('base_image="$('):self.text.index('say "build and start')]
+        (tmp / "docker/dsh").mkdir(parents=True, exist_ok=True)
+        (tmp / "docker/dsh/Dockerfile").write_text("ARG NODE_IMAGE=node:1\n", encoding="utf-8")
+        calls = tmp / "calls"
+        calls.write_text("", encoding="utf-8")
+        script = (
+            "set -euo pipefail\nsay() { :; }\n"
+            f'docker() {{ echo "$*" >> calls; [ "$1" != image ] || {str(image_present).lower()}; }}\n'
+            f"refresh_base={flag}\n{block}"
+        )
+        subprocess.run(["bash", "-c", script], cwd=tmp, check=True, capture_output=True, text=True)
+        return calls.read_text(encoding="utf-8")
+
+    def test_a_deploy_leaves_the_base_image_alone_unless_asked(self):
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            env = tmp / ".env"
+            before = "STACK=x\nDSH_BASE_REFRESH=old\n"
+            env.write_text(before, encoding="utf-8")
+            self.assertNotIn("pull", self.run_base_refresh(tmp, 0))
+            self.assertEqual(env.read_text(encoding="utf-8"), before)
+            # A new server has no copy yet: fetch it, still without a refresh.
+            self.assertIn("pull --quiet node:1", self.run_base_refresh(tmp, 0, image_present=False))
+            self.assertEqual(env.read_text(encoding="utf-8"), before)
+
+    def test_refresh_base_pulls_and_records_a_new_date_once(self):
+        with tempfile.TemporaryDirectory() as name:
+            tmp = Path(name)
+            env = tmp / ".env"
+            env.write_text("DSH_BASE_REFRESH=old\nSTACK=x\n", encoding="utf-8")
+            self.assertIn("pull --quiet node:1", self.run_base_refresh(tmp, 1))
+            self.assertRegex(env.read_text(encoding="utf-8"),
+                             r"\ASTACK=x\nDSH_BASE_REFRESH=\d{4}-\d\d-\d\dT[\d:]+Z\n\Z")
+        # The flag survives --host and the re-exec, and is off by default.
+        self.assertIn("refresh_base=1; forward+=(--refresh-base)", self.text)
+        self.assertRegex(self.text, r"(?m)^refresh_base=0$")
+
     def test_catalogd_is_built_from_the_submodule_with_its_own_secret(self):
         # docs/dsh_specs/dsh-workspaces-specialists.md, "catalogd": running it.
         self.assertIn("git submodule update --init --quiet llm-agents", self.text)

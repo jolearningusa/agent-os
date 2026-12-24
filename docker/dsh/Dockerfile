@@ -2,12 +2,32 @@
 # Build context is the agent-os repository root (see compose.yaml), so the
 # pinned vendor/dsh submodule is the only DSH source that goes in.
 # Spec: docs/dsh_specs/dsh-docker.md
+#
+# One file, two images. DSH_VARIANT picks which:
+#   slim (default)  DSH only: compose service `dsh`, everyone's default.
+#   dev             DSH plus toolchains and language servers: compose service
+#                   `dsh-dev`, for people with a coding workspace.
+#                   Spec: docs/dsh_specs/dsh-coding-workspace.md (CW1, CW4).
+#
+#   base --> build --> slim-image --+
+#     |        \ (/opt/dsh)         +--> our own files (last, change often)
+#     +--> tools --> dev-image -----+
+#
+# The slow installs (apt, pip, npm, rustup) sit in `base` and `tools`, which
+# contain none of our code, so an ordinary deploy takes them from Docker's
+# build cache. `deploy.sh --refresh-base` renews them on request.
 
 # Node version matches dsh.lock.json upstream_runtime (>=24.22.3).
 ARG NODE_IMAGE=node:24.22.3-bookworm
-FROM ${NODE_IMAGE}
+ARG DSH_VARIANT=slim
+
+FROM ${NODE_IMAGE} AS base
 
 ARG PNPM_VERSION=11.28.5
+
+# Any new value reruns every install below and in `tools`. deploy.sh
+# --refresh-base sets it in .env; otherwise it stays as it is.
+ARG BASE_REFRESH=
 
 # git: some DSH build scripts read repository metadata.
 # bubblewrap: DSH's preferred Linux sandbox runner for tool commands.
@@ -17,6 +37,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 RUN corepack enable && corepack prepare "pnpm@${PNPM_VERSION}" --activate
+
+# --- DSH itself, built from the pinned submodule ---------------------------
+FROM base AS build
 
 WORKDIR /opt/dsh
 COPY --chown=node:node vendor/dsh/ /opt/dsh/
@@ -45,6 +68,83 @@ RUN CI=true pnpm install --frozen-lockfile \
  && DSH_CLIENT_COMMIT_HASH="$(node -p "require('/tmp/dsh.lock.json').commit")" \
     DSH_CLIENT_TITLE="${DSH_CLIENT_TITLE}" \
     DSH_GATE_CONCURRENCY="${DSH_GATE_CONCURRENCY}" pnpm run build
+
+# --- Toolchains and language servers for coding workspaces -----------------
+# Built from `base`, not from the DSH image, so a DSH or platform change does
+# not reinstall them. Every command the coding bundles start is asserted here,
+# so a broken layer fails the build instead of a person's first LSP query.
+FROM base AS tools
+
+# rustup/cargo for the shared rust toolchain below.
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+# git: worktrees and the forge bundle (already in `base`).
+# gh: GitHub CLI for the change-request panel (forge-github runs `gh`).
+# ripgrep: fast search for agents.
+# python3/pip/uv: Python toolchain.
+# build-essential/cmake/ninja/gdb/clangd: C and C++ toolchain and language server.
+# libstdc++-12-dev: headers clangd reads for the C++ standard library.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      git gh ripgrep python3 python3-pip python3-venv build-essential cmake ninja-build gdb clangd \
+ && rm -rf /var/lib/apt/lists/*
+
+# uv: Python package and project manager (the spec's Python toolchain).
+RUN pip3 install --no-cache-dir --break-system-packages uv
+
+# Node language server. Node 24 and pnpm are already in `base`.
+RUN npm install -g --no-fund --no-audit typescript-language-server typescript pyright
+
+# Rust stable toolchain with rust-analyzer. rustup refuses to run as root with
+# RUSTUP_HOME/CARGO_HOME pointing into a non-root-owned folder, and the
+# container runs as node, so install as root into /usr/local and make the
+# toolchain readable by node.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+ && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain stable \
+ && rustup component add rust-analyzer \
+ && rm -f /tmp/rustup-init.sh \
+ && chmod -R a+rX /usr/local/rustup /usr/local/cargo
+
+# Fail the build when a tool the coding bundles start is missing.
+# Spec: "git and gh are required in every coding container", language servers
+# listed in Verification.
+RUN for bin in git gh rg python3 uv cargo rustc \
+      typescript-language-server pyright-langserver rust-analyzer clangd \
+      gcc g++ cmake ninja gdb; do \
+      command -v "$bin" >/dev/null 2>&1 || { echo "dsh-dev: missing $bin" >&2; exit 1; }; \
+    done \
+ && typescript-language-server --version >/dev/null \
+ && rust-analyzer --version >/dev/null \
+ && clangd --version >/dev/null \
+ && git --version >/dev/null \
+ && /usr/bin/gh --version >/dev/null
+# pyright-langserver has no --version or --help (both exit 1), so start it the
+# way the lsp bundle does and wait for its answer to an LSP `initialize`.
+COPY --chmod=0644 docker/dsh/check-lsp.mjs /usr/local/lib/check-lsp.mjs
+RUN node /usr/local/lib/check-lsp.mjs pyright-langserver --stdio
+
+# CW4: wrap gh and set the Git credential helper. Real gh stays in /usr/bin.
+# The wrapper and helper read the plugin from the catalog mount at runtime.
+COPY --chmod=0755 docker/dsh/gh-wrapper.sh /usr/local/bin/gh
+COPY --chmod=0644 docker/dsh/github.gitconfig /etc/gitconfig
+ENV DSH_GITHUB_APP_REAL_GH=/usr/bin/gh
+RUN test -x /usr/local/bin/gh \
+ && test -x /usr/bin/gh \
+ && grep -q 'github-app' /usr/local/bin/gh \
+ && grep -q 'dsh-github-app' /etc/gitconfig
+
+# --- The two variants, up to the files they share --------------------------
+FROM build AS slim-image
+
+FROM tools AS dev-image
+COPY --chown=node:node --from=build /opt/dsh/ /opt/dsh/
+# pnpm for the node user, fetched during the DSH build, so it needs no download.
+COPY --chown=node:node --from=build /home/node/.cache/node/ /home/node/.cache/node/
+USER node
+
+FROM ${DSH_VARIANT}-image
 
 # Our own browser icons (Josephine Learning Studio emblem) over DSH's whale, laid on the
 # built web app so vendor/dsh stays an unmodified upstream pin. Same file names
