@@ -373,5 +373,8 @@ on is a dashboard step for the owner.
 
 1. Does Google accept a `*.ts.net` redirect URI? Not needed by this design;
    matters only if Google sign-in is wanted on the tailnet address.
+   2026-12-24: now needed for the public entrance without Cloudflare; see
+   [Public Google sign-in over Tailscale Funnel](dsh-public-login.md), which
+   proves it in its rollout step P2 before Cloudflare is removed.
 Answered 2026-12-20: `@jolearning.com` is let in automatically; sessions
 last 14 days, sliding.
