@@ -67,6 +67,14 @@ ssh zxd@192.168.12.223 'docker compose -f ~/agent-os/compose.yaml logs dsh' | gr
 
 ### Public address (Cloudflare Tunnel, our own login)
 
+The public entrance without Cloudflare is specified in
+[Public Google sign-in over Tailscale Funnel](dsh-public-login.md): a
+dedicated Tailscale node `agent-cloud` (compose service `funnel`) is the
+intended way in, and P1 ships that code. Live stays on the current tunnel
+until the owner sets `PUBLIC_ENTRANCE` (P2 proves Google + Funnel; P3 turns
+Cloudflare off). The rest of this section is the G4 tunnel path that live
+still uses.
+
 After G4 the public hostname reaches the gate through the Cloudflare Tunnel
 for TLS and DNS only. Cloudflare Access is **off**: the gate's public
 entrance (`GATE_AUTH=platform`) runs our own Google sign-in through `authd`
@@ -195,7 +203,8 @@ a rollback to it is a `deploy.sh --ref <previous sha>` away.
 | Deploy log | `~/agent-os-data/deploy-history.log`: time, commit, ref |
 | Port | `127.0.0.1:3080` on the server, as in `compose.yaml` |
 | Tunnel | service `cloudflared` (profile `tunnel`), image `cloudflare/cloudflared:2026.12.0`, token `CLOUDFLARE_TUNNEL_TOKEN`, no ports; TLS transport only after G4 |
-| Gate | one service `access-gate` (profile `tunnel`), `GATE_AUTH=platform` from `compose.platform.yaml`; public 8080 on the `agent-os` network only, tailnet 8081 published on the host loopback; `authd` decides who comes in, no `ACCESS_*` keys |
+| Gate | one service `access-gate` (profiles `tunnel` and `multiuser` on the platform overlay), `GATE_AUTH=platform` from `compose.platform.yaml`; public 8080 on the `agent-os` network only, tailnet 8081 published on the host loopback; `authd` decides who comes in, no `ACCESS_*` keys |
+| Funnel | service `funnel` (profile `funnel`) from `compose.platform.yaml`; see [dsh-public-login.md](dsh-public-login.md). Off until the owner sets `PUBLIC_ENTRANCE=funnel` |
 
 How `--host` works: the script sends its own text to the host as an SSH
 command argument (`bash -c <script>`) with stdin closed, so commands it runs
@@ -278,6 +287,8 @@ installed beyond git and Docker.
 ```sh
 python3 -m unittest tests.test_platform_deploy tests.test_platform_staging tests.test_access_gate -v
 node --test docker/access-gate/gate.test.mjs
+# Funnel compose and Serve config: tests.test_platform_staging (AC-5) and
+# docker/funnel/serve.json; live Funnel checks wait for P2.
 scripts/platform/deploy.sh --host zxd@192.168.12.223 --ref <branch>
 ssh zxd@192.168.12.223 '~/agent-os/scripts/platform/deploy.sh --ref <branch>'
 curl -s -m 5 -o /dev/null -w '%{http_code}\n' http://192.168.12.223:3080/  # fails

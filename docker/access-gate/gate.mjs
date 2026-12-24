@@ -46,6 +46,53 @@ function cookieValue(header, name) {
   return null
 }
 
+// Public Google start/callback: 20 requests per minute per client IP
+// (docs/dsh_specs/dsh-public-login.md). IPs stay in memory and are not logged.
+export const AUTH_RATE_LIMIT = 20
+export const AUTH_RATE_WINDOW_MS = 60_000
+const AUTH_RATE_PATHS = new Set(['/__auth/google/start', '/__auth/google/callback'])
+
+/** Client IP for the public entrance. Serve (and, during rollout, cloudflared)
+ *  set X-Forwarded-For; :8080 is reachable only from the compose network. */
+export function clientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
+  if (forwarded) return forwarded
+  return req.socket?.remoteAddress || 'unknown'
+}
+
+export function isFunnelRequest(req) {
+  return String(req.headers['tailscale-funnel-request'] ?? '') === '?1'
+}
+
+export function isAuthRateLimitedPath(url) {
+  return AUTH_RATE_PATHS.has(String(url ?? '').split('?')[0])
+}
+
+/** Sliding window: true when this key is still within the limit. */
+export function createAuthRateLimiter({
+  limit = AUTH_RATE_LIMIT, windowMs = AUTH_RATE_WINDOW_MS, now = Date.now,
+} = {}) {
+  const hits = new Map()
+  return function allow(key) {
+    const t = now()
+    const recent = (hits.get(key) ?? []).filter((stamp) => t - stamp < windowMs)
+    if (recent.length >= limit) {
+      hits.set(key, recent)
+      return false
+    }
+    recent.push(t)
+    hits.set(key, recent)
+    if (hits.size > 10_000) {
+      for (const [other, stamps] of hits) {
+        const kept = stamps.filter((stamp) => t - stamp < windowMs)
+        if (kept.length) hits.set(other, kept)
+        else hits.delete(other)
+      }
+    }
+    return true
+  }
+}
+
 export const config = () => {
   // access (default): Cloudflare Access JWT. tailscale: the login that
   // `tailscale serve` on the host puts in Tailscale-User-Login (staging,
@@ -1774,6 +1821,7 @@ export function start(cfg = config()) {
   // Which entrance a request came through: the listener it reached, never a header.
   const tailnetServer = cfg.authMode === 'platform' ? http.createServer() : undefined
   const entranceOf = (req) => (tailnetServer && req.socket.server === tailnetServer ? 'tailnet' : 'public')
+  const allowAuth = cfg.authRateLimiter ?? createAuthRateLimiter()
 
   const onRequest = async (req, res) => {
     if (req.url === '/__gate/health') {
@@ -1782,8 +1830,15 @@ export function start(cfg = config()) {
       return
     }
     const entrance = entranceOf(req)
+    if (entrance === 'public' && isFunnelRequest(req)) {
+      console.log('access-gate: entrance=funnel')
+    }
     // Browser sign-in routes are served by authd, on the public entrance only.
     if (cfg.authMode === 'platform' && entrance === 'public' && req.url.split('?')[0].startsWith('/__auth/')) {
+      if (isAuthRateLimitedPath(req.url) && !allowAuth(clientIp(req))) {
+        res.writeHead(429, { 'content-type': 'text/plain', 'cache-control': 'no-store', 'retry-after': '60' })
+        return res.end('Too many requests\n')
+      }
       try {
         return await proxyAuth(req, res, cfg)
       } catch (err) {

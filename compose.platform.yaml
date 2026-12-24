@@ -1,10 +1,13 @@
-# Live on our own login (docs/dsh_specs/dsh-login.md, G3 + G4). Use with
+# Live on our own login (docs/dsh_specs/dsh-login.md, G3 + G4) and the
+# public Funnel entrance (docs/dsh_specs/dsh-public-login.md, P1). Use with
 #   COMPOSE_FILE=compose.yaml:compose.gpu.yaml:compose.platform.yaml   (or without gpu)
-#   COMPOSE_PROFILES=tunnel,multiuser
+# Live stays on COMPOSE_PROFILES=tunnel,multiuser until the owner sets
+# PUBLIC_ENTRANCE. After P3 the normal setting is COMPOSE_PROFILES=multiuser
+# (add funnel when PUBLIC_ENTRANCE=funnel).
 # One access-gate in platform mode serves both entrances: the public listener
-# (8080) stays on the agent-os network for the Cloudflare Tunnel, which now
-# carries TLS only (no Cloudflare Access application), and the tailnet
-# listener (8081) is published on the host loopback for tailscale serve:
+# (8080) stays on the agent-os network (Funnel, and during rollout the
+# Cloudflare Tunnel), and the tailnet listener (8081) is published on the
+# host loopback for tailscale serve:
 #   tailscale serve --bg --service=svc:agent-w --https=443 http://127.0.0.1:3182
 # Both entrances ask authd who the person is, so a Google login and a
 # Tailscale login open the same DSH through the same userd registry.
@@ -14,8 +17,12 @@ services:
   access-gate:
     environment:
       GATE_AUTH: platform
+    # Run with multiuser so the public listener stays up when the tunnel
+    # profile is off. The public listener is still unpublished on the host.
+    profiles: ["tunnel", "multiuser"]
     # Only the tailnet listener reaches the host; the public listener stays
-    # inside the agent-os network where cloudflared can reach it.
+    # inside the agent-os network where funnel (or, during rollout, cloudflared)
+    # can reach it.
     ports:
       - "127.0.0.1:${GATE_TAILSCALE_HOST_PORT:-3182}:8081"
 
@@ -25,3 +32,46 @@ services:
     environment:
       AUTH_ALLOWED_DOMAINS: ${AUTH_ALLOWED_DOMAINS:-jolearning.com}
       AUTH_ADMIN_EMAILS: ${GATE_ALLOWED_LOGINS:-}
+
+  # Dedicated Tailscale node for the public URL (docs/dsh_specs/dsh-public-login.md).
+  # Userspace networking is the image default: no NET_ADMIN, no /dev/net/tun,
+  # no published ports. TS_AUTH_ONCE keeps the node identity in funnel-state
+  # so later deploys do not need PUBLIC_NODE_AUTHKEY. The Serve config is
+  # mounted as a directory so the container can watch it (Tailscale docs).
+  funnel:
+    image: tailscale/tailscale:v1.106.6
+    profiles: ["funnel"]
+    hostname: ${PUBLIC_NODE_NAME:-agent-cloud}
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: ${PUBLIC_NODE_NAME:-agent-cloud}
+      TS_AUTHKEY: ${PUBLIC_NODE_AUTHKEY:-}
+      TS_AUTH_ONCE: "true"
+      TS_EXTRA_ARGS: --advertise-tags=tag:agent-public
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: "127.0.0.1:9002"
+    volumes:
+      - funnel-state:/var/lib/tailscale
+      - ./docker/funnel:/config:ro
+    depends_on:
+      access-gate:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "tailscale status --json | grep -q '\"BackendState\": \"Running\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - agent-os
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  funnel-state:
