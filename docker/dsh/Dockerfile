@@ -24,17 +24,6 @@ ARG DSH_VARIANT=slim
 FROM ${NODE_IMAGE} AS base
 
 ARG PNPM_VERSION=11.28.5
-# BYOC custom-image contract (docs/dsh_specs/dsh-byoc.md): the version the
-# image reports to aos-node and the platform compares with
-# BYOC_MIN_CONTRACT_VERSION. Bump it only with a contract change.
-ARG DSH_CONTRACT_VERSION=1
-# DSH version the contract label names. Update together with the vendor/dsh
-# pin and dsh.lock.json commit (dsh-update skill); the build re-checks it
-# against the checked-in package below and fails if they disagree.
-ARG DSH_VERSION=0.3.0-rc.4
-# The image title. Derived images (e.g. docker/dsh/Dockerfile.dev) set their
-# own title but keep the contract labels inherited from this base.
-ARG DSH_IMAGE_TITLE="Agent OS DSH"
 
 # Any new value reruns every install below and in `tools`. deploy.sh
 # --refresh-base sets it in .env; otherwise it stays as it is.
@@ -173,6 +162,20 @@ FROM ${DSH_VARIANT}-image
 # as apps/web/public, so index.html and the manifest need no change.
 # See docker/dsh/brand/README.md.
 COPY --chown=node:node --chmod=0644 docker/dsh/brand/*.svg docker/dsh/brand/*.png docker/dsh/brand/manifest.webmanifest /opt/dsh/apps/web/dist/
+
+# BYOC custom-image contract (docs/dsh_specs/dsh-byoc.md): the version the
+# image reports to aos-node and the platform compares with
+# BYOC_MIN_CONTRACT_VERSION. Bump it only with a contract change. Declared in
+# this final stage so the ARGs do not split the build cache of the installs
+# and DSH build above (DR8).
+ARG DSH_CONTRACT_VERSION=1
+# DSH version the contract label names. Update together with the vendor/dsh
+# pin and dsh.lock.json commit (dsh-update skill); the build re-checks it
+# against the checked-in package below and fails if they disagree.
+ARG DSH_VERSION=0.3.0-rc.4
+# The image title. Derived images (e.g. docker/dsh/Dockerfile.dev) set their
+# own title but keep the contract labels inherited from this base.
+ARG DSH_IMAGE_TITLE="Agent OS DSH"
 
 # The custom-image contract (docs/dsh_specs/dsh-byoc.md): every derived image
 # inherits these labels. Fail the build if DSH_VERSION drifts from the pinned
