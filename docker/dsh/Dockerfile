@@ -173,8 +173,8 @@ ARG DSH_CONTRACT_VERSION=1
 # pin and dsh.lock.json commit (dsh-update skill); the build re-checks it
 # against the checked-in package below and fails if they disagree.
 ARG DSH_VERSION=0.3.0-rc.4
-# The image title. Derived images (e.g. docker/dsh/Dockerfile.dev) set their
-# own title but keep the contract labels inherited from this base.
+# The image title. compose.yaml sets the coding image's title (service dsh-dev);
+# both variants carry the same contract labels.
 ARG DSH_IMAGE_TITLE="Agent OS DSH"
 
 # The custom-image contract (docs/dsh_specs/dsh-byoc.md): every derived image
