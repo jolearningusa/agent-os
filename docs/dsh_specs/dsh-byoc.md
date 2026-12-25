@@ -185,7 +185,13 @@ does not count one against `USERD_MAX_RUNNING`. `POST /nodes/:id/report` is
 the node-side report (tunnel state, `contract_version`, image digest, DSH
 version) that the tunnel slice's `aos-node` will send; `userd` validates and
 stores it. Node state is stored server-side in `<PLATFORM_USERS_DIR>/nodes.json`
-(mode `0600`) until the `authd` `nodes` table lands with enrollment.
+(mode `0600`) until the `authd` `nodes` table lands with enrollment. A person
+with only a revoked device can enroll a new one (BY1 replaces it); a device
+registration never drops other devices. While `userd` runs, a damaged
+`nodes.json` keeps the last good state in memory and logs the error; at
+startup a damaged file stops `userd`, as a damaged `registry.json` does, so a
+device owner is never silently routed to a platform container. Only a missing
+file means "no nodes".
 
 `aos-node` reports the image digest, DSH version and contract version on every
 connect. Below the platform's minimum, the device shows **Needs upgrade** on

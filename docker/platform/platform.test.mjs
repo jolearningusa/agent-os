@@ -24,9 +24,10 @@ after(() => closers.forEach((c) => c()))
 function fakeDocker() {
   const containers = new Map()
   const networks = new Map()
+  const images = new Set(['agent-os-dsh:test', 'agent-os-dsh-dev:test'])
   const err = (status, message) => Object.assign(new Error(message), { status })
   return {
-    containers, networks, health: 'healthy',
+    containers, networks, images, health: 'healthy',
     async inspectContainer(name) {
       const c = containers.get(name)
       if (!c) return undefined
@@ -44,6 +45,7 @@ function fakeDocker() {
     async startContainer(name) { containers.get(name).State = { Running: true, StartedAt: new Date().toISOString() } },
     async stopContainer(name) { if (!containers.has(name)) throw err(404, 'no'); containers.get(name).State.Running = false },
     async removeContainer(name) { if (!containers.delete(name)) throw err(404, 'no') },
+    async inspectImage(ref) { return this.images.has(ref) ? { Id: `sha256:${ref}` } : undefined },
     async inspectNetwork(name) { return networks.get(name) },
     async createNetwork(name) { networks.set(name, { Name: name, Containers: {} }) },
     async removeNetwork(name) { networks.delete(name) },

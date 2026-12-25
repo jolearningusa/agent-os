@@ -644,6 +644,23 @@ class DshByocContractTest(unittest.TestCase):
         self.assertIn("require('/opt/dsh/package.json').version", self.shared)
         self.assertIn('= "${DSH_VERSION}"', self.shared)
 
+    def test_contract_args_sit_in_the_final_variant_stage_not_the_base(self):
+        # DR8: ARGs declared before a RUN are part of its cache key. Declared
+        # in `base`, DSH_IMAGE_TITLE (different for dsh and dsh-dev) and
+        # DSH_VERSION (bumped each DSH update) would split the shared install
+        # and DSH build layers. They belong next to the LABEL in the final stage.
+        final = self.dockerfile.index("FROM ${DSH_VARIANT}-image")
+        base = self.dockerfile[self.dockerfile.index("FROM ${NODE_IMAGE} AS base"):final]
+        for name in ("DSH_CONTRACT_VERSION", "DSH_VERSION", "DSH_IMAGE_TITLE"):
+            pattern = rf"(?m)^ARG {name}="
+            self.assertNotRegex(base, pattern, f"{name} must not be declared in the base stage")
+            self.assertRegex(self.shared, pattern, f"{name} must be declared in the final stage")
+        self.assertLess(
+            self.shared.index("ARG DSH_VERSION="),
+            self.shared.index("LABEL org.opencontainers.image.title"),
+            "the ARGs must precede the contract LABEL that uses them",
+        )
+
     def test_userd_reads_the_minimum_contract_version(self):
         userd = re.search(r"(?ms)^  userd:\n(.*?)(?=^  [a-z-]+:\n|^\S)", self.compose).group(1)
         self.assertIn("BYOC_MIN_CONTRACT_VERSION: ${BYOC_MIN_CONTRACT_VERSION:-1}", userd)
