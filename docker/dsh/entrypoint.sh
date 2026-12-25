@@ -132,6 +132,14 @@ if [ -s "${DSH_HOME}/agent-os-coding.patch.yml" ]; then
   coding_patch="${DSH_HOME}/agent-os-coding.patch.yml"
   echo "dsh-entrypoint: coding bundles patch ${coding_patch}" >&2
 fi
+# CW4a: the platform GitHub App's Client ID (or "off" for a person the admin
+# did not allow), as an override of the github-app row. Last layer, so it
+# reaches the row whether the coding patch, Discover or the catalog added it.
+github_patch=""
+if [ -s "${DSH_HOME}/agent-os-github.patch.yml" ]; then
+  github_patch="${DSH_HOME}/agent-os-github.patch.yml"
+  echo "dsh-entrypoint: github app patch ${github_patch}" >&2
+fi
 if [ -f /usr/local/lib/platform/dsh-github-app.mjs ]; then
   if node /usr/local/lib/platform/dsh-github-app.mjs prepare; then
     :
@@ -156,6 +164,7 @@ exec node --import file:///opt/dsh/node_modules/tsx/dist/esm/index.mjs \
   ${discover_patch:+--patch "$discover_patch"} \
   ${specialists_patch:+--patch "$specialists_patch"} \
   ${coding_patch:+--patch "$coding_patch"} \
+  ${github_patch:+--patch "$github_patch"} \
   --host "$bind_host" --port "$DSH_PORT" --no-open \
   --public-url "$public_url" \
   "$@"

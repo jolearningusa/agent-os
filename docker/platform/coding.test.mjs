@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import {
-  CODING_PATCH_NAME, GH_COMMAND, GITHUB_ACCOUNT_KEY, GITHUB_APP_CLIENT_ID_PLACEHOLDER,
+  CODING_PATCH_NAME, GITHUB_PATCH_NAME, renderGithubPatch, GH_COMMAND, GITHUB_ACCOUNT_KEY, GITHUB_APP_CLIENT_ID_PLACEHOLDER,
   GITHUB_APP_PACKAGE, commandExists, dumpCodingPatch, renderCodingPatch,
   resolveGithubClientId, writeCodingPatch,
 } from './coding.mjs'
@@ -828,6 +828,23 @@ test('CW4a: userd renders the stored App Client ID only for people the admin all
   const bob = await patchFor('bob-gh@example.com')
   assert.doesNotMatch(bob, /id: github-app/)
   assert.match(bob, /id: forge-github/)
+  // The last layer carries the ID for Alice and turns the row off for Bob.
+  const layer = (email) => readFileSync(join(usersDir, userd.registry.idFor(email), 'home', GITHUB_PATCH_NAME), 'utf8')
+  assert.match(layer('alice-gh@example.com'), /clientId: Iv23liSTORED/)
+  assert.match(layer('bob-gh@example.com'), /disabled: true/)
+  assert.doesNotMatch(layer('bob-gh@example.com'), /Iv23li/)
+
+  // A person with no coding workspace who installed the plugin from Discover
+  // still gets the ID: the row then comes from the bundle's own patch, with
+  // the placeholder, and this layer overrides it (the live bug, 2026-12-25).
+  writeFileSync(join(dir, 'app.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, 'app.json'), 'utf8')), access: { mode: 'everyone', emails: [] } }))
+  // The fixture allows two running people: make room.
+  for (const email of ['alice-gh@example.com', 'bob-gh@example.com']) await userd.stop(userd.registry.idFor(email))
+  const carol = await userd.ensure('carol-gh@example.com')
+  await settle()
+  const carolHome = join(usersDir, carol.id, 'home')
+  assert.equal(existsSync(join(carolHome, CODING_PATCH_NAME)), false)
+  assert.match(readFileSync(join(carolHome, GITHUB_PATCH_NAME), 'utf8'), /clientId: Iv23liSTORED/)
 
   // The HTTP surface: bearer required, status never carries a secret.
   await new Promise((r) => userd.server.listen(0, '127.0.0.1', r))
@@ -845,4 +862,19 @@ test('CW4a: userd renders the stored App Client ID only for people the admin all
   } finally {
     userd.server.close()
   }
+})
+
+test('CW4a: the GitHub layer overrides the github-app row, never inserts it', () => {
+  const on = renderGithubPatch({ clientId: 'Iv23liABC', allowed: true })
+  assert.equal(on.length, 1)
+  assert.equal(on[0].insert, undefined)
+  assert.equal(on[0].id, 'github-app')
+  assert.equal(on[0].name, GITHUB_APP_PACKAGE)
+  assert.equal(on[0].config.connections[0].clientId, 'Iv23liABC')
+  assert.equal(on[0].disabled, undefined, 'never turns on a row the person turned off')
+  assert.deepEqual(renderGithubPatch({ allowed: false }), [{ id: 'github-app', name: GITHUB_APP_PACKAGE, disabled: true }])
+  // No real ID (placeholder, empty, or something that looks like a secret): no layer.
+  assert.deepEqual(renderGithubPatch({ clientId: '' }), [])
+  assert.deepEqual(renderGithubPatch({ clientId: 'GITHUB_APP_CLIENT_ID' }), [])
+  assert.deepEqual(renderGithubPatch({ clientId: 'ghp_secretsecret' }), [])
 })

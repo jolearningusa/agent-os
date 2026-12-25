@@ -433,6 +433,15 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
             patches = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--patch"]
             self.assertEqual([p.rsplit("agent-os-", 1)[1] for p in patches],
                              ["specialists.patch.yml", "coding.patch.yml"])
+            # CW4a: the GitHub layer, when present, is the very last one.
+            args_log.unlink()
+            (home / "agent-os-github.patch.yml").write_text("- id: github-app\n  disabled: true\n", encoding="utf-8")
+            out = subprocess.run(["sh", str(ENTRYPOINT)], env=env, capture_output=True, text=True, check=True)
+            args = args_log.read_text(encoding="utf-8").splitlines()
+            patches = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--patch"]
+            self.assertEqual([p.rsplit("agent-os-", 1)[1] for p in patches],
+                             ["specialists.patch.yml", "coding.patch.yml", "github.patch.yml"])
+            self.assertIn("github app patch", out.stderr)
 
     def test_dsh_dev_image_has_the_toolchains_and_language_servers(self):
         text = self.dev

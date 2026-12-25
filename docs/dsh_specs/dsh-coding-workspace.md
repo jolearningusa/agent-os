@@ -407,6 +407,18 @@ workspaces show "GitHub App not set up yet, ask an admin" instead of a
 Connect button. A `GITHUB_APP_CLIENT_ID` in the stack's `.env` (an App made
 by hand) is used only when no App is stored, and the page says so.
 
+**How the ID reaches the plugin (fixed 2026-12-25).** The `github-app` row can
+come from three layers: the coding patch, the plugin's own bundle patch when
+a person installed it from Discover, or the catalog. Only the coding patch
+carried our Client ID, so a person who installed the plugin from Discover
+without a coding workspace saw "Misconfigured: client ID not set" even with
+the App ready. `userd` therefore also writes `agent-os-github.patch.yml` in
+every person's DSH home at each start, and the entrypoint passes it as the
+last `--patch` layer. It never inserts the plugin; it is an override by row
+id (`id: github-app`): with a ready App and the person allowed, it replaces
+the row's `config` with our connection; for a person the admin did not allow,
+it sets `disabled: true`; with no real Client ID it is not written.
+
 **Who may connect GitHub (asked by the user 2026-12-21).** The same page
 has a **People** card. Access is set per platform:
 

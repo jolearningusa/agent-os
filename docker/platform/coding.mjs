@@ -17,6 +17,8 @@ import { guardRow } from './coding-guard.mjs'
 import { hostDirFor, readManifest, readRegistry } from './workspaces.mjs'
 
 export const CODING_PATCH_NAME = 'agent-os-coding.patch.yml'
+/** Last launcher layer: the platform's GitHub App Client ID for the github-app row, however that row was added. */
+export const GITHUB_PATCH_NAME = 'agent-os-github.patch.yml'
 /** Documented placeholder until the operator sets a real public Client ID. */
 export const GITHUB_APP_CLIENT_ID_PLACEHOLDER = 'GITHUB_APP_CLIENT_ID'
 export const GITHUB_APP_PACKAGE = '@jolearningusa/dsh-github-app'
@@ -277,6 +279,39 @@ export function writeCodingPatch({ home, workspaceRoot, hasCommand, clientId, gu
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const tmp = `${file}.tmp`
   writeFileSync(tmp, text, { mode: 0o600 })
+  renameSync(tmp, file)
+  return file
+}
+
+/**
+ * The GitHub layer (CW4a). The github-app row can come from the coding patch,
+ * from the bundle's own patch when the plugin was installed from Discover, or
+ * from the catalog; each of those carries the placeholder Client ID except
+ * the coding patch. This layer is passed last, so its override reaches the
+ * row whichever layer inserted it. It never inserts the plugin itself.
+ *  - allowed with a real Client ID: replace the row's config with ours
+ *  - not allowed by the admin: turn the row off
+ *  - otherwise: no layer
+ */
+export function renderGithubPatch({ clientId, allowed = true } = {}) {
+  if (!allowed) return [{ id: 'github-app', name: GITHUB_APP_PACKAGE, disabled: true }]
+  const id = resolveGithubClientId(clientId)
+  if (id === GITHUB_APP_CLIENT_ID_PLACEHOLDER) return []
+  const { config } = githubAppRow(id)
+  return [{ id: 'github-app', name: GITHUB_APP_PACKAGE, config }]
+}
+
+/** Write or remove `<home>/agent-os-github.patch.yml`; returns the path, or '' when removed. */
+export function writeGithubPatch({ home, clientId, allowed } = {}) {
+  const file = join(home, GITHUB_PATCH_NAME)
+  const rows = renderGithubPatch({ clientId, allowed })
+  if (rows.length === 0) {
+    if (existsSync(file)) rmSync(file, { force: true })
+    return ''
+  }
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, dumpCodingPatch(rows), { mode: 0o600 })
   renameSync(tmp, file)
   return file
 }
