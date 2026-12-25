@@ -39,13 +39,15 @@ PR 164 (`50fc3de`, 2026-12-24) landed a first picker before this spec:
   inspect labels, does not pull, and does not refuse an image that is not
   derived from the DSH base.
 
-PR 164's review corrections (DR1–DR8) landed in a follow-up PR: the catalog
+PR 164's review corrections (DR1–DR11) landed in a follow-up PR: the catalog
 admin token is no longer bound into custom images, a ready node host keeps
-its `n_…` id through the gate, save refuses an image not on the host, a
-failed container is replaced after an image switch, the Image card marks the
+its `n_…` id through the gate, save refuses an image not on the host and
+answers `503 docker_unavailable` when Docker cannot be asked, a failed
+container is replaced after an image switch, the Image card marks the
 current option and posts each field from its own form, a revoked device can
-be replaced, a damaged `nodes.json` keeps the last good state, and the
-contract `ARG`s no longer split the shared build cache.
+be replaced, a damaged `nodes.json` keeps the last good state while `userd`
+runs and stops `userd` at startup (as a damaged `registry.json` does), and
+the contract `ARG`s no longer split the shared build cache.
 
 That picker is the UI this spec keeps. The remaining slices close the
 contract, start-failure and deploy gaps below. Until those slices
@@ -218,9 +220,9 @@ JSON `GET /m/workspaces` includes the same `image` object as
 `GET /users/:id/image`.
 
 The Image card shows the effective image, whether it is the person's choice,
-and that a running Agent Cloud is left alone. Custom field placeholder stays
-a registry-style name; the first remaining slice still requires the image to
-already exist on the host.
+and that a running Agent Cloud is left alone. The custom field placeholder is
+`alice-dsh-coding:1` (a registry-style name). The first remaining slice still
+requires the image to already exist on the host.
 
 ### Effective image (`imageFor`)
 
@@ -303,7 +305,7 @@ custom image do not work until a per-person `catalogd` token exists.
 | Image reference length | 512 | `bad_image_reference` |
 | Contract floor | `BYOC_MIN_CONTRACT_VERSION` (default 1) | `image_needs_upgrade` |
 | Probe timeout | 15 s | `image_missing_tools` |
-| Inspect timeout | 5 s | `image_missing` |
+| Inspect timeout | 5 s | `docker_unavailable` (503 at save) |
 | Choice applies | next container start | none; running container unchanged |
 
 ## Errors
@@ -319,6 +321,7 @@ never reaches the browser.
 | `image_not_dsh` | Missing or malformed contract labels | That image is not an Agent OS DSH image. |
 | `image_needs_upgrade` | Contract below the floor | That image is too old for this platform. Rebuild it from the current DSH base. |
 | `image_missing_tools` | Coding workspace and `git` or `gh` missing | That image needs git and gh for a coding workspace. |
+| `docker_unavailable` | Docker slow or down at save; the inspect timed out or errored | Couldn't check the image right now. Try again. |
 | `not_found` | Unknown user id | 404 |
 | `workspace_starting` | Unrelated; listed so image errors stay distinct | existing start page |
 
@@ -354,6 +357,7 @@ the gate shows the matching page and does not fall back to slim or
 | Failure | Behaviour |
 |---|---|
 | Custom image not loaded | Save refused (`image_missing`). Previous choice kept. |
+| Docker slow or down at save | Save refused (`docker_unavailable`, 503). Previous choice kept; the name is not called invalid. |
 | Image loaded, labels missing | Save refused (`image_not_dsh`). |
 | Image present at save, deleted before start | `/ensure` fails with `image_missing`. No silent fallback. |
 | Probe fails | `/ensure` fails with `image_missing_tools`. |
@@ -393,8 +397,8 @@ the gate shows the matching page and does not fall back to slim or
   and the fixed error text for AC-4 through AC-7. Browser evidence is a
   screenshot of the Image card.
 
-AC-1 through AC-4 and AC-8 are partly covered by PR 164's tests. AC-5
-through AC-7 and AC-9 through AC-12 are not.
+AC-1 through AC-5 and AC-8 are partly covered by PR 164's tests and the
+follow-up DR tests. AC-6, AC-7 and AC-9 through AC-12 are not.
 
 ## Verification
 
@@ -413,7 +417,7 @@ python3 -m unittest tests.test_dsh_docker
 | Slice | What |
 |---|---|
 | CI0 (done, PR 164) | Image card, `registry.json` choice, `imageReference`, precedence, next-start apply. No inspect, no contract check, no pull ban beyond "whatever Docker does on create". |
-| CI1 | On save and on start: inspect present, contract labels, floor. Refuse with the codes above. No pull. |
+| CI1 | On start: inspect present, contract labels, floor. Refuse with the codes above. No pull. The follow-up PR already refuses an image not on the host at save (`image_missing`, no pull). |
 | CI2 | Coding probe for `git` and `gh`. Gate error pages. Node-host card hidden. |
 | CI3 | `restart-stale-user-dsh.sh` (or its caller) restarts a container only when that container's image id is stale for **its** image name. Custom images survive a platform rebuild. |
 | Later | Allow-listed registry pull of signed images; optional Restart now; Dockerfile build service. |
