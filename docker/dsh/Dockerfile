@@ -41,7 +41,8 @@ ARG DSH_IMAGE_TITLE="Agent OS DSH"
 ARG BASE_REFRESH=
 
 # git: some DSH build scripts read repository metadata.
-# bubblewrap: DSH's preferred Linux sandbox runner for tool commands.
+# bubblewrap: DSH's preferred Linux sandbox runner for tool commands. Where the
+# host blocks it, DSH uses landlock-run (built below).
 # tini: forwards signals so `docker compose down` stops DSH cleanly.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git bubblewrap tini \
@@ -79,6 +80,16 @@ RUN CI=true pnpm install --frozen-lockfile \
  && DSH_CLIENT_COMMIT_HASH="$(node -p "require('/tmp/dsh.lock.json').commit")" \
     DSH_CLIENT_TITLE="${DSH_CLIENT_TITLE}" \
     DSH_GATE_CONCURRENCY="${DSH_GATE_CONCURRENCY}" pnpm run build
+
+# DSH's fallback sandbox runner, landlock-run. `pnpm run build` skips it, and
+# without it DSH refuses every command on a Linux host where Docker's AppArmor
+# profile blocks bubblewrap's mounts. Same source and warnings as DSH's own
+# native/system/scripts/build.ts, but static glibc, so no musl install.
+RUN dir="/opt/dsh/native/system/packages/linux-$(node -p process.arch)/bin" \
+ && mkdir -p "$dir" \
+ && gcc -std=c11 -Os -Wall -Wextra -Werror -static -s -o "$dir/landlock-run" \
+      /opt/dsh/native/system/packages/entry/src/main.c \
+ && test -x "$dir/landlock-run"
 
 # --- Toolchains and language servers for coding workspaces -----------------
 # Built from `base`, not from the DSH image, so a DSH or platform change does
