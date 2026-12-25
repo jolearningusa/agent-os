@@ -183,7 +183,11 @@ COPY --chmod=0644 docker/platform/discover.patch.yml /usr/local/lib/platform/dis
 COPY --chmod=0644 docker/platform/memory.mcp.json /usr/local/lib/platform/memory.mcp.json
 COPY --chmod=0755 docker/platform/agent-os-memory /usr/local/bin/agent-os-memory
 
+# DSH_DIRECTORY_PICKER_ROOT: the sidebar's new/open folder dialog starts here
+# and cannot leave it (patch 0006). Only /workspace and DSH_HOME are mounted;
+# a folder made elsewhere is lost when the container is replaced.
 ENV DSH_HOME=/data/dsh-home \
+    DSH_DIRECTORY_PICKER_ROOT=/workspace \
     DSH_PORT=3080
 EXPOSE 3080
 WORKDIR /workspace

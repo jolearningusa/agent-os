@@ -91,6 +91,29 @@ A new person's home gets a `storages/workspace.json` with one workspace,
 persistent folder (the old shared DSH's only workspace was `/home/node`, which
 a container restart wipes).
 
+#### Where workspaces live
+
+`/workspace` is the project home: every workspace is a folder in it (or
+`/workspace` itself for older accounts). Chats and settings stay in
+`/data/dsh-home`. Those two mounts are the only writable places that outlive
+the container, and userd removes the container on an idle stop, a deploy or
+a settings change. DSH's own new/open folder dialog started in the account's
+home directory (`/home/node`), so a workspace made there kept its sidebar
+entry but lost its folder, and every turn failed with
+`working-directory: directory does not exist` (seen 2026-12-24).
+
+The image therefore sets `DSH_DIRECTORY_PICKER_ROOT=/workspace`, read by
+`docker/dsh/patches/0006-agent-cloud-workspace-root.patch`. The dialog opens
+in `/workspace`, lists the folders already there, and refuses to list or
+create anything outside it, including through a symlink. This keeps people
+out of folders that are not saved; it is not a security boundary, because
+the agent's own shell still reaches the whole container. Workspaces already
+registered outside `/workspace` are not moved.
+
+![The dialog opens in /workspace and lists its folders](img/workspace-folder-after.png)
+
+![A path outside /workspace is refused](img/workspace-folder-refused.png)
+
 Idle: every 30 s, userd stops a container when there has been no gate
 activity **and** no write under the person's home for `USERD_IDLE_MINUTES`
 (30). The same pass rejoins the gate and the proxy to every running person's
@@ -207,6 +230,8 @@ DSH.
 - AC-10: A running person's container created with other `DSH_PUBLIC_URL`
   or `DSH_TRUSTED_HOSTS` than userd's current ones is replaced on that
   person's next visit (state `starting`), and its home is kept.
+- AC-11: The sidebar's new/open folder dialog opens in `/workspace`, shows
+  the folders there, creates new ones there, and refuses any path outside it.
 
 ## Verification
 
