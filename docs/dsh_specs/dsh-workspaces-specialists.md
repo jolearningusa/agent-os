@@ -639,7 +639,13 @@ how the platform uses it.
 - **Admin identity (2026-12-19):** `userd` reads
   `<PLATFORM_USERS_DIR>/admins.json` on each lookup. The file is a JSON
   array of emails. A missing or unreadable file means nobody is an admin.
-  Emails are lowercased. `POST /whois` also returns `admin` (boolean) and,
+  Emails are lowercased.
+  **Users-page admins (2026-12-25):** people whose role is `admin` on
+  `/m/admin/users` are catalog admins too, so nobody edits a file on the
+  server. The gate sends `platform_admin: true` to `POST /whois` when authd
+  gave it that role; `userd` treats it like a line in `admins.json`. A role
+  taken away there stops working here within about a minute.
+  `POST /whois` also returns `admin` (boolean) and,
   when `admin` is true, `admin_teams` (every team slug in `teams.json`).
   The gate sends `X-Agent-OS-Role: admin` only when `whois` says the
   signed-in person is an admin. The browser never chooses the role. The
@@ -660,13 +666,30 @@ how the platform uses it.
     revisions from `GET /teams/{team}/plugins` get an Approve form that
     posts `POST /teams/{team}/plugins/{name}/approve {version}`.
   - **Install requests:** every signed-in person sees `GET /requests`
-    (own rows). An admin sees every row. There is no deny route; an
-    admin fulfills a request by installing the pinned source plugin.
+    (own rows). An admin sees every row. Waiting rows
+    come first and carry **Approve** and **Deny** (optional reason, at most
+    500 characters) for an admin only (2026-12-25).
+    - Approve posts `POST /requests/{id}/approve`. When catalogd answers
+      `confirmation required`, the page shows the hooks and MCP servers, and
+      the second post carries the same commit with `confirm_hooks=1`, so the
+      admin installs what they reviewed.
+    - Deny posts `POST /requests/{id}/deny`. The requester sees Denied and
+      the reason, and may request the item again.
+    - An approved plugin is opt-in: the row says to choose it in a workspace.
+    - A refusal (already decided, name taken, nothing to install, no longer
+      listed, download failed) is shown in plain words; the request keeps
+      its state.
   Admin posts are same-origin, names are kebab-case, and the body limit
   is 64 KB. Catalog text is HTML-escaped. Source refresh and install
   may take up to 60 seconds.
 
   ![Admin catalog page with sources, updates, approve, and install requests](img/catalog-admin.png)
+
+  ![Admin view of waiting requests with Approve and Deny](img/catalog-approve-waiting.png)
+
+  ![Review of the MCP server before an approved plugin installs](img/catalog-approve-review.png)
+
+  ![The requester sees Installed, and Denied with the reason](img/catalog-approve-result.png)
 
   ![Member catalog page showing only that person's install request](img/catalog-requests-member.png)
 

@@ -5,8 +5,8 @@ import { start } from './gate.mjs'
 
 export const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 
-/** Fake authd: a Tailscale login is the email, except deny list (default eve). */
-export async function fakeAuthd({ deny = ['eve-test@example.com'] } = {}) {
+/** Fake authd: a Tailscale login is the email, except deny list (default eve); `admins` get the admin role. */
+export async function fakeAuthd({ deny = ['eve-test@example.com'], admins = [] } = {}) {
   const server = http.createServer(async (req, res) => {
     let body = ''
     for await (const c of req) body += c
@@ -18,7 +18,7 @@ export async function fakeAuthd({ deny = ['eve-test@example.com'] } = {}) {
         return res.end('{"error":"not_invited"}')
       }
       return res.end(JSON.stringify({
-        user_id: 'uaaaaaaaaaaaa', email: login, role: 'member', display_name: login,
+        user_id: 'uaaaaaaaaaaaa', email: login, role: admins.includes(login) ? 'admin' : 'member', display_name: login,
       }))
     }
     res.statusCode = 404

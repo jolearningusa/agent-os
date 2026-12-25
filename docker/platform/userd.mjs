@@ -1064,13 +1064,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return icon ?? { error: 'not_found' }
   }
 
-  /** The person's id, or null when they never opened Agent Cloud. Read-only. */
-  function whois(email) {
+  /** The person's id, or null when they never opened Agent Cloud. Read-only.
+   *  `platformAdmin` is the gate's word that authd (the Users page) lists them as admin. */
+  function whois(email, platformAdmin = false) {
     email = String(email ?? '').trim().toLowerCase()
     if (!email.includes('@')) return { error: 'bad_request' }
     if (cfg.allowedEmails.length > 0 && !cfg.allowedEmails.includes(email)) return { error: 'not_invited' }
     const teams = readTeams(cfg.usersDir)
-    const admin = isAdmin(email, readAdmins(cfg.usersDir))
+    const admin = platformAdmin || isAdmin(email, readAdmins(cfg.usersDir))
     return {
       id: registry.idFor(email) ?? null,
       ...teamsFor(email, teams),
@@ -1278,7 +1279,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         // The person's id for the gate's catalog page. Never starts a
         // container and never registers anyone.
         const body = JSON.parse((await readBody(req)) || '{}')
-        const out = whois(body.email)
+        const out = whois(body.email, body.platform_admin === true)
         return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
       }
       if (url.pathname.startsWith('/github-app')) {

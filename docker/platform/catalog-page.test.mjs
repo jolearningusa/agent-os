@@ -122,6 +122,11 @@ test('userd /whois returns admin and every team slug from admins.json', async ()
     id: u.registry.idFor('alice-test@example.com'), teams: ['research'], maintainer_teams: ['research'],
     admin: false, admin_teams: [],
   })
+  const role = async (value) => (await (await fetch(`http://127.0.0.1:${port}/whois`, {
+    method: 'POST', body: JSON.stringify({ email: 'alice-test@example.com', platform_admin: value }), headers: { authorization: 'Bearer t' },
+  })).json())
+  assert.deepEqual([(await role(true)).admin, (await role(true)).admin_teams], [true, ['ops', 'research']], 'a Users-page admin is a catalog admin')
+  assert.equal((await role('yes')).admin, false)
 })
 
 // ---- page pieces ----------------------------------------------------------------
@@ -283,6 +288,25 @@ async function rig() {
       const admin = req.headers['x-agent-os-role'] === 'admin'
       const rows = admin ? state.requests : state.requests.filter((row) => row.requested_by === req.headers['x-agent-os-user'])
       return res.end(JSON.stringify({ requests: rows }))
+    }
+    const decide = req.url.match(/^\/requests\/([^/]+)\/(approve|deny)$/)
+    if (decide && req.method === 'POST') {
+      const fail = (status, error, more = {}) => { res.statusCode = status; res.end(JSON.stringify({ error, ...more })) }
+      if (req.headers['x-agent-os-role'] !== 'admin') return fail(403, 'forbidden')
+      const row = state.requests.find((r) => r.id === decide[1])
+      if (!row) return fail(404, 'request not found')
+      if (row.status !== 'pending') return fail(409, 'request already decided')
+      const sent = JSON.parse(body)
+      if (decide[2] === 'deny') {
+        Object.assign(row, { status: 'denied', decision_reason: sent.reason })
+        return res.end(JSON.stringify(row))
+      }
+      if (row.refuse) return fail(...row.refuse)
+      if (sent.confirm_hooks !== true) {
+        return fail(409, 'confirmation required', { commit: 'd'.repeat(40), mcp: { github: { url: 'https://mcp.example.com/<x>' } } })
+      }
+      row.status = 'installed'
+      return res.end(JSON.stringify({ name: 'github', commit: sent.commit }))
     }
     if (req.headers['x-agent-os-role'] !== 'admin' && (req.url === '/sources' || req.url.startsWith('/sources/') || req.url === '/updates' || req.url.startsWith('/plugins/'))) {
       res.statusCode = 403
@@ -614,6 +638,89 @@ test('an admin can manage sources, updates, approve, and see every install reque
     action: 'approve', team: 'research', name: 'hooks-skill', version: '1',
   })).status, 303)
   assert.equal(state.plugins.find((p) => p.name === 'hooks-skill').lifecycle, 'installed')
+})
+
+test('an admin approves a request after reviewing its MCP servers, and denies another with a reason', async () => {
+  const { get, post, state, catalogdAsked } = await rig()
+  state.requests.push(
+    { id: 'req-1-1', entry_id: 'plugin/x/old', status: 'installed', requested_by: 'uaaaaaaaaaaaa' },
+    { id: 'req-1-2', entry_id: 'plugin/x/github', status: 'pending', requested_by: 'uaaaaaaaaaaaa' },
+    { id: 'req-1-3', entry_id: 'plugin/x/other', status: 'pending', requested_by: 'uaaaaaaaaaaaa' },
+  )
+  const admin = 'admin-test@example.com'
+  const page = await (await get(admin)).text()
+  assert.equal(page.match(/value="approve-request"/g).length, 2, 'only waiting requests can be decided')
+  assert.ok(page.indexOf('plugin/x/github') < page.indexOf('plugin/x/old'), 'waiting requests come first')
+
+  const review = await post(admin, { action: 'approve-request', request: 'req-1-2' }, undefined, '?embed=1')
+  assert.equal(review.status, 200)
+  const html = await review.text()
+  assert.match(html, /mcp\.example\.com\/&#60;x&#62;/)
+  assert.match(html, new RegExp(`name="request" value="req-1-2"><input type="hidden" name="commit" value="${'d'.repeat(40)}"`))
+  assert.equal(state.requests[1].status, 'pending', 'nothing installs before the review')
+  const done = await post(admin, { action: 'approve-request', request: 'req-1-2', commit: 'd'.repeat(40), confirm_hooks: '1' }, undefined, '?embed=1')
+  assert.deepEqual([done.status, done.headers.get('location')], [303, '/m/catalog?embed=1#requests'])
+  assert.deepEqual(JSON.parse(catalogdAsked.at(-1).body), { commit: 'd'.repeat(40), confirm_hooks: true })
+
+  assert.equal((await post(admin, { action: 'deny-request', request: 'req-1-3', reason: 'Use <ours>' })).status, 303)
+  const member = await (await get('alice-test@example.com')).text()
+  assert.match(member, /Reason: Use &#60;ours&#62;/)
+  assert.match(member, /Choose it in a workspace/)
+  assert.doesNotMatch(member, /approve-request|deny-request/)
+})
+
+test('approve and deny refuse non-admins and bad input, and explain what catalogd refused', async () => {
+  const { post, state, catalogdAsked } = await rig()
+  const admin = 'admin-test@example.com'
+  const row = { id: 'req-9', entry_id: 'plugin/x/github', status: 'pending', requested_by: 'uaaaaaaaaaaaa' }
+  state.requests.push(row)
+  const before = catalogdAsked.length
+  for (const action of ['approve-request', 'deny-request']) {
+    assert.equal((await post('alice-test@example.com', { action, request: 'req-9' })).status, 403)
+    assert.equal((await post(admin, { action, request: 'req-9' }, { 'sec-fetch-site': 'cross-site' })).status, 403)
+    assert.equal((await post(admin, { action, request: '../sources' })).status, 400)
+  }
+  assert.equal((await post(admin, { action: 'approve-request', request: 'req-9', commit: 'main' })).status, 400)
+  assert.equal((await post(admin, { action: 'deny-request', request: 'req-9', reason: 'x'.repeat(501) })).status, 400)
+  assert.equal(catalogdAsked.length, before, 'nothing reached catalogd')
+  for (const [status, error, text] of [
+    [422, 'not installable', /no plugin or skill files/],
+    [409, 'name already installed', /already installed from another source/],
+    [404, 'catalog entry not found', /no longer lists/],
+    [400, 'unpack failed', /not valid/],
+    [503, 'fetch failed', /still waiting/],
+  ]) {
+    row.refuse = [status, error]
+    const res = await post(admin, { action: 'approve-request', request: 'req-9' })
+    assert.equal(res.status, status)
+    assert.match(await res.text(), text)
+  }
+  assert.match(await (await post(admin, { action: 'deny-request', request: 'req-404' })).text(), /no longer exists/)
+  row.status = 'denied'
+  assert.match(await (await post(admin, { action: 'approve-request', request: 'req-9' })).text(), /already approved or denied/)
+})
+
+test('a Users-page admin gets the admin catalog without an admins.json line; a member does not', async () => {
+  const usersDir = mkdtempSync(join(tmpdir(), 'userd-role-'))
+  const { u } = userd({ usersDir })
+  u.registry.create('boss-test@example.com')
+  u.registry.create('alice-test@example.com')
+  const roles = []
+  const fakeCatalogd = http.createServer((req, res) => {
+    if (req.url === '/requests') roles.push(req.headers['x-agent-os-role'])
+    res.end('{}')
+  })
+  const [userdPort, catalogdPort] = await Promise.all([u.server, fakeCatalogd].map(listen))
+  const { port, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: 1, authd: { admins: ['boss-test@example.com'] },
+    userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+    catalogdUrl: `http://127.0.0.1:${catalogdPort}`, catalogdToken: 'cat-token',
+  })
+  closers.push(() => { close(); u.server.close(); fakeCatalogd.close() })
+  for (const email of ['boss-test@example.com', 'alice-test@example.com']) {
+    assert.equal((await fetch(`http://127.0.0.1:${port}/m/catalog`, { headers: loginHeaders(email, { accept: 'text/html' }) })).status, 200)
+  }
+  assert.deepEqual(roles, ['admin', 'user'])
 })
 
 test('a non-admin cannot run admin catalog actions, and sees only their own requests', async () => {
