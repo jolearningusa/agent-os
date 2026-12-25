@@ -73,12 +73,22 @@ else
   warn "$skills_path is not in the repo; the catalog has no skills"
 fi
 
+# Skills an admin installed on /m/catalog are not in the repo; keep them.
+py="${CATALOG_PYTHON:-python3}"
+installed_skills=""
+if [ -f "$dir/sources.json" ]; then
+  installed_skills="$("$py" "$script_dir/unpack_plugins.py" "$dir/repo" "$dir" --installed-skills)" \
+    || die "cannot read what admins installed ($dir/sources.json); keeping the current skills and plugins"
+fi
+
 # Refresh skills/ in place: remove what is gone, then copy each loose skill.
 for old in "$dir"/skills/* "$dir"/skills/.[!.]*; do
   [ -e "$old" ] || continue
+  grep -qxF -- "$(basename "$old")" <<<"$installed_skills" && continue
   rm -rf "$old"
 done
 for name in ${valid[@]+"${valid[@]}"}; do
+  rm -rf "$dir/skills/$name"  # a repo skill wins over an installed one
   cp -R "$skills_path/$name" "$dir/skills/$name"
   rm -rf "$dir/skills/$name/logs"  # run logs of the skill, not instructions
 done
@@ -87,7 +97,6 @@ done
 # plugins/, skills/ and plugins.patch.yml (pure YAML, no !!js).
 plugin_summary=""
 if [ -f "$script_dir/unpack_plugins.py" ]; then
-  py="${CATALOG_PYTHON:-python3}"
   if command -v "$py" >/dev/null 2>&1; then
     plugin_summary="$("$py" "$script_dir/unpack_plugins.py" "$dir/repo" "$dir")"
   else

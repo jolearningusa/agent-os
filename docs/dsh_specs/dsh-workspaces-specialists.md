@@ -249,6 +249,14 @@ live, `~/agent-os-staging-data/catalog/` staging), filled by
   plugins.patch.yml  generated Cordis --patch overlay for unpacked MCP servers, hooks and agent presets (present only when non-empty)
 ```
 
+A deploy keeps what admins installed on `/m/catalog` (user decision
+2026-12-25; before, each deploy removed those plugins while the page still
+listed them as installed). `catalogd` records installs in
+`<data>/catalog/sources.json` and `installed.json`; the fetch and the unpacker
+read both, leave those plugin and skill folders in place, and keep an opt-in
+plugin opt-in. A plugin or skill of the same name in the repo wins. If either
+file is damaged, the fetch stops and the current skills and plugins stay.
+
 Only folders DSH accepts are copied: a kebab-case name, a `SKILL.md`, and the
 same `name:` in its front matter. `README.md` and `_template` are left out.
 Plugins under `repo/catalog/plugins/<name>/` must carry either
