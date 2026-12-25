@@ -12,7 +12,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   adminClient, clientIp, createAuthRateLimiter, dshCookieName, headerName, isAuthRateLimitedPath,
-  isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start, usersPage,
+  isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start, userdRouter, usersPage,
 } from './gate.mjs'
 
 const SESSION_COOKIE = '__Host-agentos_session'
@@ -478,4 +478,29 @@ test('G5: admin page enforces role, CSRF and passes the signed-in actor through'
     g.close()
     authd.close()
   }
+})
+
+test('userd router exposes the image choice and the gate forwards set/clear', async () => {
+  const calls = []
+  const reply = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  const router = userdRouter({ userdUrl: 'http://userd', userdToken: 't' }, async (url, init) => {
+    calls.push({ url, method: init.method, body: init.body })
+    if (url.endsWith('/users/uabc123/image') && init.method === 'GET') {
+      return reply({ image: 'agent-os-dsh-dev:local', chosen: null, default: 'agent-os-dsh:local', coding: 'agent-os-dsh-dev:local' })
+    }
+    if (url.endsWith('/users/uabc123/image') && init.method === 'POST') {
+      return reply(init.body === '{}' ? { image: 'agent-os-dsh:local', chosen: null } : { image: 'my-dsh:1', chosen: 'my-dsh:1' })
+    }
+    return reply({})
+  })
+
+  const choice = await router.imageChoice('uabc123')
+  assert.equal(choice.coding, 'agent-os-dsh-dev:local')
+  const set = await router.setUserImage('uabc123', 'my-dsh:1')
+  assert.equal(set.json.chosen, 'my-dsh:1')
+  const cleared = await router.setUserImage('uabc123')
+  assert.equal(cleared.json.chosen, null)
+  const posts = calls.filter((c) => c.method === 'POST')
+  assert.deepEqual(JSON.parse(posts[0].body), { image: 'my-dsh:1' })
+  assert.deepEqual(JSON.parse(posts[1].body), {})
 })

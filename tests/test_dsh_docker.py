@@ -611,10 +611,38 @@ class DshCodingWorkspaceCw4Test(unittest.TestCase):
             self.assertIn("f1656fda634efd682088c93f0fed37f9ce3f3ce7", blob)
         else:
             self.assertIn("@jolearningusa/dsh-github-app", names)
+class DshByocContractTest(unittest.TestCase):
+    """The DSH images carry the BYOC custom-image contract (dsh-byoc.md)."""
 
+    def setUp(self):
+        self.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+        self.compose = COMPOSE.read_text(encoding="utf-8")
+        self.shared = self.dockerfile[self.dockerfile.index("FROM ${DSH_VARIANT}-image"):]
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_image_labels_the_contract_and_title(self):
+        self.assertRegex(self.dockerfile, r"(?m)^ARG DSH_CONTRACT_VERSION=1$")
+        self.assertRegex(self.dockerfile, r"(?m)^ARG DSH_VERSION=\S+$")
+        self.assertRegex(self.dockerfile, r'(?m)^ARG DSH_IMAGE_TITLE="Agent OS DSH"$')
+        self.assertIn('org.opencontainers.image.title="${DSH_IMAGE_TITLE}"', self.shared)
+        self.assertIn('io.agent-os.dsh.contract-version="${DSH_CONTRACT_VERSION}"', self.shared)
+        self.assertIn('io.agent-os.dsh.version="${DSH_VERSION}"', self.shared)
+
+    def test_build_fails_when_the_version_label_drifts(self):
+        self.assertIn("require('/opt/dsh/package.json').version", self.shared)
+        self.assertIn('= "${DSH_VERSION}"', self.shared)
+
+    def test_userd_reads_the_minimum_contract_version(self):
+        userd = re.search(r"(?ms)^  userd:\n(.*?)(?=^  [a-z-]+:\n|^\S)", self.compose).group(1)
+        self.assertIn("BYOC_MIN_CONTRACT_VERSION: ${BYOC_MIN_CONTRACT_VERSION:-1}", userd)
+
+    def test_both_variants_keep_the_contract_and_the_dev_one_renames_itself(self):
+        # One Dockerfile, two images: the labels sit after the variant FROM, so
+        # both the slim and the coding image get the same contract labels.
+        self.assertIn('LABEL org.opencontainers.image.title="${DSH_IMAGE_TITLE}"', self.shared)
+        self.assertNotIn("io.agent-os.dsh.contract-version", self.dockerfile[:self.dockerfile.index("FROM ${DSH_VARIANT}-image")])
+        dsh_dev = re.search(r"(?ms)^  dsh-dev:\n(.*?)(?=^  [a-z-]+:\n|^\S)", self.compose).group(1)
+        self.assertIn("DSH_VARIANT: dev", dsh_dev)
+        self.assertIn("DSH_IMAGE_TITLE: Agent OS DSH (coding)", dsh_dev)
 
 
 class DshCodingWorkspaceCw2Test(unittest.TestCase):

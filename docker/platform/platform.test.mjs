@@ -13,7 +13,7 @@ import { dshCookieName } from '../access-gate/gate.mjs'
 import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { collectUsage, createModelProxy, usageScanner } from './model-proxy.mjs'
 import { modelToken, userFromModelToken } from './tokens.mjs'
-import { browserSecret, createUserd, newUserId } from './userd.mjs'
+import { browserSecret, createUserd, imageReference, newUserId } from './userd.mjs'
 
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 const closers = []
@@ -433,6 +433,167 @@ test('model proxy swaps tokens for the real key, routes Ollama, counts usage', a
   assert.ok(!readFileSync(usageFile, 'utf8').includes('messages'), 'no request content stored')
 })
 
+// ---- BYOC: custom images and node hosts (docs/dsh_specs/dsh-byoc.md, BY1) ----
+
+test('imageReference takes a validated image name and rejects whitespace, control characters and argument prefixes', () => {
+  for (const ok of ['ghcr.io/me/my-dsh:2026-12', 'registry.example:5000/team/dsh@sha256:abc123', 'my-dsh:latest', 'agent-os-dsh:local']) {
+    assert.deepEqual(imageReference(ok), { image: ok })
+  }
+  for (const bad of ['', '   ', 'my dsh', 'ghcr.io/me/dsh ', ' my-dsh', 'my-dsh\n--privileged', '-my-dsh', '--rm', 'my-dsh;rm -rf /', 'my$image', null, undefined, 'x'.repeat(513)]) {
+    assert.ok(imageReference(bad).error, `rejected: ${JSON.stringify(bad)}`)
+  }
+  assert.equal(imageReference(undefined).error, 'image_required')
+  assert.equal(imageReference('bad image').error, 'bad_image_reference')
+  assert.equal(imageReference('bad\nimage').error, 'bad_image_reference')
+})
+
+test('a node host reports ready, offline and needs_upgrade from the node state; no platform container is ever created', async () => {
+  const { userd, docker, settle } = userdFixture()
+  const registered = userd.registerNode('alice-test@example.com', { id: 'n_abcdefgh1234', name: 'alice-pc', host: 'alice.example', contract_version: 1 })
+  assert.equal(registered.node.state, 'offline', 'a node is offline until it connects')
+  const { id } = registered
+  // The node comes online: /ensure answers ready with the node id as its host.
+  assert.deepEqual(await userd.ensure('alice-test@example.com'), { id, state: 'offline', host: 'n_abcdefgh1234', image: null, node: true, contract_version: 1 })
+  userd.reportNode('n_abcdefgh1234', { online: true })
+  assert.deepEqual(await userd.ensure('alice-test@example.com'), { id, state: 'ready', host: 'n_abcdefgh1234', image: null, node: true, contract_version: 1 })
+  // A node below the platform minimum is refused, and still is not replaced.
+  userd.reportNode('n_abcdefgh1234', { contract_version: 0 })
+  assert.deepEqual(await userd.ensure('alice-test@example.com'), { id, state: 'needs_upgrade', host: 'n_abcdefgh1234', image: null, node: true, contract_version: 0 })
+  // Missing or malformed contract metadata is below every minimum, 0 included.
+  for (const missing of [undefined, null, '', 'v1', -1, 1.5, 'abc']) {
+    userd.reportNode('n_abcdefgh1234', { contract_version: missing })
+    assert.equal((await userd.ensure('alice-test@example.com')).state, 'needs_upgrade', `missing/contract ${JSON.stringify(missing)}`)
+  }
+  // A node that is offline is offline, not needs_upgrade.
+  userd.reportNode('n_abcdefgh1234', { contract_version: 1, online: false })
+  assert.equal((await userd.ensure('alice-test@example.com')).state, 'offline')
+  // A revoked node is offline even if it reports itself online.
+  assert.equal(userd.revokeNode('n_abcdefgh1234').node.state, 'offline')
+  userd.reportNode('n_abcdefgh1234', { online: true })
+  assert.equal((await userd.ensure('alice-test@example.com')).state, 'offline')
+  assert.equal(userd.nodesOf('alice-test@example.com').nodes[0].state, 'offline', 'the devices page shows a revoked node as offline')
+  // Nothing above created a container, a network, or a platform start job.
+  assert.equal(docker.containers.size, 0, 'no platform container for a node host')
+  assert.equal(docker.networks.size, 0, 'no platform network for a node host')
+  await settle()
+  assert.equal(docker.containers.size, 0)
+})
+
+test('a node host at capacity still reports its own state: the platform limit does not apply', async () => {
+  const { userd, docker } = userdFixture({ maxRunning: 0 })
+  userd.registerNode('alice-test@example.com', { id: 'n_abcdefgh1234', contract_version: 1 })
+  userd.reportNode('n_abcdefgh1234', { online: true })
+  assert.equal((await userd.ensure('alice-test@example.com')).state, 'ready')
+  assert.equal(docker.containers.size, 0)
+})
+
+test('BYOC_MIN_CONTRACT_VERSION sets the floor; 0 disables it deliberately', async () => {
+  const atFloor = userdFixture({ byocMinContractVersion: 2 })
+  const { id } = atFloor.userd.registerNode('alice-test@example.com', { id: 'n_abcdefgh1234', contract_version: 1 })
+  atFloor.userd.reportNode('n_abcdefgh1234', { online: true })
+  assert.deepEqual(await atFloor.userd.ensure('alice-test@example.com'), { id, state: 'needs_upgrade', host: 'n_abcdefgh1234', image: null, node: true, contract_version: 1 })
+  atFloor.userd.reportNode('n_abcdefgh1234', { contract_version: 2 })
+  assert.equal((await atFloor.userd.ensure('alice-test@example.com')).state, 'ready')
+  atFloor.userd.reportNode('n_abcdefgh1234', { contract_version: 3 })
+  assert.equal((await atFloor.userd.ensure('alice-test@example.com')).state, 'ready', 'a newer contract than the minimum runs')
+
+  const floorOff = userdFixture({ byocMinContractVersion: 0 })
+  const off = floorOff.userd.registerNode('alice-test@example.com', { id: 'n_abcdefgh1234', contract_version: 0 })
+  floorOff.userd.reportNode('n_abcdefgh1234', { online: true })
+  assert.equal((await floorOff.userd.ensure('alice-test@example.com')).state, 'ready')
+  // Even with the floor off, an image that reports nothing is not runnable.
+  floorOff.userd.reportNode('n_abcdefgh1234', { contract_version: undefined })
+  assert.equal((await floorOff.userd.ensure('alice-test@example.com')).state, 'needs_upgrade')
+  assert.equal(off.id, floorOff.userd.findNode('n_abcdefgh1234').owner_user_id)
+})
+
+test('the owner sets the node image reference; it is stored as given and never replaced by the platform', async () => {
+  const { userd, docker } = userdFixture()
+  const { id } = userd.registerNode('alice-test@example.com', { id: 'n_abc12345678', name: 'alice-pc', contract_version: 1 })
+  assert.equal((await userd.setNodeImage('alice-test@example.com', 'n_abc12345678', 'ghcr.io/alice/dsh-cuda:2026-12')).node.image, 'ghcr.io/alice/dsh-cuda:2026-12')
+  userd.reportNode('n_abc12345678', { online: true })
+  // /ensure reports the person's image; it does not fall back to USERD_IMAGE or USERD_IMAGE_DEV.
+  const out = await userd.ensure('alice-test@example.com')
+  assert.equal(out.image, 'ghcr.io/alice/dsh-cuda:2026-12')
+  assert.equal(out.node, true)
+  assert.equal(userd.findNode('n_abc12345678').image, 'ghcr.io/alice/dsh-cuda:2026-12', 'stored value unchanged')
+  assert.equal(docker.containers.size, 0)
+  // The node's host in /ensure is its node id, never a container name.
+  assert.equal(out.host, 'n_abc12345678')
+  assert.equal(out.id, id)
+})
+
+test('nodes are owner-scoped: another person cannot list or change them', async () => {
+  const { userd, settle } = userdFixture()
+  const { id: alice } = userd.registerNode('alice-test@example.com', { id: 'n_abcdefgh1234', name: 'alice-pc', contract_version: 1 })
+  const listed = userd.nodesOf('alice-test@example.com')
+  assert.equal(listed.id, alice)
+  assert.deepEqual(listed.nodes.map((n) => [n.id, n.name, n.state]), [['n_abcdefgh1234', 'alice-pc', 'offline']])
+  // Bob sees none of Alice's nodes and cannot change them.
+  assert.deepEqual(userd.nodesOf('bob-test@example.com').nodes, [])
+  assert.equal(userd.setNodeImage('bob-test@example.com', 'n_abcdefgh1234', 'ghcr.io/bob/x:1').error, 'not_found')
+  assert.equal(userd.findNode('n_abcdefgh1234').image, null)
+  // One host per person: a second node is refused.
+  assert.equal(userd.registerNode('alice-test@example.com', { id: 'n_zzzzzzzz9999' }).error, 'node_exists')
+  // Unknown node id, bad ids and bad inputs are refused; nothing is half-written.
+  assert.equal(userd.setNodeImage('alice-test@example.com', 'n_doesnotexist', 'ghcr.io/x/y:1').error, 'not_found')
+  assert.equal(userd.registerNode('alice-test@example.com', { id: 'not a node' }).error, 'bad_node_id')
+  assert.equal(userd.setNodeImage('alice-test@example.com', 'n_abcdefgh1234', 'bad image').error, 'bad_image_reference')
+  assert.equal(userd.findNode('n_abcdefgh1234').image, null)
+  assert.equal(userd.nodesOf('not-an-email').error, 'bad_request')
+  // Bob's own node does not disturb Alice's host.
+  userd.registerNode('bob-test@example.com', { id: 'n_bobbbbbbbb' })
+  assert.equal((await userd.ensure('alice-test@example.com')).host, 'n_abcdefgh1234')
+  await settle()
+})
+
+test('the node HTTP API is bearer-protected and owner-scoped', async () => {
+  const { userd } = userdFixture()
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const call = (path, init = {}) => fetch(`http://127.0.0.1:${port}${path}`, { headers: { authorization: 'Bearer userd-token', 'content-type': 'application/json' }, ...init })
+  assert.equal((await fetch(`http://127.0.0.1:${port}/nodes?owner_email=alice-test@example.com`)).status, 401)
+  const reg = await call('/nodes', { method: 'POST', body: JSON.stringify({ owner_email: 'alice-test@example.com', id: 'n_abcdefgh1234', name: 'alice-pc' }) })
+  assert.equal(reg.status, 200)
+  assert.ok((await reg.json()).id)
+  assert.equal((await call('/nodes', { method: 'POST', body: JSON.stringify({ owner_email: 'alice-test@example.com', id: 'n_second00000' }) })).status, 409)
+  const listed = await call(`/nodes?owner_email=${encodeURIComponent('alice-test@example.com')}`)
+  assert.equal(listed.status, 200)
+  const body = await listed.json()
+  assert.deepEqual(body.nodes.map((n) => [n.id, n.state, n.image]), [['n_abcdefgh1234', 'offline', null]])
+  const ref = await call('/nodes/n_abcdefgh1234/image-reference', { method: 'POST', body: JSON.stringify({ owner_email: 'alice-test@example.com', image: 'ghcr.io/alice/dsh:1' }) })
+  assert.equal(ref.status, 200)
+  assert.equal((await ref.json()).node.image, 'ghcr.io/alice/dsh:1')
+  const bad = await call('/nodes/n_abcdefgh1234/image-reference', { method: 'POST', body: JSON.stringify({ owner_email: 'alice-test@example.com', image: 'bad image' }) })
+  assert.equal(bad.status, 400)
+  assert.equal((await bad.json()).error, 'bad_image_reference')
+  const other = await call('/nodes/n_abcdefgh1234/image-reference', { method: 'POST', body: JSON.stringify({ owner_email: 'bob-test@example.com', image: 'ghcr.io/bob/dsh:1' }) })
+  assert.equal(other.status, 404)
+  // The node list never carries another person's node.
+  assert.deepEqual((await (await call(`/nodes?owner_email=${encodeURIComponent('bob-test@example.com')}`)).json()).nodes, [])
+  // A node reports itself online; /ensure answers from that state and creates no container.
+  const reported = await call('/nodes/n_abcdefgh1234/report', { method: 'POST', body: JSON.stringify({ online: true, contract_version: 1 }) })
+  assert.equal(reported.status, 200)
+  const ensured = await call('/ensure', { method: 'POST', body: JSON.stringify({ email: 'alice-test@example.com' }) })
+  assert.equal(ensured.status, 200)
+  const ensuredBody = await ensured.json()
+  assert.equal(ensuredBody.state, 'ready')
+  assert.equal(ensuredBody.node, true)
+  assert.equal(ensuredBody.image, 'ghcr.io/alice/dsh:1')
+})
+
+test('a node host is not reaped and does not count as a platform container', async () => {
+  const { userd, docker } = userdFixture({ maxRunning: 1 })
+  userd.registerNode('alice-test@example.com', { id: 'n_abcdefgh1234', contract_version: 1 })
+  userd.reportNode('n_abcdefgh1234', { online: true })
+  assert.equal((await userd.ensure('alice-test@example.com')).state, 'ready')
+  // The platform has a free slot: the node host used none of it.
+  assert.deepEqual(await userd.runningUsers(), [])
+  assert.deepEqual(await userd.reap(Date.now() + 10 * 60 * 60000), [])
+  assert.equal(userd.findNode('n_abcdefgh1234').online, true, 'the reaper leaves the node alone')
+  assert.equal(docker.containers.size, 0)
+})
+
 // ---- gate in per-person mode ---------------------------------------------------
 
 test('gate routes each signed-in person to their own DSH and shows a starting page', async () => {
@@ -498,4 +659,58 @@ test('gate routes each signed-in person to their own DSH and shows a starting pa
   assert.equal(gone.status, 503)
   assert.match(gone.text, /Lost connection to your workspace/)
   assert.ok(!gone.text.includes('ENOTFOUND'))
+})
+
+test('gate refuses a Needs upgrade node host, shows the status page, and never routes to a container', async () => {
+  // No DSH is running: if the gate routed anywhere, this never answers and the test fails on the status code.
+  const dsh = http.createServer((req, res) => { res.writeHead(500); res.end('should not be reached') })
+  const dshPort = await listen(dsh)
+
+  const states = { 'alice-test@example.com': 'needs_upgrade', 'bob-test@example.com': 'offline' }
+  const ids = { 'alice-test@example.com': 'uaaaaaaaaaaaa', 'bob-test@example.com': 'ubbbbbbbbbbbb' }
+  const asks = []
+  const userd = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    asks.push({ url: req.url, body: body ? JSON.parse(body) : null })
+    if (req.url === '/ensure') {
+      const { email } = JSON.parse(body)
+      // A node host's /ensure answer: host is the node id, node: true.
+      return res.end(JSON.stringify({ id: ids[email], state: states[email], host: 'n_abcdefgh1234', image: 'ghcr.io/alice/dsh:1', node: true, contract_version: 0 }))
+    }
+    res.end('{}')
+  })
+  const userdPort = await listen(userd)
+
+  const { port: gatePort, close } = await startTailnetGate({
+    upstreamHost: 'unused', upstreamPort: dshPort, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't',
+    // Even if the gate looked for a container, this would map it to the echo server.
+    hostFor: () => '127.0.0.1',
+  })
+  closers.push(() => { close(); dsh.close(); userd.close() })
+  const get = (email, accept = 'text/html') => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: gatePort, path: '/api/x', headers: { host: 'agent.example', accept, ...loginHeaders(email) } }, (res) => {
+      let text = ''
+      res.on('data', (c) => { text += c })
+      res.on('end', () => resolve({ status: res.statusCode, text, headers: res.headers }))
+    }).on('error', reject)
+  })
+
+  const page = await get('alice-test@example.com')
+  assert.equal(page.status, 503, 'the gate refuses to route a node below the minimum')
+  assert.match(page.text, /<h1>Needs upgrade<\/h1>/)
+  assert.match(page.text, /does not replace it/)
+  assert.equal(page.headers['retry-after'], undefined, 'no auto-reload: the owner has to update the image')
+  const api = await get('alice-test@example.com', 'application/json')
+  assert.deepEqual(JSON.parse(api.text), { error: 'needs_upgrade' })
+
+  // Offline is its own, retrying page, never routed either.
+  const offline = await get('bob-test@example.com')
+  assert.equal(offline.status, 503)
+  assert.match(offline.text, /Your device is offline/)
+  assert.equal(offline.headers['retry-after'], '2')
+
+  // The gate asked /ensure (never /browser-secret) and never reached the upstream echo server.
+  assert.ok(asks.some((a) => a.url === '/ensure'))
+  assert.equal(asks.some((a) => a.url.includes('browser-secret')), false)
 })

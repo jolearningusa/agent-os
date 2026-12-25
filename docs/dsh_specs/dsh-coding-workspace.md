@@ -664,7 +664,11 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   are their own stage, without DSH in it, and the built DSH is copied on top,
   so a deploy does not reinstall them (changed 2026-12-24; before, the image
   was built on the slim image, which also meant it got the DSH of the
-  previous deploy). `deploy.sh --refresh-base` renews them. Contents:
+  previous deploy). `deploy.sh --refresh-base` renews them. Both variants
+  carry the BYOC custom-image contract labels from the final stage
+  (`io.agent-os.dsh.contract-version`, `io.agent-os.dsh.version`); the dev
+  variant sets its own title (`Agent OS DSH (coding)`) through
+  `DSH_IMAGE_TITLE`, inherited from the shared build args. Contents:
   apt `git gh ripgrep python3 python3-pip python3-venv build-essential cmake
   ninja-build gdb clangd`; `uv` via pip; `typescript-language-server`,
   `typescript`, `pyright` globally via npm; Rust stable via rustup in
@@ -682,10 +686,12 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
 - **Tests** (`docker/platform/coding.test.mjs`, `tests/test_dsh_docker.py`
   `DshCodingWorkspaceCw1Test`): manifest validation and round-trip, the
   rendered rows with and without servers, the plain-YAML output, the patch
-  file's life cycle, `userd` choosing `dsh-dev` only for coding people, and
-  the entrypoint passing the patch last only when the file exists. Building
-  the image and running the bundles in a container (AC-2, AC-3, AC-6 in a
-  live DSH) needs a build on a machine with Docker and is recorded in the PR.
+  file's life cycle, `userd` choosing `dsh-dev` only for coding people, the
+  per-person image choice (set, restart, clear, bad input, bearer protection),
+  and the entrypoint passing the patch last only when the file exists.
+  Building the image and running the bundles in a container (AC-2, AC-3, AC-6
+  in a live DSH) needs a build on a machine with Docker and is recorded in the
+  PR.
 
 ### Implementation: CW2 (forms and manifest, no clone yet)
 

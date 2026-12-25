@@ -16,9 +16,10 @@
 // come through the gate (the loopback port) still need DSH's token. No
 // dependencies beyond Node itself.
 import { createHash, createHmac } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
+import { fileURLToPath } from 'node:url'
 
 const env = (name, fallback) => {
   const value = process.env[name] ?? fallback
@@ -339,6 +340,8 @@ const PAGES = {
   upstream_unavailable: ['Lost connection to your workspace', 'Reconnecting…', true],
   catalog_unavailable: ['The catalog is unavailable', 'The catalog service is not answering. Try again in a minute. If it keeps happening, tell the admin.', false],
   no_workspace: ['Open Agent Cloud once first', 'Your catalog choices are kept with your workspace. Open Agent Cloud once, then come back to this page.', false],
+  needs_upgrade: ['Needs upgrade', 'Your device\'s DSH image is below the version this platform requires. Update the image on your device. The platform does not replace it for you.', false],
+  offline: ['Your device is offline', 'The computer that runs your Agent Cloud is not connected right now. Start it or check its connection, then try again.', true],
 }
 
 /** The page (HTML for a browser navigation, JSON otherwise) shown while a person's DSH is not ready. */
@@ -380,8 +383,10 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: hostFor(hit.id, hit.host), secret: hit.secret }
       const ensured = await call('POST', '/ensure', { email })
       if (ensured.json.error) return { state: ensured.json.error }
-      const { id, state, host } = ensured.json
-      if (state !== 'ready') return { state }
+      const { id, state, host, node } = ensured.json
+      // A node host never falls back to the platform's `dsh-<id>` container.
+      if (state !== 'ready') return { state, node: node === true }
+      if (node === true && !(typeof host === 'string' && /^n_[a-z0-9]{8,}$/.test(host))) return { state: 'offline', node: true }
       // DSH keeps its secret in the person's home, so it survives restarts.
       let secret = hit?.id === id ? hit.secret : undefined
       if (!secret) {
@@ -413,6 +418,14 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     },
     async updateWorkspace(email, fields) {
       return call('POST', '/workspaces/update', { email, ...fields })
+    },
+    /** The image the person's next platform start uses, and the images they can pick. */
+    async imageChoice(id) {
+      const got = await call('GET', `/users/${id}/image`)
+      return got.status === 200 ? got.json : null
+    },
+    async setUserImage(id, image) {
+      return call('POST', `/users/${id}/image`, image === undefined ? {} : { image })
     },
     async saveWorkspaceSkill(email, fields) {
       return call('POST', '/workspaces/skill', { email, ...fields })
@@ -573,10 +586,32 @@ const WORKSPACE_NOTICES = {
   'repo-removed': 'Repository removed from the workspace manifest.',
 }
 
-function workspacesPage(req, res, workspaces, notice = '') {
+/** The container image the next start uses; a person may pick their own or leave it automatic. */
+function imageBlock(image, self, embedField) {
+  if (!image) return ''
+  const chosen = image.chosen ?? ''
+  const effective = image.image ?? image.default
+  const value = chosen || effective || ''
+  const options = []
+  if (image.coding && image.coding !== image.default) {
+    options.push(`<option value="${escapeHtml(image.coding)}">${escapeHtml(image.coding)} (coding image)</option>`)
+  }
+  options.push(`<option value="${escapeHtml(image.default)}">${escapeHtml(image.default)} (default)</option>`)
+  const known = image.coding === value || image.default === value
+  return `<section class="card"><h2>Image</h2>
+<p class="sub">Your Agent Cloud starts from <code>${escapeHtml(effective)}</code>${chosen ? ' (your choice)' : ''}. A new image takes effect the next time it starts; a running one is left alone.</p>
+<p class="sub">The coding image adds toolchains and language servers for coding workspaces. Pick a custom image you built from the Agent OS DSH base image, or leave it automatic: coding workspaces get the coding image, everything else the default.</p>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="image">
+<label>Choose an image <select name="preset">${options.join('')}</select></label>
+<label>Or enter a custom image reference <input name="image" value="${escapeHtml(chosen && !known ? chosen : '')}" maxlength="512" placeholder="ghcr.io/you/agent-os-dsh-coding:1"></label>
+<button type="submit">Save image</button></form>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="image-auto"><button type="submit">Use automatic image</button></form></section>`
+}
+
+function workspacesPage(req, res, workspaces, notice = '', image = null) {
   if (!(req.headers.accept ?? '').includes('text/html')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-    res.end(JSON.stringify({ workspaces }) + '\n')
+    res.end(JSON.stringify(image ? { workspaces, image } : { workspaces }) + '\n')
     return
   }
   const embed = embedded(req)
@@ -685,6 +720,7 @@ button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;backgr
 <body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, default specialist, skills, plugins and tools are saved in each workspace. List <code>memory</code> under Tools to give this workspace layered notes.</p></div>
 ${manageNav(embed, '/m/workspaces')}</header>
 ${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
+${imageBlock(image, self, embedField)}
 ${cards}
 <form class="create" method="post" action="${self}">${embedField}<input type="hidden" name="action" value="create">
 <h2>Create a workspace</h2>
@@ -768,6 +804,17 @@ async function handleWorkspaces(req, res, email, router) {
         })
         if (got.json.error) return send(got.status === 404 ? 404 : 400, got.json.message || 'Could not save the repository.')
         done = action === 'repo-remove' ? 'repo-removed' : 'repo-added'
+      } else if (action === 'image' || action === 'image-auto') {
+        const who = await router.whois(email)
+        if (who.state !== 'ready' || !who.id) return send(409, 'Open Agent Cloud once first.')
+        const image = action === 'image-auto'
+          ? undefined
+          : ((form.get('image') ?? '').trim() || (form.get('preset') ?? '').trim())
+        const got = await router.setUserImage(who.id, image)
+        if (got.json.error) {
+          const messages = { image_required: 'Enter an image reference.' }
+          return send(got.status === 404 ? 404 : 400, messages[got.json.error] || 'That image reference is not valid.')
+        }
       } else if (action === 'update') {
         const id = form.get('id') ?? ''
         if (!WORKSPACE_ID.test(id)) return send(400, 'Bad request')
@@ -821,7 +868,11 @@ async function handleWorkspaces(req, res, email, router) {
   }
   if (list.state !== 'ready') return statusPage(req, res, list.state)
   const notice = WORKSPACE_NOTICES[new URL(req.url, 'http://gate').searchParams.get('notice')] ?? ''
-  return workspacesPage(req, res, list.workspaces, notice)
+  let image = null
+  if (list.id) {
+    try { image = await router.imageChoice(list.id) } catch { /* the page still works without the image card */ }
+  }
+  return workspacesPage(req, res, list.workspaces, notice, image)
 }
 
 function specialistsPage(req, res, specialists, workspaces = []) {
@@ -1901,4 +1952,4 @@ export function start(cfg = config()) {
   return server
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) start()
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) start()
