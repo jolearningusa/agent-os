@@ -654,3 +654,123 @@ test('DR10: the gate shows fixed text and 503 when userd cannot check the image 
     assert.equal(got.text.includes('not valid'), false)
   } finally { close(); userd.close() }
 })
+
+test('CW4a: /m/admin/github is admin-only, passes the actor, posts the manifest to GitHub, CSRF-safe', async () => {
+  const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
+  const GOOD = 'd'.repeat(43)
+  const authd = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      if (req.url === '/sessions/resolve') {
+        return res.end(JSON.stringify({ user_id: 'uaaaaaaaaaaaa', email: 'boss@example.com', role: authd.boss ? 'admin' : 'member', display_name: 'Boss' }))
+      }
+      if (req.url === '/admin/list') {
+        res.writeHead(authd.boss ? 200 : 403)
+        return res.end(JSON.stringify(authd.boss ? { users: [{ email: 'alice@example.com', role: 'member', status: 'active' }], domains: [] } : { error: 'not_admin' }))
+      }
+      res.writeHead(404); res.end('{}')
+    })
+  })
+  authd.boss = true
+  const userdCalls = []
+  let configured = false
+  const userd = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    const parsed = body ? JSON.parse(body) : {}
+    userdCalls.push({ method: req.method, path: req.url, body: parsed })
+    const send = (b, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)) }
+    const status = configured
+      ? { stack: 'agent-os', configured: true, app: { org: 'jolearningusa', app_id: 4242, slug: 'agent-os', client_id: 'Iv23liX', html_url: 'https://github.com/apps/agent-os', settings_url: 'https://github.com/organizations/jolearningusa/settings/apps/agent-os', advanced_url: 'https://github.com/organizations/jolearningusa/settings/apps/agent-os/advanced' }, device_flow: false, installations: [], ready: false, has_key: true, access: { mode: 'everyone', emails: [] } }
+      : { stack: 'agent-os', configured: false, public_url: 'https://agent.example', default_name: 'Agent OS', access: { mode: 'everyone', emails: [] } }
+    if (req.url === '/github-app') return send(status)
+    if (req.url === '/github-app/create') return send({ action: 'https://github.com/organizations/jolearningusa/settings/apps/new?state=s', manifest: '{"name":"Agent OS","x":"<\\"&>"}' })
+    if (req.url === '/github-app/created') return parsed.state === 'good' ? (configured = true, send(status)) : send({ error: 'bad_state' }, 403)
+    if (req.url === '/github-app/install') return send({ url: 'https://github.com/apps/agent-os/installations/new?state=s2' })
+    if (req.url === '/github-app/access') return send(status)
+    if (req.url === '/github-app/forget') return send(status)
+    return send({ error: 'not_found' }, 404)
+  })
+  const [authdPort, userdPort] = [await listen(authd), await listen(userd)]
+  const dir = mkdtempSync(join(tmpdir(), 'gate-gh-'))
+  writeFileSync(join(dir, 'creds.yaml'), credentialsYaml)
+  const g = start({
+    authMode: 'platform', listenPort: 0, tailnetPort: 0, upstreamHost: '127.0.0.1', upstreamPort: 9,
+    credentialsFile: join(dir, 'creds.yaml'), authdUrl: `http://127.0.0.1:${authdPort}`, authdToken: 'authd-token',
+    userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 'ut',
+  })
+  await Promise.all([new Promise((r) => g.once('listening', r)), new Promise((r) => g.tailnet.once('listening', r))])
+  const port = g.address().port
+  const call = (path, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, method,
+      headers: { host: 'agent.example', accept: 'text/html', cookie: `${SESSION_COOKIE}=${GOOD}`, ...headers } }, (res) => {
+      let data = ''
+      res.on('data', (c) => { data += c })
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }))
+    })
+    req.on('error', reject)
+    if (body) req.write(body)
+    req.end()
+  })
+  const post = { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://agent.example', 'sec-fetch-site': 'same-origin' }
+  try {
+    const page = await call('/m/admin/github')
+    assert.equal(page.status, 200)
+    assert.match(page.body, /Create GitHub App/)
+    assert.match(page.headers['content-security-policy'], /form-action 'self' https:\/\/github\.com/)
+
+    // Create: the gate passes the signed-in actor and renders a form that posts to GitHub.
+    const created = await call('/m/admin/github', { method: 'POST', headers: post, body: 'action=create&org=jolearningusa&name=Agent+OS' })
+    assert.equal(created.status, 200)
+    assert.match(created.body, /<form method="post" action="https:\/\/github\.com\/organizations\/jolearningusa\/settings\/apps\/new\?state=s">/)
+    assert.ok(created.body.includes('name="manifest" value="{&#34;name&#34;:&#34;Agent OS&#34;,&#34;x&#34;:&#34;&#60;\\&#34;&#38;&#62;&#34;}"'), 'manifest is escaped into the hidden field')
+    assert.deepEqual(userdCalls.find((c) => c.path === '/github-app/create').body, { actor: 'boss@example.com', org: 'jolearningusa', name: 'Agent OS' })
+
+    // CSRF: a cross-site POST never reaches userd.
+    const before = userdCalls.length
+    assert.equal((await call('/m/admin/github', { method: 'POST', headers: { ...post, origin: 'http://evil.example', 'sec-fetch-site': 'cross-site' }, body: 'action=forget&confirm=agent-os' })).status, 403)
+    assert.equal(userdCalls.length, before)
+
+    // GitHub's redirect: a bad state shows an error, a good one returns to the page.
+    const stale = await call('/m/admin/github/created?code=abcdefgh1&state=old')
+    assert.equal(stale.status, 403)
+    assert.match(stale.body, /stale or was started by someone else/)
+    const back = await call('/m/admin/github/created?code=abcdefgh1&state=good')
+    assert.equal(back.status, 303)
+    assert.equal(back.headers.location, '/m/admin/github?done=created')
+    assert.deepEqual(userdCalls.filter((c) => c.path === '/github-app/created').pop().body, { actor: 'boss@example.com', state: 'good', code: 'abcdefgh1' })
+
+    const ready = await call('/m/admin/github?done=created')
+    assert.match(ready.body, /Iv23liX/)
+    assert.match(ready.body, /Enable Device Flow/)
+    assert.match(ready.body, /alice@example\.com/)
+    assert.doesNotMatch(ready.body, /PRIVATE KEY/)
+
+    const install = await call('/m/admin/github', { method: 'POST', headers: post, body: 'action=install' })
+    assert.equal(install.status, 303)
+    assert.equal(install.headers.location, 'https://github.com/apps/agent-os/installations/new?state=s2')
+
+    const access = await call('/m/admin/github', { method: 'POST', headers: post, body: 'action=access&mode=listed&email=alice%40example.com' })
+    assert.equal(access.status, 303)
+    assert.deepEqual(userdCalls.filter((c) => c.path === '/github-app/access').pop().body, { actor: 'boss@example.com', mode: 'listed', emails: ['alice@example.com'] })
+
+    // Forget needs the App's name typed exactly.
+    const n = userdCalls.filter((c) => c.path === '/github-app/forget').length
+    assert.equal((await call('/m/admin/github', { method: 'POST', headers: post, body: 'action=forget&confirm=nope' })).status, 400)
+    assert.equal(userdCalls.filter((c) => c.path === '/github-app/forget').length, n)
+    assert.equal((await call('/m/admin/github', { method: 'POST', headers: post, body: 'action=forget&confirm=agent-os' })).status, 303)
+
+    // A member: authd refuses the admin list, so the page and its steps are refused.
+    authd.boss = false
+    const calls = userdCalls.length
+    assert.equal((await call('/m/admin/github?x=1')).status, 403)
+    assert.equal((await call('/m/admin/github', { method: 'POST', headers: post, body: 'action=create&org=x' })).status, 403)
+    assert.equal(userdCalls.length, calls)
+  } finally {
+    g.close()
+    g.tailnet.close()
+    authd.close()
+    userd.close()
+  }
+})

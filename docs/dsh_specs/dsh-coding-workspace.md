@@ -399,7 +399,7 @@ its state:
 |---|---|---|---|
 | 1. Create | **Create GitHub App** (org field, default `jolearningusa`; name field, default `Agent OS` for live, `Agent OS staging` for staging) | Browser POSTs the manifest to `https://github.com/organizations/<org>/settings/apps/new?state=<state>`; owner may rename (App names are unique on GitHub) and clicks **Create GitHub App** there; GitHub redirects to `redirect_url?code=…&state=…`; `userd` checks `state` and calls `POST https://api.github.com/app-manifests/{code}/conversions` | Response stored; page shows App name, App ID, Client ID and a link to the App |
 | 2. Device flow | **Open App settings** (`https://github.com/organizations/<org>/settings/apps/<slug>`), tick **Enable Device Flow**, Save, then **Check** | `userd` sends `POST https://github.com/login/device/code` with the Client ID: `device_flow_disabled` means not yet; a code means on (the code is dropped, never shown or polled) | Check succeeds |
-| 3. Install | **Install on repositories** (`https://github.com/apps/<slug>/installations/new`); owner picks repositories on GitHub | GitHub redirects to `setup_url?installation_id=…&setup_action=install`; `userd` confirms the installation belongs to this App (`GET /app/installations/{id}` with an App JWT) and lists its repositories with an installation token | At least one installation; page lists its account and repositories, with **Change repositories** linking to the installation's GitHub settings |
+| 3. Install | **Install on repositories** (`https://github.com/apps/<slug>/installations/new`); owner picks repositories on GitHub | GitHub redirects to `setup_url?installation_id=…&setup_action=install`; `userd` confirms the installation belongs to this App (`GET /app/installations/{id}` with an App JWT) and lists its repositories with an installation token. Our link carries a `state`; a return without one (an install changed on GitHub directly) only shows a note, and **Refresh from GitHub** re-reads every installation with the App JWT | At least one installation; page lists its account and repositories, with **Change repositories** going back through the install link |
 
 When all three are done, `userd` renders the stored Client ID into each
 person's `github-app` row on their next DSH start. Before that, coding
@@ -413,10 +413,11 @@ has a **People** card. Access is set per platform:
 - **Who:** **Everyone** (default) or **Only these people**, a checkbox list
   of authd users (email and name). Admins are not added automatically.
 - **Enforced by `userd`**, not by the browser: it renders the `github-app`
-  connection (and the `forge-github` row) only for people on the list. For
-  anyone else the DSH Plugins page shows no GitHub account, coding
-  workspaces say "GitHub is not enabled for you, ask an admin", and clone,
-  `git push` and `gh` fail closed exactly as before Connect.
+  connection row only for people on the list. For anyone else the DSH
+  Plugins page shows no GitHub account, and clone, `git push` and `gh` fail
+  closed exactly as before Connect. (The `forge-github` row stays; without a
+  connection its `gh` wrapper has no token. A "GitHub is not enabled for
+  you" line on `/m/workspaces` is later work.)
 - **Optional GitHub check:** **Only GitHub members of `<org>`**. After
   Connect, the connector calls `GET /user` and
   `GET /user/memberships/orgs/<org>` with the person's own token; a login that
@@ -424,16 +425,18 @@ has a **People** card. Access is set per platform:
   the grant is dropped from DSH's credential store. Private org membership is only
   visible with the organization permission Members: read, so the manifest
   asks for it. Needs the connector
-  option `requireOrgMember` (llm-agents GA4 follow-up).
-- **Changes:** adding a person takes effect on their next DSH start; the page
-  offers **Apply now**, which restarts that person's DSH (open turns are
-  ended, as on any restart). Removing a person does the same, so their
-  container loses the connection at once. Their grant on GitHub stays until
+  option `requireOrgMember` (llm-agents GA4 follow-up); not built in the
+  first CW4a PR, so the page does not offer it yet.
+- **Changes:** adding or removing a person takes effect on their next DSH
+  start. The page offers **Apply now**, which restarts every running DSH
+  that has a coding workspace (open turns end, as on any restart), so a
+  removed person loses the connection at once. Their grant on GitHub stays until
   it expires or they revoke it under GitHub Settings → Applications; with
   the row gone, nothing in Agent OS can use it.
 - Stored in `github-app/app.json` as `access: { mode: everyone | listed,
-  users: [<authd user id>], requireOrgMember: bool }`. Logs record user ids
-  and the change, never emails.
+  emails: [<lower-case sign-in email>] }`: `userd` knows people by email (its
+  registry), not by authd user id. Logs record the mode and a count, never
+  emails.
 
 GitHub itself still limits each person to repositories that both they and
 the App's installation can reach, so the list decides *who* may connect and
@@ -604,10 +607,10 @@ there is one code path.
   `/created` call with a wrong or reused `state` is refused.
 - AC-9: With **Only these people** and person A listed, B not: A's DSH has
   the GitHub account and can push; B's has none and `git clone` of a
-  private repo in B's coding workspace fails closed with the "not enabled"
-  message. Removing A with **Apply now** restarts A's DSH without the
-  connection. With **Only GitHub members of `<org>`**, a non-member's
-  Connect ends in `github-app/not-org-member`.
+  private repo in B's coding workspace fails closed. Removing A with
+  **Apply now** restarts A's DSH without the connection. (Later, with the
+  connector's `requireOrgMember`: a non-member's Connect ends in
+  `github-app/not-org-member`.)
 
 ## Verification
 

@@ -164,8 +164,10 @@ function codingWorkspaces({ home, workspaceRoot }) {
  * @param {(command: string) => boolean} [opts.hasCommand] how the image is probed
  * @param {string} [opts.clientId] public GitHub App Client ID, or the placeholder
  * @param {string} [opts.guardPlugin] catalog guard bundle name, empty until it exists
+ * @param {boolean} [opts.github] false when an admin has not allowed this person
+ *   to connect GitHub (CW4a): no GitHub App connection row is rendered
  */
-export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExists, clientId, guardPlugin } = {}) {
+export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExists, clientId, guardPlugin, github = true } = {}) {
   const workspaces = codingWorkspaces({ home, workspaceRoot })
   if (workspaces.length === 0) return []
 
@@ -193,7 +195,7 @@ export function renderCodingPatch({ home, workspaceRoot, hasCommand = commandExi
   // The permission table and its decision function are in coding-guard.mjs;
   // inserting a package that does not exist would make DSH fail to start.
   if (guardPlugin) insert.push(guardRow(guardPlugin))
-  insert.push(githubAppRow(clientId))
+  if (github) insert.push(githubAppRow(clientId))
   insert.push(...structuredClone(FORGE_ROWS))
   insert.push(...structuredClone(TERMINAL_ROWS))
   return [{ insert }]
@@ -264,9 +266,9 @@ export function dumpCodingPatch(rows) {
  * Write or remove `<home>/agent-os-coding.patch.yml`. Returns the path when
  * the file exists afterwards, or '' when it was removed (no coding workspaces).
  */
-export function writeCodingPatch({ home, workspaceRoot, hasCommand, clientId, guardPlugin } = {}) {
+export function writeCodingPatch({ home, workspaceRoot, hasCommand, clientId, guardPlugin, github } = {}) {
   const file = join(home, CODING_PATCH_NAME)
-  const rows = renderCodingPatch({ home, workspaceRoot, hasCommand, clientId, guardPlugin })
+  const rows = renderCodingPatch({ home, workspaceRoot, hasCommand, clientId, guardPlugin, github })
   if (rows.length === 0) {
     if (existsSync(file)) rmSync(file, { force: true })
     return ''
