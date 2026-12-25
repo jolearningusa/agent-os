@@ -28,7 +28,7 @@ import {
   addWorkspaceRepo, applyAllWorkspacePlugins, createWorkspace, hasCodingWorkspace, listWorkspaces, saveWorkspaceSkill,
   seedHomeWorkspace, setWorkspacePlugin, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
-import { writeCodingPatch } from './coding.mjs'
+import { writeCodingPatch, writeGithubPatch } from './coding.mjs'
 import { githubAppAdmin, githubAppDir } from './github-app-admin.mjs'
 import { listSpecialists, saveSpecialist, updateWorkspaceSpecialistSettings, writeSpecialistsPatch } from './specialists.mjs'
 
@@ -453,6 +453,8 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   /** Render (or remove) the coding bundles patch in the person's DSH home. */
   const refreshCodingPatch = (id) => {
     const github = githubApp.clientIdFor(registry.emailFor(id))
+    // Also for people without a coding workspace who installed the plugin from Discover.
+    writeGithubPatch({ home: homeOf(id), clientId: github.clientId ?? '', allowed: github.allowed })
     return writeCodingPatch({
       home: homeOf(id),
       workspaceRoot: workspaceRootOf(cfg.usersDir, id),
