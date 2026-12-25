@@ -449,14 +449,10 @@ docker compose up -d --build --remove-orphans
 if has_profile multiuser; then
   say "people's DSH containers on the old image"
   # userd never replaces a running container; without this, people keep the
-  # previous build until they go idle.
-  bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(stack_name)-dsh:local" "$(stack_name)"
-  # People with a coding workspace run from the dsh-dev image (CW1); it is
-  # rebuilt above by `docker compose up --build`, so restart their containers
-  # too when it changed.
-  if docker image inspect "$(stack_name)-dsh-dev:local" >/dev/null 2>&1; then
-    bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(stack_name)-dsh-dev:local" "$(stack_name)"
-  fi
+  # previous build until they go idle. One call for the stack: each container
+  # is removed only when its own platform image (slim or the dsh-dev image
+  # rebuilt above) changed; a person's custom image is left alone (CI3).
+  bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(stack_name)"
 fi
 
 deadline=$(( $(date +%s) + timeout ))

@@ -49,11 +49,12 @@ be replaced, a damaged `nodes.json` keeps the last good state while `userd`
 runs and stops `userd` at startup (as a damaged `registry.json` does), and
 the contract `ARG`s no longer split the shared build cache.
 
-That picker is the UI this spec keeps. The remaining slices close the
-contract, start-failure and deploy gaps below. Until those slices
-land, a person can name an image that is on the host but is not an Agent OS
-DSH image, and `userd` will try to start it with that person's home and
-workspace mounted.
+That picker is the UI this spec keeps. CI1 (contract check on save and
+start) and CI3 (deploy restarts only containers on the image they were
+started from) close the contract and deploy gaps below. CI2 (the coding
+`git`/`gh` probe, gate error pages for start failures, node-host card) is
+still open: until it lands, a save checks the labels but not the coding
+tools, and a start that fails its check still shows the generic failure page.
 
 ## Scope and non-goals
 
@@ -124,6 +125,10 @@ publishes signed DSH images (BYOC prerequisite). D stays later.
    saved choice.
 5. If the image is missing, below the contract floor, or not a DSH image,
    `/m/workspaces` shows a fixed error and the previous choice stays.
+6. At the next start `userd` checks the chosen image again (present on the
+   host, contract labels, floor) before it creates the container. A saved
+   image that was deleted since is refused with `image_missing`; nothing
+   falls back to the automatic image.
 
 ```mermaid
 sequenceDiagram
@@ -144,8 +149,9 @@ sequenceDiagram
   end
   Person->>Gate: later visit, container stopped
   Gate->>Userd: POST /ensure
+  Userd->>Docker: image inspect and contract check (CI1)
   Userd->>Docker: create dsh-id from imageFor(id)
-  Userd->>Docker: coding probe git and gh when needed
+  Userd->>Docker: coding probe git and gh when needed (CI2)
 ```
 
 ## Components
@@ -279,9 +285,32 @@ Missing labels or a non-integer contract: `image_not_dsh`. Integer below the
 floor: `image_needs_upgrade`. Inspect 404: `image_missing`. Probe fail:
 `image_missing_tools`.
 
-Platform presets (`USERD_IMAGE`, `USERD_IMAGE_DEV`) skip the person's custom
-path but still carry the labels from the shared Dockerfile. If a deploy
-built them without labels, that is a platform bug, not a person error.
+The same check runs at save (`POST /users/:id/image`, CI1) and at start
+(CI1), through one function, `inspectDshImage` in `docker/platform/image-contract.mjs`:
+
+- The contract label `io.agent-os.dsh.contract-version` must be a
+  non-negative integer as a whole string (`0`, `1`, `2`; not `01`, `-1`,
+  `1.0`, `1 ` or empty). Docker passes inherited labels through to the
+  derived image, so an image `FROM` our base carries them unchanged.
+- `io.agent-os.dsh.version` must be a non-empty label: its presence shows
+  the image was built from a Dockerfile that still sets the contract.
+- The image id comes from the inspect (`Id`), not from the requested name.
+  The floor is compared with the label value only; the person's choice is
+  never rewritten.
+- Save and start return the same codes. At save a failed check refuses the
+  choice and keeps the previous one. At start it is a failed start, as the
+  codes in "Errors" say. Docker unavailable (timeout or error) is
+  `docker_unavailable` at save (503) and fails the start like any Docker
+  error at start (never a report that the image is invalid).
+- A saved choice or the platform coding preset is checked at start; the
+  slim default preset (`USERD_IMAGE`) is not (it has no coding tools by
+  design and is always the platform's own build).
+
+Platform presets (`USERD_IMAGE`, `USERD_IMAGE_DEV`) still carry the labels
+from the shared Dockerfile. A `dsh-dev` built without them is refused at
+start with `image_not_dsh`, the same as a custom image: the check is the
+same code path for every image except the slim preset, so a platform build
+bug is caught instead of running unverified. The image is not started.
 
 ### `HostConfig` (unchanged)
 
@@ -337,8 +366,8 @@ the gate shows the matching page and does not fall back to slim or
   `whois`; `userd` image routes stay bearer-protected.
 - `userd` is the only holder of the Docker socket. A custom image never
   receives it.
-- No registry pull in the first remaining slice: a typed name cannot make
-  the host fetch attacker-controlled layers.
+- No registry pull in CI1: a typed name cannot make the host fetch
+  attacker-controlled layers. `inspectImage` only reads the local engine.
 - Contract labels are necessary and not sufficient. A hostile image can
   copy labels. Loading the image onto the host is an operator action; the
   remaining risk is accepted until signed images and an allow-list land
@@ -360,10 +389,13 @@ the gate shows the matching page and does not fall back to slim or
 | Docker slow or down at save | Save refused (`docker_unavailable`, 503). Previous choice kept; the name is not called invalid. |
 | Image loaded, labels missing | Save refused (`image_not_dsh`). |
 | Image present at save, deleted before start | `/ensure` fails with `image_missing`. No silent fallback. |
-| Probe fails | `/ensure` fails with `image_missing_tools`. |
+| Image present at save, replaced by an unlabeled or too-old build before start | `/ensure` fails with `image_not_dsh` / `image_needs_upgrade`. No silent fallback. |
+| Docker unavailable at save | Save refused with `docker_unavailable` (503); previous choice kept. |
+| Docker unavailable at start | Start fails like any Docker error; next visit tries again. No invalid-image report. |
+| Probe fails | `/ensure` fails with `image_missing_tools` (CI2). |
 | Docker create fails | Existing `failed` start path; image name in the `userd` log. |
 | Person has a running container and saves a new image | Running container unchanged. Next start uses the new image. |
-| Deploy rebuilds `dsh` or `dsh-dev` | Restart only containers whose image id is the old platform image they were started from. A custom image the deploy did not rebuild stays. Today's `restart-stale-user-dsh.sh` compares every `user-dsh` container to one image name; the second call with `dsh-dev` would remove slim and custom containers. That is a bug this spec's deploy slice must fix. |
+| Deploy rebuilds `dsh` or `dsh-dev` | Restart only containers whose image id is the old platform image they were started from. A custom image the deploy did not rebuild stays. `restart-stale-user-dsh.sh` takes the stack's platform images (`<stack>-dsh:local` and `<stack>-dsh-dev:local`) and for each container decides by the image name it was started from. Containers on any other image (custom images, images of another stack) are never removed. (CI3 fixed the old script, whose second call with `dsh-dev` removed every container not on `dsh-dev`, including slim and custom ones.) |
 | Person is a node host | Platform image choice unused. |
 
 ## Acceptance criteria
@@ -398,7 +430,9 @@ the gate shows the matching page and does not fall back to slim or
   screenshot of the Image card.
 
 AC-1 through AC-5 and AC-8 are partly covered by PR 164's tests and the
-follow-up DR tests. AC-6, AC-7 and AC-9 through AC-12 are not.
+follow-up DR tests. CI1 adds AC-6 at save and at start (labels, floor) and
+AC-11 (stale restarts). AC-7 (git/gh probe), AC-9 (docker inspect of a
+started custom container) and AC-12 (screenshot of the Image card) are CI2.
 
 ## Verification
 
@@ -417,9 +451,9 @@ python3 -m unittest tests.test_dsh_docker
 | Slice | What |
 |---|---|
 | CI0 (done, PR 164) | Image card, `registry.json` choice, `imageReference`, precedence, next-start apply. No inspect, no contract check, no pull ban beyond "whatever Docker does on create". |
-| CI1 | On start: inspect present, contract labels, floor. Refuse with the codes above. No pull. The follow-up PR already refuses an image not on the host at save (`image_missing`, no pull). |
-| CI2 | Coding probe for `git` and `gh`. Gate error pages. Node-host card hidden. |
-| CI3 | `restart-stale-user-dsh.sh` (or its caller) restarts a container only when that container's image id is stale for **its** image name. Custom images survive a platform rebuild. |
+| CI1 (this PR) | `image-contract.mjs`: inspect the image on the host, check contract labels and floor; at save and at start (`POST /ensure`). Refuse with the codes above. No pull. Tiny `.dockerignore` for the `node --test` module. |
+| CI3 (this PR) | `restart-stale-user-dsh.sh` restarts a container only when its image id is stale for the platform image it was started from; custom images survive a platform rebuild. `deploy.sh` calls it once per stack (both platform images are the script's defaults). |
+| CI2 | Coding probe for `git` and `gh`. Gate error pages for start failures. Node-host card hidden. |
 | Later | Allow-listed registry pull of signed images; optional Restart now; Dockerfile build service. |
 
 Rollback: revert the slice. `users[email].image` is ignored by code before

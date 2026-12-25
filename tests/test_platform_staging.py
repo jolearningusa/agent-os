@@ -372,7 +372,10 @@ class ScriptsTest(unittest.TestCase):
         self.assertIn('ollama_on() { [ "$(env_value OLLAMA_REPLICAS)" != 0 ]; }', text)
         self.assertIn('ollama_on && echo ollama', text)
         self.assertIn('if has_profile multiuser && ollama_on && [ -n "$model" ]; then', text)
-        self.assertIn('restart-stale-user-dsh.sh" "$(stack_name)-dsh:local" "$(stack_name)"', text)
+        self.assertIn('restart-stale-user-dsh.sh" "$(stack_name)"', text)
+        # The script's defaults are the stack's own two platform images, so a
+        # staging deploy never lists or touches the live stack's images (CI3).
+        self.assertNotIn('restart-stale-user-dsh.sh" "$(stack_name)-dsh', text)
 
 
 if __name__ == '__main__':

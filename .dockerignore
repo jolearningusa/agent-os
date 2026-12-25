@@ -8,3 +8,5 @@ vendor/dsh/.dsh
 llm-agents
 docs
 tests
+# Node tests: the image never runs them, and they are not part of the build cache.
+docker/platform/*.test.mjs

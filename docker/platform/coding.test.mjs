@@ -12,6 +12,7 @@ import {
   GITHUB_APP_PACKAGE, commandExists, dumpCodingPatch, renderCodingPatch,
   resolveGithubClientId, writeCodingPatch,
 } from './coding.mjs'
+import { contractOfImage, inspectDshImage } from './image-contract.mjs'
 import { createUserd } from './userd.mjs'
 import {
   createWorkspace, hasCodingWorkspace, listWorkspaces, parseManifestYaml, readManifest,
@@ -335,9 +336,25 @@ function fakeDocker() {
     async connectNetwork(net, container) { networks.get(net).Containers[container] = { Name: container } },
     async disconnectNetwork(net, container) { delete networks.get(net)?.Containers[container] },
     // Images the fake host already has; anything else is a 404 (not loaded, never pulled).
-    async inspectImage(ref) { return presentImages.has(ref) ? { Id: `sha256:${ref}` } : undefined },
+    // Labels are the DSH contract unless the test says otherwise (CI1).
+    images: new Map(),
+    async inspectImage(ref) {
+      if (!presentImages.has(ref)) return undefined
+      return this.images.get(ref) ?? dshImage(ref)
+    },
   }
 }
+
+/** What `docker image inspect` returns for a DSH image of a contract version. */
+const dshImage = (ref, contract = '1', { id, version = '0.3.0-rc.4' } = {}) => ({
+  Id: id ?? `sha256:${ref}`,
+  Config: {
+    Labels: {
+      ...(contract === undefined ? {} : { 'io.agent-os.dsh.contract-version': contract }),
+      ...(version === undefined ? {} : { 'io.agent-os.dsh.version': version }),
+    },
+  },
+})
 
 function fixture(overrides = {}) {
   const usersDir = mkdtempSync(join(tmpdir(), 'coding-userd-'))
@@ -506,6 +523,7 @@ test('userd writes a public Client ID into the coding patch when configured', as
 
 test('a person can pick their own image; the choice wins over the coding default and is cleared by {}', async () => {
   const { userd, usersDir, docker, settle } = fixture({ imageDev: '' })
+  docker.presentImages.add('ghcr.io/me/dsh-coding:1')
   const first = await userd.ensure('dave-coding@example.com')
   await settle()
   const id = first.id
@@ -570,6 +588,7 @@ test('DR1: a custom image never gets the catalog admin token; our own images sti
   mkdirSync(join(catalogDir, 'skills'), { recursive: true })
   const token = 'test-catalog-token'
   const { userd, docker, settle } = fixture({ catalogDir, catalogToken: token })
+  docker.presentImages.add('alice-dsh-coding:1') // the derived image is loaded and carries the contract labels
   const envOf = (id) => Object.fromEntries(userd.containerConfig(id).Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
   const bindsOf = (id) => userd.containerConfig(id).HostConfig.Binds
 
@@ -656,6 +675,7 @@ test('DR10: a Docker inspect that times out answers 503 docker_unavailable, neve
     publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
   }, { ...docker, presentImages: docker.presentImages, inspectImage: async () => { throw new Error('The operation was aborted due to timeout') } }, (line) => logs.push(line))
   const id = slow.registry.create('gus10-coding@example.com')
+  docker.presentImages.add('alice-dsh-coding:1')
   slow.setUserImage(id, 'alice-dsh-coding:1')
   const port = await listen(slow.server)
   closers.push(() => slow.server.close())
@@ -681,6 +701,7 @@ test('DR10: a Docker inspect that times out answers 503 docker_unavailable, neve
 
 test('DR4: a failed container is replaced once the person switches to another image', async () => {
   const { userd, docker, settle } = fixture()
+  docker.presentImages.add('alice-dsh-coding:1')
   const { id } = await userd.ensure('hal-coding@example.com')
   await settle()
   assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'agent-os-dsh:test')
@@ -707,6 +728,7 @@ test('DR4: a failed container is replaced once the person switches to another im
 
 test('DR4: a crashed container (another failed state) is replaced when the choice changes; its own slot is not capacity_full', async () => {
   const { userd, docker, settle } = fixture({ maxRunning: 1 })
+  docker.presentImages.add('alice-dsh-coding:1')
   const { id } = await userd.ensure('bob4-coding@example.com')
   await settle()
   // Docker gave up restarting: running=false, non-zero exit code just now.
@@ -877,4 +899,160 @@ test('CW4a: the GitHub layer overrides the github-app row, never inserts it', ()
   assert.deepEqual(renderGithubPatch({ clientId: '' }), [])
   assert.deepEqual(renderGithubPatch({ clientId: 'GITHUB_APP_CLIENT_ID' }), [])
   assert.deepEqual(renderGithubPatch({ clientId: 'ghp_secretsecret' }), [])
+})
+
+// ---- CI1: custom-image contract labels and floor -------------------------
+
+test('CI1: the contract of an image is its labels; missing, malformed or old is refused', () => {
+  const labels = (l) => ({ Config: { Labels: l } })
+  const good = { 'io.agent-os.dsh.contract-version': '1', 'io.agent-os.dsh.version': '0.3.0-rc.4' }
+  assert.deepEqual(contractOfImage(labels(good), 1), { contract: 1 })
+  assert.deepEqual(contractOfImage(labels({ ...good, 'io.agent-os.dsh.contract-version': '2' }), 1), { contract: 2 })
+  // Floor 0 disables the floor only: the labels must still be there and well formed.
+  assert.deepEqual(contractOfImage(labels({ ...good, 'io.agent-os.dsh.contract-version': '0' }), 0), { contract: 0 })
+  assert.equal(contractOfImage(labels({ ...good, 'io.agent-os.dsh.contract-version': '0' }), 1).error, 'image_needs_upgrade')
+  // Malformed contract: not an integer. A missing version label: not our base either.
+  for (const bad of ['', '01', '-1', '1.0', '1 ', ' 1', 'v1', '1e3', '2147483648', '99999999999999999999']) {
+    assert.equal(contractOfImage(labels({ ...good, 'io.agent-os.dsh.contract-version': bad }), 0).error, 'image_not_dsh', bad)
+  }
+  assert.equal(contractOfImage(labels({ ...good, 'io.agent-os.dsh.version': '  ' }), 0).error, 'image_not_dsh')
+  assert.equal(contractOfImage(labels({ 'io.agent-os.dsh.contract-version': '1' }), 0).error, 'image_not_dsh')
+  assert.equal(contractOfImage(labels({}), 0).error, 'image_not_dsh')
+  assert.equal(contractOfImage({ Config: {} }, 0).error, 'image_not_dsh')
+  assert.equal(contractOfImage(undefined, 0).error, 'image_missing')
+})
+
+test('CI1 save: an image on the host without valid labels or below the floor is refused; the choice stays', async () => {
+  const { userd, docker } = fixture()
+  docker.presentImages.add('custom:old')
+  docker.images.set('custom:old', dshImage('custom:old', '0'))
+  docker.presentImages.add('custom:plain')
+  docker.images.set('custom:plain', { Id: 'sha256:plain', Config: { Labels: { 'org.opencontainers.image.title': 'ubuntu' } } })
+  docker.presentImages.add('custom:v1')
+  docker.presentImages.add('custom:v2')
+  docker.images.set('custom:v2', dshImage('custom:v2', '2'))
+  const id = userd.registry.create('hal11-coding@example.com')
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const call = (image) => fetch(`http://127.0.0.1:${port}/users/${id}/image`, {
+    method: 'POST', body: JSON.stringify({ image }), headers: { authorization: 'Bearer t' },
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+
+  assert.deepEqual(await call('custom:v1'), { status: 200, body: { image: 'custom:v1', chosen: 'custom:v1', default: 'agent-os-dsh:test', coding: 'agent-os-dsh-dev:test' } })
+  assert.deepEqual(await call('custom:old'), { status: 400, body: { error: 'image_needs_upgrade' } })
+  assert.deepEqual(await call('custom:plain'), { status: 400, body: { error: 'image_not_dsh' } })
+  assert.deepEqual(await call('custom:not-loaded'), { status: 400, body: { error: 'image_missing' } })
+  assert.equal(userd.imageChoiceOf(id).chosen, 'custom:v1', 'a refused save never replaces a working choice')
+  assert.deepEqual(await call('custom:v2'), { status: 200, body: { image: 'custom:v2', chosen: 'custom:v2', default: 'agent-os-dsh:test', coding: 'agent-os-dsh-dev:test' } })
+})
+
+test('CI1 start: a saved image deleted, relabelled or below the floor since it was saved fails /ensure with its code', async () => {
+  const { userd, docker, settle } = fixture()
+  docker.presentImages.add('custom:dev')
+  const id = userd.registry.create('iris11-coding@example.com')
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const ensure = () => fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: 'POST', body: JSON.stringify({ email: 'iris11-coding@example.com' }), headers: { authorization: 'Bearer t' },
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+  const save = (image) => fetch(`http://127.0.0.1:${port}/users/${id}/image`, {
+    method: 'POST', body: JSON.stringify({ image }), headers: { authorization: 'Bearer t' },
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+
+  // Saved while valid; then the operator deleted, replaced or downgraded the image.
+  for (const [change, code] of [
+    [() => docker.presentImages.delete('custom:dev'), 'image_missing'],
+    [() => docker.images.set('custom:dev', { Id: 'sha256:other', Config: { Labels: {} } }), 'image_not_dsh'],
+    [() => docker.images.set('custom:dev', dshImage('custom:dev', '0', { id: 'sha256:sha256:custom:dev' })), 'image_needs_upgrade'],
+  ]) {
+    docker.presentImages.add('custom:dev')
+    docker.images.delete('custom:dev')
+    assert.equal((await save('custom:dev')).status, 200)
+    docker.incarnations = (docker.incarnations ?? 0) + 1
+    change()
+    const got = await ensure()
+    assert.deepEqual(got, { status: 400, body: { id, state: 'failed', error: code } }, code)
+    assert.equal(docker.containers.has(`dsh-${id}`), false, `${code}: no container is created or removed`)
+    assert.equal(userd.imageChoiceOf(id).image, 'custom:dev', 'no silent fallback to another image')
+    assert.equal(userd.imageChoiceOf(id).chosen, 'custom:dev', 'the saved choice is kept in case the operator loads the image again')
+  }
+
+  // An image replaced by a new build of the same tag is still accepted; the next start uses it.
+  docker.presentImages.add('custom:dev')
+  docker.images.set('custom:dev', dshImage('custom:dev', '1', { id: 'sha256:rebuilt' }))
+  const ok = await ensure()
+  assert.deepEqual(ok, { status: 200, body: { id, state: 'starting' } })
+  await settle()
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'custom:dev')
+})
+
+test('CI1 start: Docker unavailable or slow is a failed start, never a report that the image is invalid', async () => {
+  const { docker, usersDir } = fixture()
+  docker.presentImages.add('custom:slow')
+  const logs = []
+  let inspectImage = docker.inspectImage
+  const userd = createUserd({
+    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: 'agent-os-dsh-dev:test', maxRunning: 2, idleMs: 60000,
+    cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
+    publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
+  }, { ...docker, inspectImage: (ref) => inspectImage(ref) }, (line) => logs.push(line))
+  const id = userd.registry.create('jude11-coding@example.com')
+  userd.setUserImage(id, 'custom:slow')
+  inspectImage = async () => { throw new Error('docker GET /images/custom:slow/json timed out') }
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const ensure = () => fetch(`http://127.0.0.1:${port}/ensure`, {
+    method: 'POST', body: JSON.stringify({ email: 'jude11-coding@example.com' }), headers: { authorization: 'Bearer t' },
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+  const got = await ensure()
+  assert.deepEqual(got, { status: 400, body: { id, state: 'failed', error: 'docker_unavailable' } })
+  assert.equal(JSON.stringify(got.body).includes('timed out'), false, 'Docker text never reaches the caller')
+  assert.equal(logs.some((l) => l.includes('image check for') && l.includes('timed out')), true, 'the operator log keeps the reason')
+  assert.equal(docker.containers.has(`dsh-${id}`), false)
+})
+
+test('CI1: dsh-dev and the slim default are checked or skipped as the spec says', async () => {
+  // Slim: the check is skipped (a host from before the contract labels still starts slim people).
+  const slim = fixture()
+  const ref = await slim.userd.ensure('kim11-coding@example.com')
+  await slim.settle()
+  assert.equal(slim.docker.containers.get(`dsh-${ref.id}`).Config.Image, 'agent-os-dsh:test')
+
+  // dsh-dev without contract labels (a platform build bug): refused, the same path as a custom image.
+  const dev = fixture()
+  dev.docker.images.set('agent-os-dsh-dev:test', { Id: 'sha256:dev-unlabeled', Config: { Labels: {} } })
+  const first = await dev.userd.ensure('lou11-coding@example.com')
+  await dev.settle()
+  await dev.userd.stop(first.id)
+  createWorkspace({ home: join(dev.usersDir, first.id, 'home'), workspaceRoot: join(dev.usersDir, first.id, 'workspace'), title: 'Code', kind: 'coding' })
+  dev.docker.presentImages.delete('agent-os-dsh-dev:test')
+  const missing = await dev.userd.ensure('lou11-coding@example.com')
+  assert.deepEqual(missing, { id: first.id, state: 'failed', error: 'image_missing' })
+  dev.docker.presentImages.add('agent-os-dsh-dev:test')
+  const bad = await dev.userd.ensure('lou11-coding@example.com')
+  assert.deepEqual(bad, { id: first.id, state: 'failed', error: 'image_not_dsh' })
+  // A dsh-dev below the floor is refused, and with a floor of 0 it starts.
+  dev.docker.images.set('agent-os-dsh-dev:test', dshImage('agent-os-dsh-dev:test', '0'))
+  assert.deepEqual(await dev.userd.ensure('lou11-coding@example.com'), { id: first.id, state: 'failed', error: 'image_needs_upgrade' })
+  const noFloor = fixture({ byocMinContractVersion: 0 })
+  noFloor.docker.images.set('agent-os-dsh-dev:test', dshImage('agent-os-dsh-dev:test', '0'))
+  const bob = await noFloor.userd.ensure('max11-coding@example.com')
+  await noFloor.settle()
+  await noFloor.userd.stop(bob.id)
+  createWorkspace({ home: join(noFloor.usersDir, bob.id, 'home'), workspaceRoot: join(noFloor.usersDir, bob.id, 'workspace'), title: 'Code', kind: 'coding' })
+  assert.equal((await noFloor.userd.ensure('max11-coding@example.com')).state, 'starting')
+  await noFloor.settle()
+  assert.equal(noFloor.docker.containers.get(`dsh-${bob.id}`).Config.Image, 'agent-os-dsh-dev:test')
+})
+
+test('CI1: inspectDshImage never throws and never pulls', async () => {
+  const calls = []
+  const docker = {
+    inspectImage: async (ref) => { calls.push(['inspect', ref]); return ref === 'gone:1' ? undefined : dshImage(ref) },
+  }
+  assert.deepEqual(await inspectDshImage(docker, 'gone:1', 1), { error: 'image_missing', contract: null, id: null })
+  assert.equal(contractOfImage({ Id: 'x', Config: { Labels: { 'io.agent-os.dsh.contract-version': '01', 'io.agent-os.dsh.version': 'v' } } }, 0).error, 'image_not_dsh')
+  assert.deepEqual(await inspectDshImage(docker, 'here:1', 1), { contract: 1, id: 'sha256:here:1' })
+  assert.deepEqual((await inspectDshImage({ inspectImage: async () => { throw new Error('boom') } }, 'x:1', 1)).error, 'docker_unavailable')
+  assert.deepEqual(calls, [['inspect', 'gone:1'], ['inspect', 'here:1']])
 })
