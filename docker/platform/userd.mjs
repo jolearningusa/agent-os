@@ -305,7 +305,9 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     writeFileSync(tmp, JSON.stringify({ nodes: Object.fromEntries(byocNodes) }, null, 2) + '\n', { mode: 0o600 })
     renameSync(tmp, nodesFile)
   }
-  loadNodes()
+  // At startup there is no last good state: a damaged nodes.json stops userd,
+  // as a damaged registry.json does (DR9). Only a missing file means "no nodes".
+  for (const [id, node] of readNodes()) byocNodes.set(id, node)
 
   const nodeIdFor = (value) => {
     const id = String(value ?? '').replace(/^node:/, '')
@@ -1246,7 +1248,15 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
           if (body.image !== undefined && typeof body.image !== 'string') return sendJson(res, 400, { error: 'bad_image_reference' })
           // Refuse before saving, so a missing image never replaces a working choice (DR3).
           const ref = body.image === undefined ? {} : imageReference(body.image)
-          if (ref.image && !await docker.inspectImage(ref.image)) return sendJson(res, 400, { error: 'image_missing' })
+          if (ref.image) {
+            let found
+            try { found = await docker.inspectImage(ref.image) } catch (err) {
+              // Docker slow or down: not the person's mistake (DR10).
+              log(`userd: image check for ${id} failed: ${err.message}`)
+              return sendJson(res, 503, { error: 'docker_unavailable' })
+            }
+            if (!found) return sendJson(res, 400, { error: 'image_missing' })
+          }
           const out = setUserImage(id, body.image)
           return sendJson(res, out.error ? 400 : 200, out)
         }

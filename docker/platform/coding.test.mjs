@@ -643,6 +643,38 @@ test('DR3: an image that is not on the server is refused at save and the previou
   assert.equal(cleared.body.chosen, null)
 })
 
+test('DR10: a Docker inspect that times out answers 503 docker_unavailable, never a validation error', async () => {
+  const { userd, docker, usersDir } = fixture()
+  const logs = []
+  const slow = createUserd({
+    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: 'agent-os-dsh-dev:test', maxRunning: 2, idleMs: 60000,
+    cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
+    publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
+  }, { ...docker, presentImages: docker.presentImages, inspectImage: async () => { throw new Error('The operation was aborted due to timeout') } }, (line) => logs.push(line))
+  const id = slow.registry.create('gus10-coding@example.com')
+  slow.setUserImage(id, 'alice-dsh-coding:1')
+  const port = await listen(slow.server)
+  closers.push(() => slow.server.close())
+  const call = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer t' },
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+
+  // A valid name, but Docker cannot be asked: 503 with a stable code, the
+  // previous choice stays, and the failure is logged for the operator.
+  const timedOut = await call(`/users/${id}/image`, { image: 'ghcr.io/you/agent-os-dsh-coding:1' })
+  assert.equal(timedOut.status, 503)
+  assert.deepEqual(timedOut.body, { error: 'docker_unavailable' })
+  assert.equal(slow.imageChoiceOf(id).chosen, 'alice-dsh-coding:1')
+  assert.equal(logs.some((l) => /userd: image check for .* failed: .*timeout/.test(l)), true)
+  // The Docker error text is never in the response.
+  assert.equal(JSON.stringify(timedOut.body).includes('aborted'), false)
+
+  // Junk is still judged before Docker is asked: bad_image_reference, not 503.
+  const junk = await call(`/users/${id}/image`, { image: 'bad image' })
+  assert.equal(junk.status, 400)
+  assert.equal(junk.body.error, 'bad_image_reference')
+})
+
 test('DR4: a failed container is replaced once the person switches to another image', async () => {
   const { userd, docker, settle } = fixture()
   const { id } = await userd.ensure('hal-coding@example.com')
@@ -721,29 +753,16 @@ test('DR6: a revoked device can be replaced by a new one for the same owner', as
   assert.equal(ensured.host, 'n_cccccccccccc')
 })
 
-test('DR7: a damaged nodes.json keeps the last good state; only a missing file means no nodes', async () => {
+test('DR7: a damaged nodes.json keeps the running userd state; only a missing file means no nodes', async () => {
   const { userd, usersDir, docker, settle } = fixture()
   const reg = userd.registerNode('jo-coding@example.com', { id: 'n_dddddddddddd', name: 'jo-pc', contract_version: 1 })
   userd.reportNode('n_dddddddddddd', { online: true })
   assert.equal((await userd.ensure('jo-coding@example.com')).state, 'ready')
 
-  // Truncate the file: userd must not treat it as "no nodes" and start a
-  // platform container for the device owner.
+  // Damage the file while userd runs: it must not treat it as "no nodes" and
+  // start a platform container for the device owner.
   const nodesFile = join(usersDir, 'nodes.json')
   writeFileSync(nodesFile, '{"nodes": {"n_dddddddddddd": {"id": "n_ddd')
-  const logs = []
-  const restarted = createUserd({
-    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: '', maxRunning: 2, idleMs: 60000,
-    cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
-    publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
-  }, docker, (line) => logs.push(line))
-  // No good state can be recovered after a restart from a damaged file: the
-  // owner is not silently put on a platform container.
-  assert.equal(restarted.findNode('n_dddddddddddd'), null)
-  assert.equal(logs.some((l) => /nodes\.json unreadable, keeping the last good state/.test(l)), true)
-
-  // At runtime, a damaged file does not erase the in-memory state.
-  writeFileSync(nodesFile, 'not json')
   const ensured = await userd.ensure('jo-coding@example.com')
   assert.equal(ensured.state, 'ready', 'the last good node state is kept')
   assert.equal(ensured.host, 'n_dddddddddddd')
@@ -754,4 +773,28 @@ test('DR7: a damaged nodes.json keeps the last good state; only a missing file m
   // A missing file is the first-run state: no nodes, no error.
   const fresh = fixture()
   assert.equal(fresh.userd.findNode('n_eeeeeeeeeeee'), null)
+})
+
+test('DR9: a damaged nodes.json at startup stops userd instead of running with no devices', () => {
+  const { userd, usersDir, docker } = fixture()
+  userd.registerNode('jo-coding@example.com', { id: 'n_dddddddddddd', name: 'jo-pc', contract_version: 1 })
+  const nodesFile = join(usersDir, 'nodes.json')
+  writeFileSync(nodesFile, '{"nodes": {"n_dddddddddddd": {"id": "n_ddd')
+
+  // At startup there is no last good state: like a damaged registry.json,
+  // userd refuses to start rather than silently dropping the device (DR9).
+  assert.throws(() => createUserd({
+    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: '', maxRunning: 2, idleMs: 60000,
+    cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
+    publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
+  }, docker, () => {}))
+  // The file is left as it was: nothing rewrote it as empty.
+  assert.equal(readFileSync(nodesFile, 'utf8'), '{"nodes": {"n_dddddddddddd": {"id": "n_ddd')
+  // A file that parses but has no nodes object is refused the same way.
+  writeFileSync(nodesFile, '[]')
+  assert.throws(() => createUserd({
+    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: '', maxRunning: 2, idleMs: 60000,
+    cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
+    publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
+  }, docker, () => {}))
 })
