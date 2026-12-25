@@ -9,7 +9,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { catalogPage, sameOrigin, skillSwitch } from '../access-gate/gate.mjs'
+import { catalogPage, pageColors, sameOrigin, skillSwitch } from '../access-gate/gate.mjs'
 import { loginHeaders, startTailnetGate } from '../access-gate/platform-test.mjs'
 import { createUserd, isAdmin, readAdmins, readTeams, teamsFor } from './userd.mjs'
 
@@ -183,6 +183,31 @@ test('the page groups items by kind and, inside Agent Cloud, drops its own navig
   const inside = render('/m/catalog?embed=1')
   assert.doesNotMatch(inside, /Open Agent Cloud/)
   assert.match(inside, /action="\/m\/catalog\?embed=1"/)
+})
+
+test('a framed page uses the theme Agent Cloud names, and is never see-through without it', () => {
+  const css = (url, cookie) => {
+    let body = ''
+    catalogPage({ url, headers: { accept: 'text/html', cookie } }, { writeHead() {}, end(text) { body = text } }, { entries: [], enabled: {} })
+    return body.slice(body.indexOf('<style>'), body.indexOf('</style>'))
+  }
+  const framed = '/m/catalog?embed=1'
+  const light = css(framed, 'a=b; agent_cloud_theme=light')
+  assert.match(light, /background:transparent/)
+  assert.doesNotMatch(light, /prefers-color-scheme|#e6edf3/, 'a dark computer does not change it')
+  const dark = css(framed, 'agent_cloud_theme=dark')
+  assert.match(dark, /color-scheme:dark.*color:#e6edf3.*background:transparent/s)
+  assert.doesNotMatch(dark, /prefers-color-scheme/)
+  for (const page of [css(framed), css(framed, 'agent_cloud_theme=x;}'), css('/m/catalog', 'agent_cloud_theme=light')]) {
+    assert.match(page, /prefers-color-scheme/)
+    assert.doesNotMatch(page, /transparent/)
+  }
+})
+
+test('a framed page without dark colors keeps its own light background in a dark Agent Cloud', () => {
+  const req = (theme) => ({ url: '/m/?embed=1', headers: { cookie: `agent_cloud_theme=${theme}` } })
+  assert.equal(pageColors(req('dark')), 'body{background:#f6f7f9}')
+  assert.match(pageColors(req('light')), /transparent/)
 })
 
 // ---- gate against a stand-in catalogd ---------------------------------------------

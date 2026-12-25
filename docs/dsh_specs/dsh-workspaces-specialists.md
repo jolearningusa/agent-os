@@ -570,6 +570,21 @@ how the platform uses it.
   DSH's text.
   - Admin screens for sources, updates, approve, and install requests
     are specified below.
+  - **Framed page colors (user report 2026-12-24):** a page under `/m/`
+    shown inside Agent Cloud uses Agent Cloud's theme, not the computer's.
+    With a dark computer and a light Agent Cloud the headings were near
+    white on white. The frame (`docker/dsh/patches/0007-agent-cloud-frame-theme.patch`)
+    writes the shown theme to the cookie `agent_cloud_theme` (`light` or
+    `dark`, `path=/m`, so DSH never receives it) before the page loads, and
+    loads the current page again when the theme changes. The gate reads the
+    cookie only with `?embed=1`. A page is see-through only when it has
+    colors for the named theme; without the cookie, or on a page with no
+    dark colors, it paints its own background, so text stays readable.
+
+  ![Framed catalog page in a light Agent Cloud on a dark computer](img/framed-colors-light.png)
+
+  ![Framed catalog page in a dark Agent Cloud on a light computer](img/framed-colors-dark.png)
+
   - After the W2 switch, the page says Agent Cloud loads the skills left on,
     and that a change applies the next time that person's Agent Cloud starts.
 
