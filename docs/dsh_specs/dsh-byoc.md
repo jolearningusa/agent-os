@@ -6,7 +6,8 @@ Related: [One DSH per person](dsh-per-user.md) (`userd`, gate routing),
 [Multi-user agent platform on DSH](dsh-multi-user-platform.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md)
 (session indexer, sandbox farm),
-[Coding workspaces](dsh-coding-workspace.md) (GitHub connect)
+[Coding workspaces](dsh-coding-workspace.md) (GitHub connect),
+[Custom coding image](dsh-coding-image.md) (platform container image choice; not a node host)
 
 Date: 2026-12-21. Design only: no implementation code in this change.
 

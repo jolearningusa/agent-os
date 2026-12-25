@@ -3,7 +3,8 @@
 Status: Draft (CW1, CW2 without clone, CW3 and the CW4 connector implemented; clone/GitHub picker still CW4; CW4a admin page not built) · Owner: agent (thread "Design coding environment like OpenCode") ·
 Related: [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md),
 [DSH sandboxes, shared sessions and the security manager](dsh-sandboxes-sharing-security.md),
-[One DSH per person](dsh-per-user.md)
+[One DSH per person](dsh-per-user.md),
+[Custom coding image](dsh-coding-image.md)
 
 ## Purpose
 
@@ -125,7 +126,9 @@ OpenCode Console; reading `opencode.json` or `.opencode/agents` from repos
 2. On `/m/workspaces` the person clicks **New coding workspace** and picks
    one or more GitHub repositories they can access (or pastes Git URLs),
    each with a branch. **Add repository** on an existing coding workspace
-   adds another one later.
+   adds another one later. The **Image** card on the same page chooses the
+   container image for the next start
+   ([Custom coding image](dsh-coding-image.md)).
 3. `userd` clones each into `/workspace/<slug>/<name>/`, writes
    `.agent-os/workspace.yaml` with `kind: coding`, and detects toolchains
    across all repos (`package.json`, `pyproject.toml`, `Cargo.toml`,
@@ -246,7 +249,8 @@ Go (`gopls`) and other languages are later layers. Web projects can run a
 dev server in a watchable terminal (`terminal-bundle`); viewing it from the
 browser is deferred to a later slice (decided 2026-12-19). `userd` starts a person's container
 from `dsh-dev` when they have at least one coding workspace, else the slim
-image. When `sandboxd` exists (sandboxes spec), toolchains move into the
+image, unless they saved a different image
+([Custom coding image](dsh-coding-image.md)). When `sandboxd` exists (sandboxes spec), toolchains move into the
 sandbox image and DSH runs tools there over its SSH provider, so the DSH
 image stays slim.
 
@@ -658,7 +662,11 @@ Decided while building CW1 (2026-12-20); the rest of the spec is unchanged.
   is used by `userd` when a person has a coding workspace, else
   `USERD_IMAGE`; empty `USERD_IMAGE_DEV` keeps the slim image always. The
   choice is made when `userd` builds the container config, so it takes effect
-  at the person's next start; a running container is not replaced.
+  at the person's next start; a running container is not replaced. PR 164
+  also lets the person save a preset or custom reference
+  (`users[email].image`); that saved name wins over the automatic pick.
+  Contract checks, host presence, and deploy of custom images are specified
+  in [Custom coding image](dsh-coding-image.md), not here.
 - **`dsh-dev` image** (`docker/dsh/Dockerfile` with `DSH_VARIANT=dev`, compose
   service `dsh-dev`, profile `multiuser`, no ports or mounts). The toolchains
   are their own stage, without DSH in it, and the built DSH is copied on top,
