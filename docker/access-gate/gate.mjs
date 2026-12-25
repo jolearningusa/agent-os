@@ -457,8 +457,8 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     },
     activity(id) { return call('POST', `/users/${id}/activity`).catch(() => {}) },
     /** The person's id, or null if they never opened Agent Cloud (never starts anything). */
-    async whois(email) {
-      const got = await call('POST', '/whois', { email })
+    async whois(email, { platformAdmin = false } = {}) {
+      const got = await call('POST', '/whois', { email, ...(platformAdmin ? { platform_admin: true } : {}) })
       if (got.json.error) return { state: got.json.error }
       return {
         state: 'ready',
@@ -1027,7 +1027,8 @@ const SKILL_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const TEAM_SLUG = SKILL_SLUG
 const DEFAULT_FOR = new Set(['everyone', 'opt-in', 'none'])
 const COMMIT_SHA = /^[0-9a-f]{40}$/i
-const ADMIN_ACTIONS = new Set(['add-source', 'delete-source', 'refresh-source', 'install', 'upgrade', 'rollback-plugin', 'approve'])
+const ADMIN_ACTIONS = new Set(['add-source', 'delete-source', 'refresh-source', 'install', 'upgrade', 'rollback-plugin', 'approve', 'approve-request', 'deny-request'])
+const REQUEST_ID = /^req-[a-z0-9-]{1,64}$/
 /** Discover: items catalogd found in public registries (lifecycle discovered). */
 const DISCOVER_PAGE = 25
 const DISCOVER_KINDS = new Map([['', 'Everything'], ['plugin', 'Plugins'], ['mcp_server', 'MCP servers'], ['skill', 'Skills']])
@@ -1151,6 +1152,8 @@ export function catalogClient(cfg, fetchImpl = fetch) {
         },
       }
     },
+    approveRequest(who, id, body) { return call('POST', `/requests/${encodeURIComponent(id)}/approve`, who, body, 60000) },
+    denyRequest(who, id, reason) { return call('POST', `/requests/${encodeURIComponent(id)}/deny`, who, reason ? { reason } : {}) },
     request(who, entryId) { return call('POST', '/requests', who, { entry_id: entryId }) },
     set(who, skill, on) { return call('POST', `${person(who.id)}/${on ? 'enable' : 'disable'}`, who, { name: skill }) },
     publish(who, team, body) { return call('POST', `/teams/${encodeURIComponent(team)}/plugins`, who, body) },
@@ -1352,13 +1355,46 @@ function discoverPanel(self, discover, requests) {
     + `${list}${pager}</section>`
 }
 
+const REQUEST_STATES = { pending: 'Waiting for an admin', installed: 'Installed', denied: 'Denied' }
+
+/** A person's own requests; an admin sees everyone's, waiting ones first, with Approve and Deny. */
 function requestsPanel(self, requests, admin) {
-  const rows = (requests ?? []).length
-    ? `<ul>${requests.map((row) => `<li><div class="t"><span class="name">${escapeHtml(row.entry_id ?? '')}</span>`
-      + `<span class="tier">${escapeHtml(row.status ?? '')}</span>`
-      + `<p class="d">${escapeHtml(row.requested_by ?? '')}${row.reason ? ` · ${escapeHtml(row.reason)}` : ''}</p></div></li>`).join('\n')}</ul>`
-    : '<p class="none">No install requests yet.</p>'
-  return `<h2 class="pub">Install requests</h2><section><p class="blurb">${admin ? 'Every pending request. Install the pinned source plugin to fulfill one.' : 'Your requests for discovered catalog items.'}</p>${rows}</section>`
+  const waiting = (row) => row.status === 'pending'
+  const sorted = [...(requests ?? [])].sort((a, b) => Number(waiting(b)) - Number(waiting(a)))
+  const rows = sorted.map((row) => {
+    const id = escapeHtml(row.id ?? '')
+    const hidden = (action) => `<form method="post" action="${self}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="request" value="${id}">`
+    const actions = admin && waiting(row) && REQUEST_ID.test(row.id ?? '')
+      ? `<div class="decide">${hidden('approve-request')}<button type="submit">Approve</button></form>`
+        + `${hidden('deny-request')}<input name="reason" maxlength="500" placeholder="Reason (optional)" aria-label="Reason for denying"><button type="submit">Deny</button></form></div>`
+      : ''
+    const detail = [admin ? row.requested_by : '', row.reason].filter(Boolean).join(' · ')
+    const outcome = row.status === 'installed' ? 'Choose it in a workspace on the Workspaces page to use it.'
+      : row.status === 'denied' && row.decision_reason ? `Reason: ${row.decision_reason}` : ''
+    return `<li><div class="t"><span class="name">${escapeHtml(row.entry_id ?? '')}</span>`
+      + `<span class="tier">${escapeHtml(REQUEST_STATES[row.status] ?? row.status ?? '')}</span>`
+      + (detail ? `<p class="d">${escapeHtml(detail)}</p>` : '')
+      + (outcome ? `<p class="d">${escapeHtml(outcome)}</p>` : '')
+      + `${actions}</div></li>`
+  }).join('\n')
+  const blurb = admin
+    ? 'Everyone\'s requests. Approve installs the item on this server. If it runs code or starts servers, you review that first.'
+    : 'Items you asked for. An admin approves or denies each one.'
+  return `<h2 class="pub" id="requests">Install requests</h2><section><p class="blurb">${blurb}</p>`
+    + `${rows ? `<ul>${rows}</ul>` : '<p class="none">No install requests yet.</p>'}</section>`
+}
+
+/** What to tell an admin when catalogd refuses an approve or deny. */
+function requestError(err) {
+  const reason = err.payload?.error
+  if (reason === 'request already decided') return 'Someone already approved or denied this request. Refresh the page.'
+  if (reason === 'name already installed') return 'A plugin with this name is already installed from another source.'
+  if (reason === 'not installable') return 'This item has no plugin or skill files to install, so it cannot be approved. You can deny it.'
+  if (reason === 'request not found') return 'That request no longer exists. Refresh the page.'
+  if (reason === 'catalog entry not found') return 'The registry no longer lists this item. You can deny the request.'
+  if (err.status === 400) return 'The item could not be installed: its files are not valid. The request is still waiting.'
+  if (err.status === 503) return 'The item could not be downloaded or installed. The request is still waiting; try again later.'
+  return null
 }
 
 function adminPanel(self, adminView) {
@@ -1410,10 +1446,12 @@ function adminPanel(self, adminView) {
     + `<section><h2>Approve <span class="count">${quarantined.length}</span></h2><p class="blurb">Path B revisions with hooks or MCP stay quarantined until you approve them.</p>${approveRows}</section>`
 }
 
-function confirmPage(req, res, { action, source, plugin, name, commit, review }) {
+function confirmPage(req, res, { action, source, plugin, name, commit, request, review }) {
   const embed = embedded(req)
   const self = embed ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH
-  const hidden = action === 'upgrade'
+  const hidden = action === 'approve-request'
+    ? `<input type="hidden" name="action" value="approve-request"><input type="hidden" name="request" value="${escapeHtml(request)}"><input type="hidden" name="commit" value="${escapeHtml(commit)}">`
+    : action === 'upgrade'
     ? `<input type="hidden" name="action" value="upgrade"><input type="hidden" name="name" value="${escapeHtml(name)}"><input type="hidden" name="commit" value="${escapeHtml(commit)}">`
     : `<input type="hidden" name="action" value="install"><input type="hidden" name="source" value="${escapeHtml(source)}"><input type="hidden" name="plugin" value="${escapeHtml(plugin)}"><input type="hidden" name="commit" value="${escapeHtml(commit)}">`
   res.writeHead(200, {
@@ -1426,15 +1464,19 @@ function confirmPage(req, res, { action, source, plugin, name, commit, review })
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Confirm catalog install · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{font:15px system-ui,sans-serif;margin:2rem;color:#1f2328}pre{white-space:pre-wrap;background:#f6f7f9;padding:1rem;border-radius:.6rem}button{font:inherit;padding:.4rem .8rem}</style></head>
+<style>body{font:15px system-ui,sans-serif;margin:2rem;color:#1f2328}pre{white-space:pre-wrap;background:#f6f7f9;padding:1rem;border-radius:.6rem}button{font:inherit;padding:.4rem .8rem}
+${pageColors(req, CONFIRM_DARK)}</style></head>
 <body><h1>Confirm hooks or MCP</h1><p>This plugin runs code or starts servers. Review the definitions, then confirm.</p>
 <pre>${escapeHtml(JSON.stringify(review ?? {}, null, 2))}</pre>
 <form method="post" action="${self}">${hidden}<input type="hidden" name="confirm_hooks" value="1"><button type="submit">Confirm install</button></form>
 <p><a href="${self}">Back to catalog</a></p></body></html>\n`)
 }
 
+/** Dark colors of the confirmation page. */
+const CONFIRM_DARK = 'pre{background:#161b22}a{color:#79c0ff}button{background:#21262d;border:1px solid #30363d;color:#e6edf3}'
+
 /** Dark colors of the catalog page. */
-const CATALOG_DARK = 'ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off,.chip{background:#21262d;color:#8b949e}.m,.pager,.pager a{color:#8b949e}form.search input,form.search select{background:#0d1117;color:#e6edf3;border-color:#30363d}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}form.publish{background:#161b22;border-color:#30363d}form.publish label{color:#c9d1d9}form.publish input,form.publish select,form.publish textarea{background:#0d1117;color:#e6edf3;border-color:#30363d}.name,.pub,h1,h2{color:#e6edf3}button:hover{background:#21262d}'
+const CATALOG_DARK = 'ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off,.chip{background:#21262d;color:#8b949e}.m,.pager,.pager a{color:#8b949e}form.search input,form.search select{background:#0d1117;color:#e6edf3;border-color:#30363d}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}form.publish{background:#161b22;border-color:#30363d}.decide input{background:#0d1117;color:#e6edf3;border-color:#30363d}form.publish label{color:#c9d1d9}form.publish input,form.publish select,form.publish textarea{background:#0d1117;color:#e6edf3;border-color:#30363d}.name,.pub,h1,h2{color:#e6edf3}button:hover{background:#21262d}'
 
 /** The person's catalog: an HTML page for a browser, JSON otherwise. */
 export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {}, requests = [], admin = false, adminView = {}, discover }) {
@@ -1486,6 +1528,7 @@ button{font:inherit;font-size:.85rem;padding:.35rem .7rem;border-radius:.45rem;b
 .pub{margin:2rem 0 .75rem}form.publish{display:flex;flex-direction:column;gap:.45rem;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:.9rem 1rem;margin:.75rem 0}
 form.publish label{display:flex;flex-direction:column;gap:.2rem;font-size:.85rem;color:#424a53}form.publish input,form.publish select,form.publish textarea{font:inherit;padding:.35rem .5rem;border:1px solid #d0d7de;border-radius:.4rem}
 li form{display:inline-flex;margin-left:.4rem}
+.decide{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.6rem}.decide form{margin:0}.decide input{font:inherit;font-size:.85rem;padding:.35rem .5rem;border:1px solid #d0d7de;border-radius:.4rem}
 .m{margin:.3rem 0 0;color:#59636e;font-size:.8rem}.m a{color:inherit}.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:0 0 .6rem}.chip{font-size:.75rem;color:#424a53;background:#eef0f2;border-radius:1rem;padding:.1rem .6rem}
 form.search{display:flex;gap:.5rem;margin:0 0 .75rem;width:100%}form.search input{flex:1;font:inherit;padding:.4rem .6rem;border:1px solid #d0d7de;border-radius:.45rem}form.search select{font:inherit;padding:.35rem;border:1px solid #d0d7de;border-radius:.45rem}
 .pager{display:flex;gap:1rem;justify-content:center;align-items:center;font-size:.85rem;color:#59636e;margin:.75rem 0 0}.pager a{color:#1f2328}
@@ -1513,7 +1556,7 @@ async function readSmallBody(req, limit = 4096) {
 }
 
 /** GET shows the person's catalog; POST switches one skill for them. */
-async function handleCatalog(req, res, email, router, catalog) {
+async function handleCatalog(req, res, email, router, catalog, platformAdmin = false) {
   const send = (status, text) => {
     res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
     res.end(`${text}\n`)
@@ -1522,7 +1565,7 @@ async function handleCatalog(req, res, email, router, catalog) {
   if (!catalog) return statusPage(req, res, 'catalog_unavailable')
   let who
   try {
-    who = await router.whois(email)
+    who = await router.whois(email, { platformAdmin })
   } catch (err) {
     console.error(`access-gate: userd: ${err.message}`)
     return statusPage(req, res, 'failed')
@@ -1574,6 +1617,26 @@ async function handleCatalog(req, res, email, router, catalog) {
       const actionName = action
       if (ADMIN_ACTIONS.has(actionName)) {
         if (!identity.admin) return send(403, 'Forbidden: admin only.')
+        if (actionName === 'approve-request' || actionName === 'deny-request') {
+          const request = form.get('request') ?? ''
+          const reason = (form.get('reason') ?? '').trim()
+          const commit = form.get('commit') ?? ''
+          if (!REQUEST_ID.test(request) || reason.length > 500 || (commit && !COMMIT_SHA.test(commit))) return send(400, 'Bad request')
+          try {
+            if (actionName === 'deny-request') await catalog.denyRequest(identity, request, reason)
+            else await catalog.approveRequest(identity, request, commit ? { commit, confirm_hooks: form.get('confirm_hooks') === '1' } : {})
+          } catch (err) {
+            if (err.status === 409 && err.payload?.error === 'confirmation required' && COMMIT_SHA.test(err.payload.commit ?? '')) {
+              return confirmPage(req, res, { action: actionName, request, commit: err.payload.commit, review: err.payload })
+            }
+            const text = requestError(err)
+            if (text) return send(err.status, text)
+            throw err
+          }
+          console.log(`access-gate: catalog ${who.id} ${actionName} ${request}`)
+          res.writeHead(303, { location: `${embedded(req) ? `${CATALOG_PATH}?embed=1` : CATALOG_PATH}#requests`, 'cache-control': 'no-store' })
+          return res.end()
+        }
         const source = form.get('source') ?? form.get('id') ?? ''
         const plugin = form.get('plugin') ?? form.get('name') ?? ''
         const commit = (form.get('commit') ?? '').trim().toLowerCase()
@@ -2113,7 +2176,7 @@ export function start(cfg = config()) {
     if (multi && path === '/m/specialists') {
       return handleSpecialists(req, res, email, router)
     }
-    if (multi && path === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog)
+    if (multi && path === CATALOG_PATH) return handleCatalog(req, res, email, router, catalog, cfg.tailnetUser?.roleOf?.(email) === 'admin')
     if (ours) return notFound(res)
     let to
     try {
