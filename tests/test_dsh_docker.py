@@ -237,6 +237,19 @@ class DshAgentCloudBrandTest(unittest.TestCase):
         self.assertIn("/agent-os/workspace-icon", patch)
         self.assertIn("workspace-icons.mjs", patch)
 
+    def test_new_folder_dialog_stays_in_the_saved_workspace(self):
+        # docs/dsh_specs/dsh-per-user.md (Where workspaces live).
+        patch = (PATCHES / "0006-agent-cloud-workspace-root.patch").read_text(encoding="utf-8")
+        self.assertIn("+    const home = this.root ?? homedir()", patch)
+        self.assertIn("process.env.DSH_DIRECTORY_PICKER_ROOT", patch)
+        self.assertIn(
+            "    DSH_DIRECTORY_PICKER_ROOT=/workspace \\\n",
+            DOCKERFILE.read_text(encoding="utf-8"),
+        )
+        # The folder the dialog is held to must be the one userd mounts.
+        userd = (ROOT / "docker" / "platform" / "userd.mjs").read_text(encoding="utf-8")
+        self.assertIn("'workspace')}:/workspace`", userd)
+
     def test_dockerfile_patches_before_build_and_sets_the_title(self):
         text = DOCKERFILE.read_text(encoding="utf-8")
         apply = text.index("git apply")

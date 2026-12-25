@@ -1,0 +1,187 @@
+diff --git a/packages/host/directory-picker-browse/src/index.ts b/packages/host/directory-picker-browse/src/index.ts
+index 01fe5b9c..b9eb3a08 100644
+--- a/packages/host/directory-picker-browse/src/index.ts
++++ b/packages/host/directory-picker-browse/src/index.ts
+@@ -9,9 +9,9 @@
+  * @module @deepseek-ai/dsh-host-directory-picker-browse
+  */
+ 
+-import { mkdir, opendir, stat } from 'node:fs/promises'
++import { mkdir, opendir, realpath, stat } from 'node:fs/promises'
+ import { homedir } from 'node:os'
+-import { basename, dirname, join, posix, resolve, win32 } from 'node:path'
++import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
+ import type { Context } from '@deepseek-ai/cordis'
+ import z from '@deepseek-ai/schemastery'
+ import {
+@@ -177,6 +177,41 @@ async function directoryRow(
+   return { name, path, hidden: name.startsWith('.') }
+ }
+ 
++/**
++ * Agent Cloud: the only directory tree the picker may show and create in,
++ * from `DSH_DIRECTORY_PICKER_ROOT`. In a person's container only the mounted
++ * workspace folder outlives the container, so a workspace made under the
++ * account's home directory would be lost with it. Unset means DSH's own
++ * behavior: start at the home directory, whole-filesystem scope.
++ * @returns the configured root, or undefined when unset.
++ */
++function pickerRoot(): string | undefined {
++  const value = process.env.DSH_DIRECTORY_PICKER_ROOT
++  if (value === undefined || value === '') return undefined
++  if (!fullyQualified(value)) throw new Error(`DSH_DIRECTORY_PICKER_ROOT must be a fully qualified path: "${value}"`)
++  return resolve(value)
++}
++
++/** The path with symlinks resolved, or the path itself when it cannot be resolved (missing, unreadable). */
++async function canonical(path: string): Promise<string> {
++  try {
++    return await realpath(path)
++  } catch {
++    return path
++  }
++}
++
++/** True when `path` is `root` or below it, comparing real locations so a symlink cannot lead out. */
++async function insideRoot(root: string, path: string): Promise<boolean> {
++  const rest = relative(await canonical(root), await canonical(path))
++  return rest !== '..' && !rest.startsWith(`..${sep}`) && !isAbsolute(rest)
++}
++
++/** The reason shown in the dialog when a path is outside the root. */
++function outsideMessage(root: string): string {
++  return `only folders under ${root} are saved`
++}
++
+ /** Validated plugin configuration. */
+ export interface Config {
+   /** Complete-result bound of one listing level; see {@link BrowseDirectoryPicker.Config}. */
+@@ -202,6 +237,9 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+     createDirectory: (path, name) => this.createDirectory(path, name),
+   }
+ 
++  /** Agent Cloud: see {@link pickerRoot}. */
++  private readonly root = pickerRoot()
++
+   constructor(ctx: Context, private readonly config: Config) {
+     super(ctx)
+   }
+@@ -215,7 +253,9 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+   }
+ 
+   private async list(path?: string, signal?: AbortSignal): Promise<DirectoryListing> {
+-    const home = homedir()
++    // With a root, the root is also the anchor the breadcrumb starts at, so
++    // the dialog offers no jump target above it.
++    const home = this.root ?? homedir()
+     // The seam contract takes fully qualified paths only; resolve() would
+     // silently rebase a relative or empty wire value under the host process
+     // cwd (or, for rooted drive-less Windows forms, its current drive).
+@@ -223,6 +263,9 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+       throw new DirectoryPickerError('directory-unreadable', path, `cannot list "${path}": not a fully qualified path`)
+     }
+     const target = resolve(path ?? home)
++    if (this.root !== undefined && !await raceAbort(insideRoot(this.root, target), signal)) {
++      throw new DirectoryPickerError('directory-unreadable', target, `cannot open ${target}: ${outsideMessage(this.root)}`)
++    }
+     // Stream the level (opendir, one dirent at a time) into a name-sorted
+     // window of maxEntries + 1 candidates: memory stays bounded no matter how
+     // many children the directory holds, the window keeps the name-sorted
+@@ -287,6 +330,9 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+       signal?.throwIfAborted()
+       const row = await directoryRow(target, candidate.name, candidate.isDirectory, candidate.isSymbolicLink, signal)
+       if (row === null) continue
++      // A symlink that leads out of the root could not be opened; do not offer it.
++      if (this.root !== undefined && candidate.isSymbolicLink
++        && !await raceAbort(insideRoot(this.root, row.path), signal)) continue
+       if (entries.length === this.config.maxEntries) {
+         truncated = true
+         break
+@@ -309,6 +355,9 @@ export default class BrowseDirectoryPicker extends DirectoryPicker {
+       throw new DirectoryPickerError('directory-create-failed', join(parent, name), `"${name}" is not a single path segment`)
+     }
+     const target = join(parent, name)
++    if (this.root !== undefined && !await insideRoot(this.root, parent)) {
++      throw new DirectoryPickerError('directory-create-failed', target, `cannot create ${target}: ${outsideMessage(this.root)}`)
++    }
+     try {
+       // Non-recursive: the parent is the directory the browser is showing, so
+       // a missing parent is a real failure, not a level to invent.
+diff --git a/packages/host/directory-picker-browse/tests/service.spec.ts b/packages/host/directory-picker-browse/tests/service.spec.ts
+index 2ea63a59..222004b9 100644
+--- a/packages/host/directory-picker-browse/tests/service.spec.ts
++++ b/packages/host/directory-picker-browse/tests/service.spec.ts
+@@ -3,7 +3,7 @@
+ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+ import { homedir, tmpdir } from 'node:os'
+ import { basename, join } from 'node:path'
+-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
++import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+ import { Context } from '@deepseek-ai/cordis'
+ import { DirectoryPickerError } from '@deepseek-ai/dsh-host-directory-picker'
+ import type { DirectoryPickerBrowseCapability } from '@deepseek-ai/dsh-host-directory-picker'
+@@ -229,3 +229,64 @@ describe('BrowseDirectoryPicker', () => {
+     expect((missingParent as DirectoryPickerError).code).toBe('directory-create-failed')
+   })
+ })
++
++describe('DSH_DIRECTORY_PICKER_ROOT (Agent Cloud)', () => {
++  /** Run `body` against a picker confined to `value`. */
++  async function confined(value: string, body: (picker: DirectoryPickerBrowseCapability) => Promise<void>): Promise<void> {
++    vi.stubEnv('DSH_DIRECTORY_PICKER_ROOT', value)
++    const ctx = new Context()
++    const fiber = ctx.plugin(BrowseDirectoryPicker)
++    try {
++      await fiber.await()
++      const picked = ctx.get('directoryPicker')!.capability()
++      if (picked.kind !== 'browse') throw new Error('browse backend must advertise the browse capability')
++      await body(picked)
++    } finally {
++      await fiber.dispose()
++      vi.unstubAllEnvs()
++    }
++  }
++
++  it('opens at the root, anchors the breadcrumb there, and creates inside it', async () => {
++    const saved = await mkdtemp(join(root, 'saved-'))
++    await confined(saved, async (picker) => {
++      const listing = await picker.list()
++      expect(listing.path).toBe(saved)
++      expect(listing.home).toBe(saved)
++      const created = await picker.createDirectory(saved, 'coding')
++      expect(created).toBe(join(saved, 'coding'))
++      expect((await picker.list(created)).path).toBe(created)
++    })
++  })
++
++  it('refuses to list or create outside the root, including a sibling that shares its prefix', async () => {
++    const saved = join(root, 'ws')
++    await mkdir(saved)
++    await mkdir(join(root, 'ws-other'))
++    await confined(saved, async (picker) => {
++      for (const outside of [root, join(root, 'ws-other'), join(saved, '..'), homedir()]) {
++        await expect(picker.list(outside)).rejects.toMatchObject({ code: 'directory-unreadable' })
++        await expect(picker.createDirectory(outside, 'coding')).rejects.toMatchObject({ code: 'directory-create-failed' })
++      }
++      await expect(picker.list(root)).rejects.toThrow(`only folders under ${saved} are saved`)
++    })
++  })
++
++  it('hides and refuses a symlink that leads out, and keeps one that stays inside', async () => {
++    const saved = await mkdtemp(join(root, 'links-'))
++    await mkdir(join(saved, 'real'))
++    await symlink(join(saved, 'real'), join(saved, 'inner'), 'junction')
++    await symlink(join(root, 'projects'), join(saved, 'escape'), 'junction')
++    await confined(saved, async (picker) => {
++      expect((await picker.list()).entries.map(entry => entry.name)).toEqual(['inner', 'real'])
++      await expect(picker.list(join(saved, 'escape'))).rejects.toMatchObject({ code: 'directory-unreadable' })
++      await expect(picker.createDirectory(join(saved, 'escape'), 'x')).rejects.toMatchObject({ code: 'directory-create-failed' })
++    })
++  })
++
++  it('treats an empty value as unset', async () => {
++    await confined('', async (picker) => {
++      expect((await picker.list(root)).home).toBe(homedir())
++    })
++  })
++})
