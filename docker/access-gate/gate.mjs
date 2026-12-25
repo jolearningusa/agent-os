@@ -366,6 +366,8 @@ export function userdRouter(cfg, fetchImpl = fetch) {
   const cache = new Map() // email -> { id, host, secret, checkedAt }
   // userd names the container (its name depends on the stack); tests map ids to 127.0.0.1.
   const hostFor = cfg.hostFor ?? ((id, host) => (/^[a-z0-9][a-z0-9-]{0,62}$/.test(host ?? '') ? host : `dsh-${id}`))
+  // A node id (n_…) is not a container name: never let hostFor replace it (DR2).
+  const upstreamOf = (id, host, node) => (node ? host : hostFor(id, host))
   const call = async (method, path, body) => {
     const res = await fetchImpl(`${cfg.userdUrl}${path}`, {
       method,
@@ -380,7 +382,7 @@ export function userdRouter(cfg, fetchImpl = fetch) {
     /** @returns {Promise<{state:'ready', id, host, secret} | {state:string}>} */
     async resolve(email) {
       const hit = cache.get(email)
-      if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: hostFor(hit.id, hit.host), secret: hit.secret }
+      if (hit && Date.now() - hit.checkedAt < 15000) return { state: 'ready', id: hit.id, host: upstreamOf(hit.id, hit.host, hit.node), secret: hit.secret }
       const ensured = await call('POST', '/ensure', { email })
       if (ensured.json.error) return { state: ensured.json.error }
       const { id, state, host, node } = ensured.json
@@ -394,8 +396,8 @@ export function userdRouter(cfg, fetchImpl = fetch) {
         if (got.status !== 200) return { state: 'starting' }
         secret = fromB64url(got.json.secret)
       }
-      cache.set(email, { id, host, secret, checkedAt: Date.now() })
-      return { state: 'ready', id, host: hostFor(id, host), secret }
+      cache.set(email, { id, host, node: node === true, secret, checkedAt: Date.now() })
+      return { state: 'ready', id, host: upstreamOf(id, host, node === true), secret }
     },
     forget(email) { cache.delete(email) },
     /** The person's conversations from userd (never starts their DSH). */
@@ -591,20 +593,24 @@ function imageBlock(image, self, embedField) {
   if (!image) return ''
   const chosen = image.chosen ?? ''
   const effective = image.image ?? image.default
-  const value = chosen || effective || ''
+  const known = chosen === image.coding || chosen === image.default
+  const option = (ref, label) => `<option value="${escapeHtml(ref)}"${ref === effective ? ' selected' : ''}>${escapeHtml(ref)} (${label})</option>`
   const options = []
+  // A custom image matches no preset: do not show one as if it were chosen (DR5).
+  if (chosen && !known) options.push('<option value="" selected disabled>Custom image (below)</option>')
   if (image.coding && image.coding !== image.default) {
-    options.push(`<option value="${escapeHtml(image.coding)}">${escapeHtml(image.coding)} (coding image)</option>`)
+    options.push(option(image.coding, 'coding image'))
   }
-  options.push(`<option value="${escapeHtml(image.default)}">${escapeHtml(image.default)} (default)</option>`)
-  const known = image.coding === value || image.default === value
+  options.push(option(image.default, 'default'))
   return `<section class="card"><h2>Image</h2>
 <p class="sub">Your Agent Cloud starts from <code>${escapeHtml(effective)}</code>${chosen ? ' (your choice)' : ''}. A new image takes effect the next time it starts; a running one is left alone.</p>
 <p class="sub">The coding image adds toolchains and language servers for coding workspaces. Pick a custom image you built from the Agent OS DSH base image, or leave it automatic: coding workspaces get the coding image, everything else the default.</p>
 <form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="image">
-<label>Choose an image <select name="preset">${options.join('')}</select></label>
-<label>Or enter a custom image reference <input name="image" value="${escapeHtml(chosen && !known ? chosen : '')}" maxlength="512" placeholder="ghcr.io/you/agent-os-dsh-coding:1"></label>
+<label>Choose an image <select name="preset" required>${options.join('')}</select></label>
 <button type="submit">Save image</button></form>
+<form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="image">
+<label>Or enter a custom image reference <input name="image" value="${escapeHtml(chosen && !known ? chosen : '')}" maxlength="512" placeholder="alice-dsh-coding:1" required></label>
+<button type="submit">Save custom image</button></form>
 <form method="post" action="${self}">${embedField}<input type="hidden" name="action" value="image-auto"><button type="submit">Use automatic image</button></form></section>`
 }
 
@@ -812,7 +818,10 @@ async function handleWorkspaces(req, res, email, router) {
           : ((form.get('image') ?? '').trim() || (form.get('preset') ?? '').trim())
         const got = await router.setUserImage(who.id, image)
         if (got.json.error) {
-          const messages = { image_required: 'Enter an image reference.' }
+          const messages = {
+            image_required: 'Enter an image reference.',
+            image_missing: 'That image is not on this server. Ask the operator to load it.',
+          }
           return send(got.status === 404 ? 404 : 400, messages[got.json.error] || 'That image reference is not valid.')
         }
       } else if (action === 'update') {

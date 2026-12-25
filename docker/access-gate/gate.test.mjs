@@ -504,3 +504,121 @@ test('userd router exposes the image choice and the gate forwards set/clear', as
   assert.deepEqual(JSON.parse(posts[0].body), { image: 'my-dsh:1' })
   assert.deepEqual(JSON.parse(posts[1].body), {})
 })
+
+test('DR2: a ready node host is routed to its node id (hostFor never rewrites it), before and after the cache', async () => {
+  let ensures = 0
+  const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  const router = userdRouter({ userdUrl: 'http://userd', userdToken: 't' }, async (url, init) => {
+    if (url.endsWith('/ensure') && init.method === 'POST') {
+      ensures += 1
+      // The real userd answers this for a node host that reported online and meets the floor.
+      return reply({ id: 'uaaaaaaaaaaaa', state: 'ready', host: 'n_abcdefgh1234', image: 'ghcr.io/alice/dsh:1', node: true, contract_version: 1 })
+    }
+    if (url.endsWith('/users/uaaaaaaaaaaaa/browser-secret')) return reply({ secret: randomBytes(32).toString('base64url') })
+    return reply({})
+  })
+  // The default hostFor accepts only [a-z0-9-]: `n_…` has an underscore and would become `dsh-uaaaaaaaaaaaa`.
+  const first = await router.resolve('alice-test@example.com')
+  assert.equal(first.state, 'ready')
+  assert.equal(first.host, 'n_abcdefgh1234', 'node ids are not container names; hostFor must not rewrite them')
+  const cached = await router.resolve('alice-test@example.com')
+  assert.equal(cached.host, 'n_abcdefgh1234', 'the cached answer keeps the node id')
+  assert.equal(ensures, 1, 'second resolve came from the cache')
+
+  // A platform answer still goes through hostFor as before (invalid host falls back to dsh-<id>).
+  const platform = userdRouter({ userdUrl: 'http://userd', userdToken: 't' }, async (url) => {
+    if (url.endsWith('/ensure')) return reply({ id: 'ubbbbbbbbbbbb', state: 'ready', host: 'not a host!' })
+    if (url.endsWith('/users/ubbbbbbbbbbbb/browser-secret')) return reply({ secret: randomBytes(32).toString('base64url') })
+    return reply({})
+  })
+  assert.equal((await platform.resolve('bob-test@example.com')).host, 'dsh-ubbbbbbbbbbbb')
+})
+
+test('DR5: the Image card marks the current option and posts each field from its own form', async () => {
+  const { startTailnetGate, loginHeaders, listen } = await import('./platform-test.mjs')
+  const page = async (choice) => {
+    const userd = http.createServer(async (req, res) => {
+      let body = ''
+      for await (const c of req) body += c
+      const u = req.url ?? ''
+      const sendJson = (b, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)) }
+      if (u === '/ensure') return sendJson({ id: 'uaaaaaaaaaaaa', state: 'ready', host: '127.0.0.2' })
+      if (u === '/whois') return sendJson({ id: 'uaaaaaaaaaaaa', teams: [], admin: false })
+      if (u === '/users/uaaaaaaaaaaaa/browser-secret') return sendJson({ secret: randomBytes(32).toString('base64url') })
+      if (u === '/users/uaaaaaaaaaaaa/image') return sendJson(choice)
+      if (u.endsWith('/list')) return sendJson({ id: 'uaaaaaaaaaaaa', workspaces: [], conversations: [], specialists: [] })
+      return sendJson({})
+    })
+    const userdPort = await listen(userd)
+    const { port, close } = await startTailnetGate({ upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't' })
+    try {
+      return await new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port, path: '/m/workspaces', headers: { host: 'agent.example', accept: 'text/html', ...loginHeaders('alice-test@example.com') } }, (res) => {
+          let text = ''
+          res.on('data', (c) => { text += c })
+          res.on('end', () => resolve(text))
+        }).on('error', reject)
+      })
+    } finally { close(); userd.close() }
+  }
+  const card = (html) => html.slice(html.indexOf('<h2>Image</h2>'), html.indexOf('</section>', html.indexOf('<h2>Image</h2>')))
+
+  // Coding workspace, no saved choice: the effective (coding) option is selected.
+  const auto = card(await page({ image: 'agent-os-dsh-dev:local', chosen: null, default: 'agent-os-dsh:local', coding: 'agent-os-dsh-dev:local' }))
+  assert.match(auto, /<option value="agent-os-dsh-dev:local" selected>agent-os-dsh-dev:local \(coding image\)<\/option>/)
+  assert.doesNotMatch(auto, /<option value="agent-os-dsh:local"[^>]*selected/)
+  // One form per input: the preset select and the custom box are not submitted together.
+  assert.equal((auto.match(/<form /g) ?? []).length, 3, 'preset form, custom form, automatic form')
+  assert.match(auto, /<select name="preset" required>/)
+  assert.match(auto, /<input name="image" value="" maxlength="512" placeholder="alice-dsh-coding:1" required>/)
+  assert.match(auto, /name="preset"[\s\S]*?<\/form>[\s\S]*?<form[^>]*>[\s\S]*?<input name="image"/)
+
+  // Default image chosen explicitly: default is selected.
+  const slim = card(await page({ image: 'agent-os-dsh:local', chosen: 'agent-os-dsh:local', default: 'agent-os-dsh:local', coding: 'agent-os-dsh-dev:local' }))
+  assert.match(slim, /<option value="agent-os-dsh:local" selected>agent-os-dsh:local \(default\)<\/option>/)
+  assert.doesNotMatch(slim, /<option value="agent-os-dsh-dev:local"[^>]*selected/)
+
+  // Custom image: a disabled placeholder is selected so no preset looks chosen,
+  // and the custom box holds the reference.
+  const custom = card(await page({ image: 'alice-dsh-coding:1', chosen: 'alice-dsh-coding:1', default: 'agent-os-dsh:local', coding: 'agent-os-dsh-dev:local' }))
+  assert.match(custom, /<option value="" selected disabled>Custom image \(below\)<\/option>/)
+  assert.doesNotMatch(custom, /<option value="agent-os-dsh[^"]*"[^>]*selected>/)
+  assert.match(custom, /<input name="image" value="alice-dsh-coding:1"/)
+})
+
+test('DR3: the gate shows fixed text for image_missing and keeps the form same-origin', async () => {
+  const { startTailnetGate, loginHeaders, listen } = await import('./platform-test.mjs')
+  let posted = null
+  const userd = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    const u = req.url ?? ''
+    const sendJson = (b, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)) }
+    if (u === '/whois') return sendJson({ id: 'uaaaaaaaaaaaa', teams: [], admin: false })
+    if (u === '/users/uaaaaaaaaaaaa/image') {
+      posted = JSON.parse(body || '{}')
+      return sendJson({ error: 'image_missing' }, 400)
+    }
+    return sendJson({})
+  })
+  const userdPort = await listen(userd)
+  const { port, close } = await startTailnetGate({ upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't' })
+  try {
+    const got = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port, path: '/m/workspaces', method: 'POST',
+        headers: { host: 'agent.example', origin: 'http://agent.example', 'content-type': 'application/x-www-form-urlencoded', ...loginHeaders('alice-test@example.com') },
+      }, (res) => {
+        let text = ''
+        res.on('data', (c) => { text += c })
+        res.on('end', () => resolve({ status: res.statusCode, text }))
+      })
+      req.on('error', reject)
+      req.end('action=image&image=ghcr.io/you/agent-os-dsh-coding%3A1')
+    })
+    assert.equal(got.status, 400)
+    assert.equal(got.text.trim(), 'That image is not on this server. Ask the operator to load it.')
+    assert.deepEqual(posted, { image: 'ghcr.io/you/agent-os-dsh-coding:1' })
+    assert.equal(got.text.includes('docker'), false, 'no Docker error text reaches the browser')
+  } finally { close(); userd.close() }
+})
