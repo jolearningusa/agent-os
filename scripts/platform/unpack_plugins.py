@@ -342,9 +342,38 @@ def _copy_plugin_skills(
     return copied
 
 
-def _clear_dir_in_place(directory: Path) -> None:
+def _read_rows(path: Path, key: str) -> list[dict]:
+    """Rows of a catalogd state file. A damaged file stops the unpack."""
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding='utf-8'))
+    rows = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError(f'{path.name} has no {key} list')
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def admin_installs(catalog_dir: Path, kind: str) -> dict[str, bool]:
+    """Names an admin installed through catalogd, and whether each is opt-in."""
+    everyone = {
+        row.get('slug')
+        for row in _read_rows(catalog_dir / 'installed.json', 'entries')
+        if row.get('default_for') == 'everyone'
+    }
+    return {
+        row['name']: row['name'] not in everyone
+        for row in _read_rows(catalog_dir / 'sources.json', 'installs')
+        if row.get('kind') == kind
+        and isinstance(row.get('name'), str)
+        and KEBAB_RE.match(row['name'])
+    }
+
+
+def _clear_dir_in_place(directory: Path, keep: frozenset[str] = frozenset()) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for child in directory.iterdir():
+        if child.name in keep:
+            continue
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
         else:
@@ -354,17 +383,28 @@ def _clear_dir_in_place(directory: Path) -> None:
 def unpack_catalog_plugins(
     repo_dir: Path, catalog_dir: Path, mount_root: str = '/opt/agent-os/catalog'
 ) -> dict:
-    """Unpack ``repo_dir/catalog/plugins/*`` into ``catalog_dir``."""
+    """Unpack ``repo_dir/catalog/plugins/*`` into ``catalog_dir``.
+
+    Plugins an admin installed through catalogd stay as they are; a repo
+    plugin of the same name wins.
+    """
     plugins_src = repo_dir / 'catalog' / 'plugins'
     plugins_dest = catalog_dir / 'plugins'
     skills_dest = catalog_dir / 'skills'
     patch_file = catalog_dir / 'plugins.patch.yml'
     skills_dest.mkdir(parents=True, exist_ok=True)
-    _clear_dir_in_place(plugins_dest)
+    repo_names = {p.name for p in plugins_src.iterdir()} if plugins_src.is_dir() else set()
+    installs = {
+        name: is_opt_in
+        for name, is_opt_in in admin_installs(catalog_dir, 'plugin').items()
+        if name not in repo_names and (plugins_dest / name).is_dir()
+    }
+    _clear_dir_in_place(plugins_dest, frozenset(installs))
 
     summary: dict[str, list[str]] = {
         'plugins': [],
         'opt_in': [],
+        'kept': sorted(installs),
         'skills': [],
         'mcp_servers': [],
         'hooks': [],
@@ -373,10 +413,13 @@ def unpack_catalog_plugins(
     }
     rows: list[dict] = []
     used_servers: set[str] = set()
-    opt_in = load_opt_in_plugins(repo_dir)
+    opt_in = load_opt_in_plugins(repo_dir) - set(installs)
+    opt_in |= {name for name, is_opt_in in installs.items() if is_opt_in}
 
-    if plugins_src.is_dir():
-        for plugin_dir in sorted(p for p in plugins_src.iterdir() if p.is_dir()):
+    sources = [p for p in plugins_src.iterdir() if p.is_dir()] if plugins_src.is_dir() else []
+    sources += [plugins_dest / name for name in installs]
+    if sources:
+        for plugin_dir in sorted(sources, key=lambda p: p.name):
             name = plugin_dir.name
             if name.startswith('_'):
                 continue
@@ -390,11 +433,12 @@ def unpack_catalog_plugins(
                 summary['warnings'].append(f'skip plugin {name}: {exc}')
                 continue
 
-            shutil.copytree(
-                plugin_dir,
-                plugins_dest / name,
-                ignore=shutil.ignore_patterns('.git', 'logs'),
-            )
+            if name not in installs:
+                shutil.copytree(
+                    plugin_dir,
+                    plugins_dest / name,
+                    ignore=shutil.ignore_patterns('.git', 'logs'),
+                )
             if name in opt_in:
                 summary['opt_in'].append(name)
                 continue
@@ -445,7 +489,16 @@ def main(argv: list[str] | None = None) -> int:
         default='/opt/agent-os/catalog',
         help='Read-only catalog mount path inside DSH containers',
     )
+    parser.add_argument(
+        '--installed-skills',
+        action='store_true',
+        help='Only print the skills an admin installed, one per line',
+    )
     args = parser.parse_args(argv)
+    if args.installed_skills:
+        for name in sorted(admin_installs(args.catalog_dir, 'skill')):
+            print(name)
+        return 0
     summary = unpack_catalog_plugins(args.repo_dir, args.catalog_dir, args.mount_root)
     for warning in summary['warnings']:
         print(f'unpack-plugins: {warning}', file=sys.stderr)
@@ -453,7 +506,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f'plugins: {len(summary["plugins"])} ({plugins}); '
         f'+{len(summary["skills"])} skills, {len(summary["mcp_servers"])} mcp, '
-        f'{len(summary["hooks"])} hooks, {len(summary["agents"])} agents'
+        f'{len(summary["hooks"])} hooks, {len(summary["agents"])} agents; '
+        f'{len(summary["kept"])} admin-installed kept'
     )
     return 0
 

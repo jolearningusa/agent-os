@@ -320,6 +320,86 @@ class PluginSyncAndUnpackTest(unittest.TestCase):
         self.assertEqual(list((self.catalog_out / 'plugins').iterdir()), [])
         self.assertFalse((self.catalog_out / 'plugins.patch.yml').exists())
 
+    def _fetch(self) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ['bash', str(FETCH), str(self.catalog_out), self.llm_agents.as_uri(), 'main'],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+
+    def _install(self, name: str, default_for: str) -> None:
+        """Put a plugin where catalogd puts one an admin installed."""
+        plugin = self.catalog_out / 'plugins' / name
+        (plugin / '.claude-plugin').mkdir(parents=True)
+        (plugin / '.claude-plugin' / 'plugin.json').write_text(json.dumps({'name': name}))
+        mcp = {name: {'type': 'http', 'url': f'https://{name}.example.com/'}}
+        (plugin / '.mcp.json').write_text(json.dumps(mcp))
+        _write_skill(plugin / 'skills', f'{name}-skill', f'{name}-skill')
+        self.installs.append({'name': name, 'kind': 'plugin'})
+        self.entries.append({'slug': name, 'default_for': default_for})
+
+    def _write_state(self) -> None:
+        for file, state in (
+            ('sources.json', {'sources': [], 'installs': self.installs}),
+            ('installed.json', {'entries': self.entries}),
+        ):
+            (self.catalog_out / file).write_text(json.dumps(state))
+
+    def test_deploy_keeps_what_an_admin_installed(self):
+        self.installs, self.entries = [], []
+        _write_skill(self.llm_agents / 'shared' / 'skills', 'from-repo', 'from-repo')
+        repo_plugin = self.llm_agents / 'catalog' / 'plugins' / 'clash' / '.claude-plugin'
+        repo_plugin.mkdir(parents=True)
+        (repo_plugin / 'plugin.json').write_text(json.dumps({'name': 'clash', 'version': 'repo'}))
+        self._commit(self.llm_agents, 'repo content')
+
+        self._install('quiet', 'opt-in')
+        self._install('shared', 'everyone')
+        self._install('clash', 'opt-in')
+        for name in ('loose', 'from-repo', 'leftover'):
+            _write_skill(self.catalog_out / 'skills', name, name, {'old.md': 'x'})
+        (self.catalog_out / 'plugins' / 'leftover').mkdir()
+        self.installs += [{'name': n, 'kind': 'skill'} for n in ('loose', 'from-repo', '../x')]
+        self._write_state()
+
+        for _ in range(2):  # a second deploy changes nothing more
+            fetched = self._fetch()
+            self.assertEqual(fetched.returncode, 0, fetched.stderr)
+            self.assertIn('2 admin-installed kept', fetched.stdout)
+            plugins = sorted(p.name for p in (self.catalog_out / 'plugins').iterdir())
+            self.assertEqual(plugins, ['clash', 'quiet', 'shared'])
+            skills = sorted(p.name for p in (self.catalog_out / 'skills').iterdir())
+            expected = ['from-repo', 'loose', 'shared-skill', 'spec-writer']
+            self.assertEqual(skills, expected)
+        self.assertFalse((self.catalog_out / 'skills' / 'from-repo' / 'old.md').exists())
+        clash = self.catalog_out / 'plugins' / 'clash' / '.claude-plugin' / 'plugin.json'
+        self.assertIn('repo', clash.read_text())
+        rows = (self.catalog_out / 'plugins.patch.yml').read_text()
+        self.assertIn('https://shared.example.com/', rows)
+        self.assertNotIn('quiet', rows)
+
+        # A damaged record must not read as "nothing installed".
+        for file in ('sources.json', 'installed.json'):
+            self._write_state()
+            (self.catalog_out / file).write_text('{}')
+            failed = self._fetch()
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('cannot read what admins installed', failed.stderr)
+            self.assertTrue((self.catalog_out / 'plugins' / 'quiet').is_dir())
+            self.assertTrue((self.catalog_out / 'skills' / 'loose').is_dir())
+
+        with self.assertRaisesRegex(ValueError, 'installed.json has no entries list'):
+            unpack_plugins.admin_installs(self.catalog_out, 'plugin')
+
+        self._write_state()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            args = [str(self.llm_agents), str(self.catalog_out)]
+            self.assertEqual(unpack_plugins.main([*args, '--installed-skills']), 0)
+            self.assertEqual(unpack_plugins.main(args), 0)
+        self.assertTrue(out.getvalue().startswith('from-repo\nloose\nplugins: '))
+
     def test_sync_validation_and_negative_cases(self):
         empty_repo = self.base / 'empty-repo'
         _git(self.base, 'init', '--quiet', '--initial-branch=main', str(empty_repo), env=self.env)
