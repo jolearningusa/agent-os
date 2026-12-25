@@ -283,15 +283,22 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const minContractVersion = Number.isSafeInteger(cfg.byocMinContractVersion) && cfg.byocMinContractVersion >= 0
     ? cfg.byocMinContractVersion : 1
   const nodesFile = join(cfg.usersDir, 'nodes.json')
+  const readNodes = () => {
+    if (!existsSync(nodesFile)) return []
+    const data = JSON.parse(readFileSync(nodesFile, 'utf8'))
+    const nodes = data?.nodes
+    if (!nodes || typeof nodes !== 'object' || Array.isArray(nodes)) throw new Error('nodes.json: no nodes object')
+    return Object.entries(nodes).filter(([, node]) => node && typeof node === 'object' && !Array.isArray(node))
+  }
+  /** Only a missing file means "no nodes". A damaged one keeps the last good state (DR7). */
   const loadNodes = () => {
+    let entries
+    try { entries = readNodes() } catch (err) {
+      log(`userd: nodes.json unreadable, keeping the last good state: ${err.message}`)
+      return
+    }
     byocNodes.clear()
-    try {
-      const data = JSON.parse(readFileSync(nodesFile, 'utf8'))
-      if (!data || typeof data !== 'object' || Array.isArray(data)) return
-      for (const [id, node] of Object.entries(data.nodes ?? {})) {
-        if (node && typeof node === 'object' && !Array.isArray(node)) byocNodes.set(id, node)
-      }
-    } catch { /* first node or no BYOC state yet */ }
+    for (const [id, node] of entries) byocNodes.set(id, node)
   }
   const saveNodes = () => {
     const tmp = `${nodesFile}.tmp`
@@ -426,6 +433,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       chosen = ref.image
     }
     if (!registry.setImage(id, chosen)) return { error: 'not_found' }
+    failedAt.delete(id) // a new choice may start at once (DR4)
     return imageChoiceOf(id)
   }
 
@@ -558,10 +566,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   function containerConfig(id) {
     const net = networkName(id)
     const catalog = catalogOn()
-    const tokenHost = catalogTokenHost(id)
+    const image = imageFor(id)
+    // Only our own images delete the admin token before DSH starts (see
+    // docker/dsh/entrypoint.sh and dsh-catalog.mjs prepare); a custom image
+    // has its own entrypoint and could keep it, so it never gets it (DR1).
+    const ownImage = image === cfg.image || (cfg.imageDev && image === cfg.imageDev)
+    const tokenHost = ownImage ? catalogTokenHost(id) : ''
     const base = cfg.modelProxyUrl.replace(/\/$/, '')
     const membership = teamsFor(registry.emailFor(id), readTeams(cfg.usersDir))
-    const image = imageFor(id)
     return {
       Image: image,
       Env: [
@@ -737,7 +749,8 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const id = fields.id === undefined ? `n_${randomBytes(8).toString('hex')}` : nodeIdFor(fields.id)
     if (!id) return { error: 'bad_node_id' }
     if (findNode(id)) return { error: 'node_exists' }
-    if (nodeOf(who.id)) return { error: 'node_exists' }
+    const current = nodeOf(who.id)
+    if (current && !current.revoked) return { error: 'node_exists' }
     const node = {
       id,
       owner_user_id: who.id,
@@ -761,6 +774,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       if (ref.error) return ref
       node.image = ref.image
     }
+    if (current) byocNodes.delete(current.id) // a new device replaces a revoked one (DR6)
     byocNodes.set(id, node)
     saveNodes()
     return { id: who.id, node: publicNode(node) }
@@ -804,7 +818,9 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
       return { id, state: 'ready', host: containerName(id) }
     }
     if (now.state === 'starting') return { id, state: 'starting' }
-    if (now.state === 'failed' || Date.now() - (failedAt.get(id) ?? 0) < 60000) {
+    // A failed container from another image than the current choice is replaced (DR4).
+    const switched = now.state === 'failed' && now.image && now.image !== imageFor(id)
+    if ((now.state === 'failed' && !switched) || Date.now() - (failedAt.get(id) ?? 0) < 60000) {
       return { id, state: 'failed' }
     }
     if (now.state === 'stale') {
@@ -813,7 +829,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     } else {
     // stopped: start it if there is room.
     const running = await runningUsers()
-    if (running.length >= cfg.maxRunning) {
+    if (running.length >= cfg.maxRunning && !running.includes(id)) {
       log(`userd: capacity_full for ${id} (${running.length}/${cfg.maxRunning} running)`)
       return { id, state: 'capacity_full' }
     }
@@ -1228,6 +1244,9 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         if (req.method === 'POST' && action === 'image') {
           const body = JSON.parse((await readBody(req)) || '{}')
           if (body.image !== undefined && typeof body.image !== 'string') return sendJson(res, 400, { error: 'bad_image_reference' })
+          // Refuse before saving, so a missing image never replaces a working choice (DR3).
+          const ref = body.image === undefined ? {} : imageReference(body.image)
+          if (ref.image && !await docker.inspectImage(ref.image)) return sendJson(res, 400, { error: 'image_missing' })
           const out = setUserImage(id, body.image)
           return sendJson(res, out.error ? 400 : 200, out)
         }

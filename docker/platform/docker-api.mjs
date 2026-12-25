@@ -58,6 +58,12 @@ export function dockerClient(socketPath, version = 'v1.44') {
     startContainer: (name) => call('POST', `/containers/${encodeURIComponent(name)}/start`),
     stopContainer: (name, seconds = 30) => call('POST', `/containers/${encodeURIComponent(name)}/stop?t=${seconds}`, undefined, { timeoutMs: (seconds + 30) * 1000 }),
     removeContainer: (name) => call('DELETE', `/containers/${encodeURIComponent(name)}?force=true`),
+    inspectImage: async (ref) => {
+      try { return await call('GET', `/images/${encodeURIComponent(ref)}/json`, undefined, { timeoutMs: 5000 }) } catch (err) {
+        if (err.status === 404) return undefined
+        throw err
+      }
+    },
     inspectNetwork: async (name) => {
       try { return await call('GET', `/networks/${encodeURIComponent(name)}`) } catch (err) {
         if (err.status === 404) return undefined

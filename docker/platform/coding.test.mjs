@@ -3,7 +3,7 @@
 // userd's choice of the dsh-dev image. No Docker: userd gets a fake Docker API.
 //   node --test docker/platform/coding.test.mjs
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -305,11 +305,14 @@ test('commandExists finds executables on PATH only when they are really there', 
 function fakeDocker() {
   const containers = new Map()
   const networks = new Map()
+  const presentImages = new Set(['agent-os-dsh:test', 'agent-os-dsh-dev:test'])
   return {
     containers,
+    presentImages,
+    health: 'healthy',
     async inspectContainer(name) {
       const c = containers.get(name)
-      return c ? { ...c, State: { ...c.State, Health: { Status: 'healthy' } } } : undefined
+      return c ? { ...c, State: { ...c.State, Health: { Status: this.health } } } : undefined
     },
     async listContainers(labels) {
       const [k, v] = labels[0].split('=')
@@ -327,6 +330,8 @@ function fakeDocker() {
     async removeNetwork(name) { networks.delete(name) },
     async connectNetwork(net, container) { networks.get(net).Containers[container] = { Name: container } },
     async disconnectNetwork(net, container) { delete networks.get(net)?.Containers[container] },
+    // Images the fake host already has; anything else is a 404 (not loaded, never pulled).
+    async inspectImage(ref) { return presentImages.has(ref) ? { Id: `sha256:${ref}` } : undefined },
   }
 }
 
@@ -528,7 +533,8 @@ test('a person can pick their own image; the choice wins over the coding default
 })
 
 test('the image choice API is bearer-protected and only the person themselves can change it', async () => {
-  const { userd } = fixture()
+  const { userd, docker } = fixture()
+  docker.presentImages.add('my-dsh:1')
   const id = userd.registry.create('erin-coding@example.com')
   const port = await listen(userd.server)
   closers.push(() => userd.server.close())
@@ -551,4 +557,201 @@ test('the image choice API is bearer-protected and only the person themselves ca
   const ensured = await userd.ensure('erin-coding@example.com')
   assert.equal(ensured.node, true)
   assert.equal(ensured.image, null)
+})
+
+// ---- PR 164 review corrections (DR1–DR7) -----------------------------------
+
+test('DR1: a custom image never gets the catalog admin token; our own images still do', async () => {
+  const catalogDir = mkdtempSync(join(tmpdir(), 'coding-catalog-'))
+  mkdirSync(join(catalogDir, 'skills'), { recursive: true })
+  const token = 'test-catalog-token'
+  const { userd, docker, settle } = fixture({ catalogDir, catalogToken: token })
+  const envOf = (id) => Object.fromEntries(userd.containerConfig(id).Env.map((e) => e.split(/=(.*)/s).slice(0, 2)))
+  const bindsOf = (id) => userd.containerConfig(id).HostConfig.Binds
+
+  const { id } = await userd.ensure('fay-coding@example.com')
+  await settle()
+  // Automatic slim image: the token file is bound, and removed by our entrypoint.
+  assert.equal(envOf(id).DSH_CATALOG_TOKEN_FILE, '/run/agent-os/catalog-secret/token')
+  const bind = bindsOf(id).find((b) => b.endsWith(':/run/agent-os/catalog-secret'))
+  assert.ok(bind)
+  assert.equal(readFileSync(join(bind.slice(0, bind.lastIndexOf(':')), 'token'), 'utf8'), token)
+
+  // A custom image has its own entrypoint: no token bind, no token path.
+  userd.setUserImage(id, 'alice-dsh-coding:1')
+  assert.equal(bindsOf(id).some((b) => b.includes('catalog-secret')), false)
+  assert.equal(envOf(id).DSH_CATALOG_TOKEN_FILE, undefined)
+  // It still gets the read-only catalog mount.
+  assert.ok(bindsOf(id).some((b) => b.endsWith(':/opt/agent-os/catalog:ro')))
+  // The token file still exists on the host for the next own-image start; a
+  // custom start never sees it because it is not in the binds.
+  assert.equal(existsSync(join(bind.slice(0, bind.lastIndexOf(':')), 'token')), true)
+
+  // Back to automatic (slim), and a coding workspace (dsh-dev): both are ours.
+  userd.setUserImage(id)
+  assert.equal(envOf(id).DSH_CATALOG_TOKEN_FILE, '/run/agent-os/catalog-secret/token')
+  createWorkspace({
+    home: join(userd.registry.dir, id, 'home'),
+    workspaceRoot: join(userd.registry.dir, id, 'workspace'),
+    title: 'Web app', kind: 'coding',
+  })
+  assert.equal(userd.containerConfig(id).Image, 'agent-os-dsh-dev:test')
+  assert.equal(envOf(id).DSH_CATALOG_TOKEN_FILE, '/run/agent-os/catalog-secret/token')
+  assert.ok(bindsOf(id).some((b) => b.includes('catalog-secret')))
+
+  // A custom image again, started for real: the created container has no token.
+  userd.setUserImage(id, 'alice-dsh-coding:1')
+  await userd.stop(id)
+  await userd.ensure('fay-coding@example.com')
+  await settle()
+  const c = docker.containers.get(`dsh-${id}`)
+  assert.equal(c.Config.Image, 'alice-dsh-coding:1')
+  assert.equal(c.HostConfig.Binds.some((b) => b.includes('catalog-secret')), false)
+  assert.equal(c.Config.Env.some((e) => e.startsWith('DSH_CATALOG_TOKEN_FILE=')), false)
+  assert.equal(c.Config.Env.some((e) => e.includes(token)), false)
+})
+
+test('DR3: an image that is not on the server is refused at save and the previous choice stays', async () => {
+  const { userd, docker } = fixture()
+  docker.presentImages.add('alice-dsh-coding:1')
+  const id = userd.registry.create('gus-coding@example.com')
+  const port = await listen(userd.server)
+  closers.push(() => userd.server.close())
+  const call = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer t' },
+  }).then(async (res) => ({ status: res.status, body: await res.json() }))
+
+  const ok = await call(`/users/${id}/image`, { image: 'alice-dsh-coding:1' })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.chosen, 'alice-dsh-coding:1')
+
+  // Not loaded on this host: 400 image_missing, nothing saved, never pulled
+  // (the fake has no pull at all; inspectImage is the only lookup).
+  const missing = await call(`/users/${id}/image`, { image: 'ghcr.io/you/agent-os-dsh-coding:1' })
+  assert.equal(missing.status, 400)
+  assert.deepEqual(missing.body, { error: 'image_missing' })
+  assert.equal(userd.imageChoiceOf(id).chosen, 'alice-dsh-coding:1')
+
+  // Junk is still a validation error, not image_missing.
+  const junk = await call(`/users/${id}/image`, { image: 'bad image' })
+  assert.equal(junk.status, 400)
+  assert.equal(junk.body.error, 'bad_image_reference')
+
+  // Clearing {} needs no image on the host.
+  const cleared = await call(`/users/${id}/image`, {})
+  assert.equal(cleared.status, 200)
+  assert.equal(cleared.body.chosen, null)
+})
+
+test('DR4: a failed container is replaced once the person switches to another image', async () => {
+  const { userd, docker, settle } = fixture()
+  const { id } = await userd.ensure('hal-coding@example.com')
+  await settle()
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'agent-os-dsh:test')
+
+  // The chosen image starts but never becomes healthy.
+  userd.setUserImage(id, 'alice-dsh-coding:1')
+  await userd.stop(id)
+  await userd.ensure('hal-coding@example.com')
+  await settle()
+  docker.health = 'unhealthy'
+  assert.equal((await userd.ensure('hal-coding@example.com')).state, 'failed')
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'alice-dsh-coding:1')
+
+  // Still the same (bad) image: stays failed, the container is left alone.
+  assert.equal((await userd.ensure('hal-coding@example.com')).state, 'failed')
+
+  // "Use automatic image" switches images: the next ensure replaces the
+  // failed container instead of returning failed forever.
+  userd.setUserImage(id)
+  assert.equal((await userd.ensure('hal-coding@example.com')).state, 'starting')
+  await settle()
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'agent-os-dsh:test')
+})
+
+test('DR4: a crashed container (another failed state) is replaced when the choice changes; its own slot is not capacity_full', async () => {
+  const { userd, docker, settle } = fixture({ maxRunning: 1 })
+  const { id } = await userd.ensure('bob4-coding@example.com')
+  await settle()
+  // Docker gave up restarting: running=false, non-zero exit code just now.
+  docker.health = 'unhealthy'
+  assert.equal((await userd.ensure('bob4-coding@example.com')).state, 'failed', 'unhealthy is failed')
+  docker.health = 'healthy'
+  // A crashed exit is failed too (ExitCode != 0, FinishedAt just now).
+  const c = docker.containers.get(`dsh-${id}`)
+  c.State = { Running: false, ExitCode: 1, FinishedAt: new Date().toISOString() }
+  assert.equal((await userd.ensure('bob4-coding@example.com')).state, 'failed')
+  // Same image: still failed, not restarted.
+  assert.equal((await userd.ensure('bob4-coding@example.com')).state, 'failed')
+  // New image chosen: replaced in place even though maxRunning is full.
+  userd.setUserImage(id, 'alice-dsh-coding:1')
+  const after = await userd.ensure('bob4-coding@example.com')
+  assert.equal(after.state, 'starting')
+  await settle()
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'alice-dsh-coding:1')
+  assert.equal(docker.containers.get(`dsh-${id}`).State.Running, true)
+
+  // A person whose container is running is never refused as capacity_full for their own start.
+  const own = await userd.ensure('bob4-coding@example.com')
+  assert.equal(own.state, 'starting', 'own running container counts as its slot, not as a foreign one')
+  await settle()
+  // Another person is still refused while that slot is taken.
+  assert.equal((await userd.ensure('carol4-coding@example.com')).state, 'capacity_full')
+})
+
+test('DR6: a revoked device can be replaced by a new one for the same owner', async () => {
+  const { userd } = fixture()
+  const reg = userd.registerNode('ivy-coding@example.com', { id: 'n_aaaaaaaaaaaa', name: 'old-pc' })
+  assert.equal(reg.node.id, 'n_aaaaaaaaaaaa')
+  // A second device while the first is active is still refused.
+  assert.equal(userd.registerNode('ivy-coding@example.com', { id: 'n_bbbbbbbbbbbb' }).error, 'node_exists')
+
+  const revoked = userd.revokeNode('n_aaaaaaaaaaaa')
+  assert.equal(revoked.node.id, 'n_aaaaaaaaaaaa')
+  assert.equal((await userd.ensure('ivy-coding@example.com')).state, 'offline', 'a revoked node is offline')
+
+  // A new device is accepted and replaces the revoked one.
+  const fresh = userd.registerNode('ivy-coding@example.com', { id: 'n_cccccccccccc', name: 'new-pc', contract_version: 1 })
+  assert.equal(fresh.error, undefined)
+  assert.equal(fresh.node.id, 'n_cccccccccccc')
+  assert.equal(userd.findNode('n_aaaaaaaaaaaa'), null, 'the revoked node is gone')
+  userd.reportNode('n_cccccccccccc', { online: true })
+  const ensured = await userd.ensure('ivy-coding@example.com')
+  assert.equal(ensured.state, 'ready')
+  assert.equal(ensured.host, 'n_cccccccccccc')
+})
+
+test('DR7: a damaged nodes.json keeps the last good state; only a missing file means no nodes', async () => {
+  const { userd, usersDir, docker, settle } = fixture()
+  const reg = userd.registerNode('jo-coding@example.com', { id: 'n_dddddddddddd', name: 'jo-pc', contract_version: 1 })
+  userd.reportNode('n_dddddddddddd', { online: true })
+  assert.equal((await userd.ensure('jo-coding@example.com')).state, 'ready')
+
+  // Truncate the file: userd must not treat it as "no nodes" and start a
+  // platform container for the device owner.
+  const nodesFile = join(usersDir, 'nodes.json')
+  writeFileSync(nodesFile, '{"nodes": {"n_dddddddddddd": {"id": "n_ddd')
+  const logs = []
+  const restarted = createUserd({
+    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: '', maxRunning: 2, idleMs: 60000,
+    cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
+    publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
+  }, docker, (line) => logs.push(line))
+  // No good state can be recovered after a restart from a damaged file: the
+  // owner is not silently put on a platform container.
+  assert.equal(restarted.findNode('n_dddddddddddd'), null)
+  assert.equal(logs.some((l) => /nodes\.json unreadable, keeping the last good state/.test(l)), true)
+
+  // At runtime, a damaged file does not erase the in-memory state.
+  writeFileSync(nodesFile, 'not json')
+  const ensured = await userd.ensure('jo-coding@example.com')
+  assert.equal(ensured.state, 'ready', 'the last good node state is kept')
+  assert.equal(ensured.host, 'n_dddddddddddd')
+  assert.equal(docker.containers.size, 0, 'no platform container is created for the device owner')
+  assert.equal(userd.findNode('n_dddddddddddd').id, reg.node.id)
+  await settle()
+
+  // A missing file is the first-run state: no nodes, no error.
+  const fresh = fixture()
+  assert.equal(fresh.userd.findNode('n_eeeeeeeeeeee'), null)
 })
