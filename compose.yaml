@@ -174,6 +174,9 @@ services:
       USERD_PIDS: ${USERD_PIDS:-512}
       DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:-}
       DSH_TRUSTED_HOSTS: ${DSH_TRUSTED_HOSTS:-}
+      # Public GitHub App Client ID for an App made by hand. Only used when no
+      # App was created on /m/admin/github (docs/dsh_specs/dsh-coding-workspace.md, CW4a).
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-}
       OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
       USAGE_FILE: /usage/usage.jsonl

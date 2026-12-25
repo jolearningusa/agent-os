@@ -192,7 +192,7 @@ COPY --chmod=0644 docker/dsh/healthcheck.mjs /usr/local/lib/dsh-healthcheck.mjs
 COPY --chmod=0644 docker/access-gate/gate.mjs /usr/local/lib/access-gate.mjs
 # Multi-user platform services (userd, model-proxy) also run from this image.
 # 0755, not 0644: --chmod also sets the new folder's mode, which needs x.
-COPY --chmod=0755 docker/platform/docker-api.mjs docker/platform/tokens.mjs docker/platform/userd.mjs docker/platform/model-proxy.mjs docker/platform/sessions.mjs docker/platform/dsh-catalog.mjs docker/platform/dsh-github-app.mjs docker/platform/workspaces.mjs docker/platform/coding.mjs docker/platform/coding-presets.mjs docker/platform/coding-guard.mjs docker/platform/specialists.mjs docker/platform/delegation.mjs docker/platform/workspace-icons.mjs docker/platform/agent-os-memory.mjs /usr/local/lib/platform/
+COPY --chmod=0755 docker/platform/docker-api.mjs docker/platform/tokens.mjs docker/platform/userd.mjs docker/platform/model-proxy.mjs docker/platform/sessions.mjs docker/platform/dsh-catalog.mjs docker/platform/dsh-github-app.mjs docker/platform/github-app-admin.mjs docker/platform/workspaces.mjs docker/platform/coding.mjs docker/platform/coding-presets.mjs docker/platform/coding-guard.mjs docker/platform/specialists.mjs docker/platform/delegation.mjs docker/platform/workspace-icons.mjs docker/platform/agent-os-memory.mjs /usr/local/lib/platform/
 COPY --chmod=0644 docker/platform/discover.patch.yml /usr/local/lib/platform/discover.patch.yml
 COPY --chmod=0644 docker/platform/memory.mcp.json /usr/local/lib/platform/memory.mcp.json
 COPY --chmod=0755 docker/platform/agent-os-memory /usr/local/bin/agent-os-memory

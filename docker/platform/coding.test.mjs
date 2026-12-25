@@ -213,6 +213,10 @@ test('only toolchains the coding workspaces want, and only servers whose binary 
   assert.equal(ids.includes('forge-github'), true)
   assert.equal(ids.includes('github-app'), true)
   assert.equal(ids.includes('optional-persistent-terminals'), true)
+  // CW4a: a person an admin has not allowed gets no GitHub App connection row.
+  const denied = renderCodingPatch({ home, workspaceRoot: root, hasCommand: () => false, github: false })
+  assert.equal(denied[0].insert.some((row) => row.id === 'github-app'), false)
+  assert.equal(denied[0].insert.some((row) => row.id === 'forge-github'), true)
   // One server missing: the others still load (a missing command makes
   // dsh-lsp-stdio refuse every server).
   const partial = renderCodingPatch({
@@ -797,4 +801,48 @@ test('DR9: a damaged nodes.json at startup stops userd instead of running with n
     cpus: 1, memoryMb: 512, pids: 64, attach: [], modelProxyUrl: 'http://p', modelProxySecret: 's',
     publicUrl: '', trustedHosts: '', allowedEmails: [], usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '',
   }, docker, () => {}))
+})
+
+test('CW4a: userd renders the stored App Client ID only for people the admin allowed; /github-app needs the bearer', async () => {
+  const { userd, usersDir, settle } = fixture({ githubClientId: 'Iv23liHAND' })
+  // An App created on /m/admin/github, device flow on, installed (secret.json is not needed to render).
+  const dir = join(usersDir, 'github-app')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'app.json'), JSON.stringify({
+    org: 'jolearningusa', app_id: 4242, slug: 'agent-os', client_id: 'Iv23liSTORED', device_flow: true,
+    installations: [{ id: 77, account: 'jolearningusa', selection: 'selected', suspended: false, repos: ['jolearningusa/agent-os'] }],
+    access: { mode: 'listed', emails: ['alice-gh@example.com'] },
+  }))
+  const patchFor = async (email) => {
+    const { id } = await userd.ensure(email)
+    await settle()
+    const home = join(usersDir, id, 'home')
+    createWorkspace({ home, workspaceRoot: join(usersDir, id, 'workspace'), title: 'Code', kind: 'coding' })
+    await userd.stop(id)
+    await userd.ensure(email)
+    await settle()
+    return readFileSync(join(home, CODING_PATCH_NAME), 'utf8')
+  }
+  const alice = await patchFor('alice-gh@example.com')
+  assert.match(alice, /clientId: Iv23liSTORED/)
+  const bob = await patchFor('bob-gh@example.com')
+  assert.doesNotMatch(bob, /id: github-app/)
+  assert.match(bob, /id: forge-github/)
+
+  // The HTTP surface: bearer required, status never carries a secret.
+  await new Promise((r) => userd.server.listen(0, '127.0.0.1', r))
+  const port = userd.server.address().port
+  try {
+    const anon = await fetch(`http://127.0.0.1:${port}/github-app`)
+    assert.equal(anon.status, 401)
+    const got = await fetch(`http://127.0.0.1:${port}/github-app`, { headers: { authorization: 'Bearer t' } })
+    assert.equal(got.status, 200)
+    const body = await got.json()
+    assert.equal(body.ready, true)
+    assert.equal(body.app.client_id, 'Iv23liSTORED')
+    const bad = await fetch(`http://127.0.0.1:${port}/github-app/access`, { method: 'POST', headers: { authorization: 'Bearer t' }, body: JSON.stringify({ mode: 'nope' }) })
+    assert.equal(bad.status, 400)
+  } finally {
+    userd.server.close()
+  }
 })

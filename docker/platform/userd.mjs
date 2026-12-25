@@ -29,6 +29,7 @@ import {
   seedHomeWorkspace, setWorkspacePlugin, workspaceIcon, workspaceRootOf,
 } from './workspaces.mjs'
 import { writeCodingPatch } from './coding.mjs'
+import { githubAppAdmin, githubAppDir } from './github-app-admin.mjs'
 import { listSpecialists, saveSpecialist, updateWorkspaceSpecialistSettings, writeSpecialistsPatch } from './specialists.mjs'
 
 const env = (name, fallback) => {
@@ -439,13 +440,27 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return imageChoiceOf(id)
   }
 
-  /** Render (or remove) the coding bundles patch in the person's DSH home. */
-  const refreshCodingPatch = (id) => writeCodingPatch({
-    home: homeOf(id),
-    workspaceRoot: workspaceRootOf(cfg.usersDir, id),
-    clientId: cfg.githubClientId,
-    guardPlugin: cfg.guardPlugin,
+  // The platform's GitHub App (CW4a): stored by /m/admin/github, else GITHUB_APP_CLIENT_ID.
+  const githubApp = githubAppAdmin({
+    dir: githubAppDir(cfg.usersDir),
+    publicUrl: cfg.publicUrl,
+    stack: cfg.stack,
+    envClientId: cfg.githubClientId,
+    fetchImpl: cfg.fetchImpl ?? fetch,
+    log,
   })
+
+  /** Render (or remove) the coding bundles patch in the person's DSH home. */
+  const refreshCodingPatch = (id) => {
+    const github = githubApp.clientIdFor(registry.emailFor(id))
+    return writeCodingPatch({
+      home: homeOf(id),
+      workspaceRoot: workspaceRootOf(cfg.usersDir, id),
+      clientId: github.clientId ?? '',
+      github: github.allowed,
+      guardPlugin: cfg.guardPlugin,
+    })
+  }
 
   const CATALOG_MOUNT = '/opt/agent-os/catalog'
   const CATALOG_SKILLS = '/data/dsh-home/.catalog-skills'
@@ -1117,6 +1132,38 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     return Object.values(totals).sort((a, b) => a.day.localeCompare(b.day) || a.user.localeCompare(b.user))
   }
 
+  /** Restart running people who have a coding workspace, so a new GitHub rule applies now. */
+  async function applyGithub() {
+    const restarted = []
+    for (const id of await runningUsers()) {
+      if (!id || starting.has(id) || !hasCodingWorkspace({ home: homeOf(id), workspaceRoot: workspaceRootOf(cfg.usersDir, id) })) continue
+      await stop(id, 'github-app')
+      restarted.push(id)
+    }
+    return restarted
+  }
+
+  const GITHUB_ERRORS = { bad_state: 403, already_configured: 409, not_configured: 409, no_public_url: 409, conversion_failed: 502, github_error: 502, not_this_app: 404 }
+  async function githubAppRoute(req, url) {
+    const reply = (out) => ({ status: out.error ? (GITHUB_ERRORS[out.error] ?? 400) : 200, body: out })
+    if (req.method === 'GET' && url.pathname === '/github-app') return reply(githubApp.status())
+    if (req.method !== 'POST') return null
+    const body = JSON.parse((await readBody(req)) || '{}')
+    const actor = typeof body.actor === 'string' ? body.actor : ''
+    switch (url.pathname) {
+      case '/github-app/create': return reply(githubApp.startCreate({ actor, org: body.org, name: body.name }))
+      case '/github-app/created': return reply(await githubApp.finishCreate({ actor, state: body.state, code: body.code }))
+      case '/github-app/device-flow': return reply(await githubApp.checkDeviceFlow())
+      case '/github-app/install': return reply(githubApp.startInstall({ actor }))
+      case '/github-app/installed': return reply(await githubApp.finishInstall({ actor, state: body.state, installationId: body.installation_id }))
+      case '/github-app/refresh': return reply(await githubApp.refresh())
+      case '/github-app/access': return reply(githubApp.setAccess({ mode: body.mode, emails: body.emails }))
+      case '/github-app/apply': return reply({ restarted: (await applyGithub()).length })
+      case '/github-app/forget': return reply(githubApp.forget())
+      default: return null
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://userd')
     try {
@@ -1234,6 +1281,11 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
         const out = whois(body.email)
         return sendJson(res, out.error ? (out.error === 'not_invited' ? 403 : 400) : 200, out)
       }
+      if (url.pathname.startsWith('/github-app')) {
+        // Only the gate calls these, for an admin it has checked with authd.
+        const out = await githubAppRoute(req, url)
+        if (out) return sendJson(res, out.status, out.body)
+      }
       if (req.method === 'GET' && url.pathname === '/usage') {
         return sendJson(res, 200, { usage: usage(Number(url.searchParams.get('days') ?? 30)) })
       }
@@ -1284,7 +1336,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   return {
     server, ensure, stop, reap, state, usage, registry, containerConfig, activity, conversationsOf, workspacesOf, specialistsOf, whois, runningUsers,
     nodesOf, registerNode, setNodeImage, reportNode, revokeNode, nodeState, findNode,
-    imageChoiceOf, setUserImage,
+    imageChoiceOf, setUserImage, githubApp,
   }
 }
 

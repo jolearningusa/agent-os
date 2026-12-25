@@ -400,6 +400,8 @@ export function userdRouter(cfg, fetchImpl = fetch) {
       return { state: 'ready', id, host: upstreamOf(id, host, node === true), secret }
     },
     forget(email) { cache.delete(email) },
+    /** The platform's GitHub App (CW4a). Only called for an admin authd confirmed. */
+    github(method, path, body) { return call(method, path, body) },
     /** The person's conversations from userd (never starts their DSH). */
     async conversations(email) {
       const got = await call('POST', '/conversations', { email })
@@ -507,6 +509,7 @@ function manageNav(embed, current, role) {
     ['/m/catalog', 'Skills, MCP & plugins'],
   ]
   if (role === 'admin' || current === ADMIN_PATH) links.push([ADMIN_PATH, 'Users'])
+  if (role === 'admin' || current === '/m/admin/github') links.push(['/m/admin/github', 'GitHub App'])
   return `<nav class="links">${links.filter(([href]) => href !== current).map(([href, title]) => `<a class="lnk" href="${href}">${title}</a>`).join('')} <a class="btn" href="/">Open Agent Cloud</a></nav>`
 }
 
@@ -1644,6 +1647,7 @@ export const MANAGE_PAGES = [
   ['/m/specialists', 'Specialists', 'Create and edit the roles a thread can run as: persona, skills, tools, and delegation.'],
   ['/m/catalog', 'Skills, MCP & plugins', 'What the platform catalog offers your agents, and which skills are on for you.'],
   ['/m/admin/users', 'Users', 'Invite people, change their roles, and manage the domains allowed to sign in. Admins only.'],
+  ['/m/admin/github', 'GitHub App', 'Create this platform\'s GitHub App, install it on repositories, and choose who may connect GitHub. Admins only.'],
 ]
 export const ADMIN_PATH = '/m/admin/users'
 
@@ -1654,7 +1658,7 @@ const MOVED = { '/__gate/conversations': '/m/conversations', '/__gate/catalog': 
 export function manageIndex(req, res, role) {
   const embed = embedded(req)
   const suffix = embed ? '?embed=1' : ''
-  const pages = MANAGE_PAGES.filter(([href]) => href !== ADMIN_PATH || role === 'admin')
+  const pages = MANAGE_PAGES.filter(([href]) => !href.startsWith('/m/admin/') || role === 'admin')
   const cards = pages.map(([href, title, text]) => `<a class="card" href="${href}${suffix}"><span class="h">${escapeHtml(title)}</span><span class="p">${escapeHtml(text)}</span></a>`).join('\n')
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
@@ -1768,6 +1772,199 @@ async function handleAdmin(req, res, email, cfg, admin) {
   return usersPage(req, res, listed.body, cfg.tailnetUser?.roleOf?.(email))
 }
 
+// ---- admin page: /m/admin/github (docs/dsh_specs/dsh-coding-workspace.md, CW4a)
+
+export const GITHUB_PATH = '/m/admin/github'
+const GITHUB_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self' https://github.com"
+
+/** Short, human text for userd's error codes. */
+const GITHUB_ERROR_TEXT = {
+  bad_state: 'That link from GitHub is stale or was started by someone else. Start the step again from this page.',
+  bad_code: 'GitHub sent back an unexpected code. Start again.',
+  already_configured: 'This platform already has a GitHub App.',
+  not_configured: 'Create the GitHub App first.',
+  no_public_url: 'DSH_PUBLIC_URL is not set to an https address, so GitHub has nowhere to send you back. Set it in the stack\'s .env and redeploy.',
+  bad_org: 'That is not a valid GitHub organization name.',
+  bad_name: 'The App name must be 34 characters or fewer.',
+  conversion_failed: 'GitHub did not hand over the App (the code may be older than an hour). If GitHub created an App anyway, delete it under the organization\'s GitHub Apps, then start again.',
+  github_error: 'GitHub did not answer as expected. Try again in a minute.',
+  not_this_app: 'That installation does not belong to this platform\'s App.',
+  bad_installation: 'GitHub sent back an unexpected installation id.',
+  bad_mode: 'Choose who may connect.',
+  too_many: 'Too many people in the list.',
+}
+
+const githubError = (body) => GITHUB_ERROR_TEXT[body?.error] ?? `Could not save (${body?.error ?? 'error'}).`
+
+const GITHUB_STYLE = `body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:#f6f7f9}main{max-width:52rem;margin:2.5rem auto;padding:0 1.25rem}
+header{margin-bottom:1.25rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0}h2{font-size:1.05rem;margin:0 0 .6rem}
+section{background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:1rem 1.15rem;margin-bottom:1rem}
+.step{display:flex;gap:.75rem;align-items:flex-start}.n{flex:none;width:1.6rem;height:1.6rem;border-radius:50%;display:grid;place-items:center;background:#eef0f2;font-weight:600;font-size:.85rem}.n.ok{background:#1a7f37;color:#fff}
+.step+.step{margin-top:1rem;padding-top:1rem;border-top:1px solid #eef0f2}.body{flex:1}.body p{margin:.2rem 0 .5rem;color:#59636e}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:.3rem 1rem;margin:.4rem 0}dt{color:#59636e}dd{margin:0;font-family:ui-monospace,monospace;font-size:.9rem}
+form{display:inline-flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.25rem .4rem .25rem 0}label{display:inline-flex;gap:.35rem;align-items:center}
+input[type=text]{padding:.4rem .55rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit}
+button,a.b{font:inherit;font-size:.9rem;padding:.4rem .75rem;border:1px solid #d0d7de;border-radius:.45rem;background:#fff;cursor:pointer;color:inherit;text-decoration:none;display:inline-block}
+button.p,a.b.p{background:#1f2328;color:#fff;border-color:#1f2328}button.d{color:#cf222e}
+ul.repos{margin:.3rem 0;padding-left:1.2rem}ul.people{list-style:none;padding:0;margin:.5rem 0;columns:2}ul.people li{padding:.15rem 0}
+.ok{color:#1a7f37}.warn{color:#9a6700}.err{background:#ffebe9;color:#cf222e;padding:.6rem .8rem;border-radius:.4rem;margin-bottom:1rem}.note{background:#ddf4ff;padding:.6rem .8rem;border-radius:.4rem;margin-bottom:1rem}
+.links{margin-bottom:1rem}.links a{margin-right:1rem;color:#0969da}.links a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.4rem .8rem;border-radius:.5rem}
+@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}section,button,a.b,input{background:#161b22;border-color:#30363d;color:#e6edf3}.sub,.body p,dt{color:#8b949e}.n{background:#21262d}.step+.step{border-color:#21262d}.links a{color:#58a6ff}}`
+
+function githubHead(res, status, title) {
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-security-policy': GITHUB_CSP,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+  })
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)} · Agent Cloud</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico"><style>${GITHUB_STYLE}</style></head><body><main>`
+}
+
+const hidden = (name, value) => `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`
+const actionForm = (action, label, cls = '', extra = '') => `<form method="post" action="${GITHUB_PATH}">${hidden('action', action)}${extra}<button type="submit"${cls ? ` class="${cls}"` : ''}>${escapeHtml(label)}</button></form>`
+
+/** Render the GitHub App page. Exported for tests. */
+export function githubPage(req, res, { status: s = {}, users = [], error = null, notice = null } = {}, role = 'admin', code = 200) {
+  let html = githubHead(res, code, 'GitHub App')
+  html += manageNav(embedded(req), GITHUB_PATH, role)
+  if (error) html += `<p class="err">${escapeHtml(error)}</p>`
+  if (notice) html += `<p class="note">${escapeHtml(notice)}</p>`
+  html += `<header><h1>GitHub App</h1><p class="sub">One GitHub App for this platform (${escapeHtml(s.stack ?? '')}). People then connect their own GitHub account to it from the Harness plugins page in Agent Cloud.</p></header>`
+  const app = s.app
+  if (!s.configured) {
+    const envNote = s.env_client_id ? '<p class="warn">A Client ID is set by hand in the stack\'s .env. It is used until an App is created here.</p>' : ''
+    const noUrl = s.public_url ? '' : `<p class="err">${escapeHtml(GITHUB_ERROR_TEXT.no_public_url)}</p>`
+    html += `<section><div class="step"><span class="n">1</span><div class="body"><h2>Create the App</h2>
+<p>GitHub asks you to confirm and may let you rename it (App names are unique on GitHub). GitHub then hands the App's id and key straight back to this server; nothing is copied by hand.</p>${envNote}${noUrl}
+<form method="post" action="${GITHUB_PATH}">${hidden('action', 'create')}<label>Organization <input type="text" name="org" value="jolearningusa" required maxlength="39"></label><label>Name <input type="text" name="name" value="${escapeHtml(s.default_name ?? 'Agent OS')}" maxlength="34"></label><button class="p" type="submit"${s.public_url ? '' : ' disabled'}>Create GitHub App</button></form></div></div>
+<div class="step"><span class="n">2</span><div class="body"><h2>Turn on device flow</h2><p>After step 1.</p></div></div>
+<div class="step"><span class="n">3</span><div class="body"><h2>Install on repositories</h2><p>After step 1.</p></div></div></section>`
+  } else {
+    const installs = Array.isArray(s.installations) ? s.installations : []
+    const live = installs.filter((i) => !i.suspended)
+    html += `<section><div class="step"><span class="n ok">✓</span><div class="body"><h2>App created</h2>
+<dl><dt>App</dt><dd><a href="${escapeHtml(app.html_url)}">${escapeHtml(app.slug)}</a></dd><dt>Organization</dt><dd>${escapeHtml(app.org ?? '')}</dd><dt>App ID</dt><dd>${escapeHtml(app.app_id)}</dd><dt>Client ID</dt><dd>${escapeHtml(app.client_id)}</dd><dt>Private key</dt><dd>${s.has_key ? 'kept on this server' : '<span class="warn">missing</span>'}</dd></dl></div></div>
+<div class="step"><span class="n${s.device_flow ? ' ok' : ''}">${s.device_flow ? '✓' : '2'}</span><div class="body"><h2>Turn on device flow</h2>
+<p>${s.device_flow ? '<span class="ok">Device flow is on.</span>' : 'GitHub has no setting for this when creating an App. Open the App\'s settings, tick <b>Enable Device Flow</b>, press <b>Save changes</b>, then press Check.'}</p>
+<a class="b" href="${escapeHtml(app.settings_url)}" target="_blank" rel="noopener noreferrer">Open App settings</a>${actionForm('device-flow', 'Check')}</div></div>
+<div class="step"><span class="n${live.length ? ' ok' : ''}">${live.length ? '✓' : '3'}</span><div class="body"><h2>Install on repositories</h2>
+<p>Pick the repositories people may use. Each person can still only reach repositories they can reach on GitHub themselves.</p>
+${installs.map((i) => `<div><b>${escapeHtml(i.account ?? `installation ${i.id}`)}</b> ${i.suspended ? '<span class="warn">(suspended)</span>' : ''} · ${i.selection === 'all' ? 'all repositories' : `${i.repos.length} selected`}${i.repos.length ? `<ul class="repos">${i.repos.slice(0, 50).map((r) => `<li>${escapeHtml(r)}</li>`).join('')}${i.repos.length > 50 ? `<li>and ${i.repos.length - 50} more</li>` : ''}</ul>` : ''}</div>`).join('')}
+${actionForm('install', installs.length ? 'Change repositories' : 'Install on repositories', installs.length ? '' : 'p')}${actionForm('refresh', 'Refresh from GitHub')}</div></div>
+<p class="${s.ready ? 'ok' : 'warn'}">${s.ready ? 'Ready. People with a coding workspace get the GitHub connection the next time their Agent Cloud starts.' : 'Not ready yet: finish the steps above. Until then nobody gets this App\'s connection.'}</p></section>`
+    const access = s.access ?? { mode: 'everyone', emails: [] }
+    const listed = new Set(access.emails ?? [])
+    const people = users.filter((u) => u.status === 'active' || listed.has(String(u.email).toLowerCase()))
+    html += `<section><h2>Who may connect GitHub</h2>
+<form method="post" action="${GITHUB_PATH}" style="display:block">${hidden('action', 'access')}
+<label><input type="radio" name="mode" value="everyone"${access.mode === 'everyone' ? ' checked' : ''}> Everyone who can sign in</label><br>
+<label><input type="radio" name="mode" value="listed"${access.mode === 'listed' ? ' checked' : ''}> Only these people:</label>
+<ul class="people">${people.map((u) => { const e = String(u.email).toLowerCase(); return `<li><label><input type="checkbox" name="email" value="${escapeHtml(e)}"${listed.has(e) ? ' checked' : ''}> ${escapeHtml(e)}</label></li>` }).join('') || '<li>No users yet.</li>'}</ul>
+<button class="p" type="submit">Save</button></form>
+<p class="sub">A change applies the next time a person's Agent Cloud starts. Apply now restarts every running Agent Cloud that has a coding workspace (open turns end).</p>${actionForm('apply', 'Apply now')}</section>`
+    html += `<section><h2>Forget this App</h2><p class="sub">Removes the App and its key from this server. It does not delete the App on GitHub; do that under <a href="${escapeHtml(app.advanced_url)}" target="_blank" rel="noopener noreferrer">Advanced settings</a>.</p>
+${actionForm('forget', 'Forget this App', 'd', `<label>Type <b>${escapeHtml(app.slug)}</b> <input type="text" name="confirm" required maxlength="100"></label>`)}</section>`
+  }
+  res.end(`${html}</main></body></html>\n`)
+}
+
+/** The hop to GitHub: a form that posts the manifest. No script, so one click. */
+export function githubContinuePage(res, { action, manifest }) {
+  let html = githubHead(res, 200, 'Continue to GitHub')
+  html += `<section><h2>Continue to GitHub</h2><p class="sub">GitHub will show the App's name and permissions and ask you to create it.</p>
+<form method="post" action="${escapeHtml(action)}">${hidden('manifest', manifest)}<button class="p" type="submit">Continue to GitHub</button></form> <a class="b" href="${GITHUB_PATH}">Cancel</a></section>`
+  res.end(`${html}</main></body></html>\n`)
+}
+
+/** GET shows the page and takes GitHub's two redirects; POST runs one step. */
+async function handleGithub(req, res, email, cfg, admin, router, path) {
+  const send = (status, text) => {
+    res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(`${text}\n`)
+  }
+  if (!router) return notFound(res)
+  // authd holds the roles: an answer to the admin list is the admin check.
+  const listed = await admin.list(email)
+  if (listed.status === 403) return send(403, 'Forbidden: admins only.')
+  if (listed.status !== 200) return statusPage(req, res, 'failed')
+  const users = Array.isArray(listed.body?.users) ? listed.body.users : []
+  const role = 'admin'
+  const back = (query = '') => { res.writeHead(303, { location: GITHUB_PATH + query, 'cache-control': 'no-store' }); res.end() }
+  const show = async (extra = {}, code = 200) => {
+    const got = await router.github('GET', '/github-app')
+    if (got.status !== 200) return statusPage(req, res, 'failed')
+    return githubPage(req, res, { status: got.json, users, ...extra }, role, code)
+  }
+  const url = new URL(req.url, 'http://gate')
+  if (req.method === 'GET' && path === `${GITHUB_PATH}/created`) {
+    const got = await router.github('POST', '/github-app/created', { actor: email, state: url.searchParams.get('state') ?? '', code: url.searchParams.get('code') ?? '' })
+    if (got.status !== 200) return show({ error: githubError(got.json) }, got.status === 403 ? 403 : 400)
+    return back('?done=created')
+  }
+  if (req.method === 'GET' && path === `${GITHUB_PATH}/installed`) {
+    const state = url.searchParams.get('state')
+    if (!state) return show({ notice: 'GitHub finished an installation change. Press Refresh from GitHub to load it.' })
+    if (url.searchParams.get('setup_action') === 'request') return show({ notice: 'GitHub sent an install request to the organization\'s owners. Once one approves it, press Refresh from GitHub.' })
+    const got = await router.github('POST', '/github-app/installed', { actor: email, state, installation_id: url.searchParams.get('installation_id') ?? '' })
+    if (got.status !== 200) return show({ error: githubError(got.json) }, got.status === 403 ? 403 : 400)
+    return back('?done=installed')
+  }
+  if (path !== GITHUB_PATH) return notFound(res)
+  if (req.method === 'GET') {
+    const done = url.searchParams.get('done')
+    const notice = { created: 'App created. Next: turn on device flow.', installed: 'Installation recorded.', saved: 'Saved.', applied: 'Restarted running coding workspaces.', forgotten: 'The App was removed from this server.' }[done] ?? null
+    return show({ notice })
+  }
+  if (req.method !== 'POST') return send(405, 'Method not allowed')
+  if (!sameOrigin(req)) return send(403, 'Forbidden: this form only works from the GitHub App page.')
+  const form = new URLSearchParams(await readSmallBody(req, 65536))
+  const action = form.get('action') ?? ''
+  const run = async (p, body = {}) => router.github('POST', p, { actor: email, ...body })
+  let got
+  switch (action) {
+    case 'create':
+      got = await run('/github-app/create', { org: form.get('org') ?? '', name: form.get('name') ?? '' })
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 400)
+      return githubContinuePage(res, got.json)
+    case 'install':
+      got = await run('/github-app/install')
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 400)
+      res.writeHead(303, { location: got.json.url, 'cache-control': 'no-store' })
+      return res.end()
+    case 'device-flow':
+      got = await run('/github-app/device-flow')
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 502)
+      return back(got.json.device_flow ? '?done=saved' : '')
+    case 'refresh':
+      got = await run('/github-app/refresh')
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 502)
+      return back('?done=saved')
+    case 'access': {
+      const mode = form.get('mode') === 'listed' ? 'listed' : 'everyone'
+      got = await run('/github-app/access', { mode, emails: form.getAll('email') })
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 400)
+      return back('?done=saved')
+    }
+    case 'apply':
+      got = await run('/github-app/apply')
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 502)
+      return back('?done=applied')
+    case 'forget': {
+      const current = await router.github('GET', '/github-app')
+      const slug = current.json?.app?.slug
+      if (!slug || (form.get('confirm') ?? '').trim() !== slug) return show({ error: 'Type the App\'s name exactly to forget it.' }, 400)
+      got = await run('/github-app/forget')
+      if (got.status !== 200) return show({ error: githubError(got.json) }, 400)
+      return back('?done=forgotten')
+    }
+    default:
+      return send(400, 'Bad request')
+  }
+}
+
 function notFound(res) {
   res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
   res.end('Not found\n')
@@ -1854,6 +2051,14 @@ export function start(cfg = config()) {
     // Admin page needs authd (platform mode), not userd. Authd re-checks the
     // actor's role on every call, so the gate's cached role is only for UI.
     if (admin && path === ADMIN_PATH) return handleAdmin(req, res, email, cfg, admin)
+    if (admin && (path === GITHUB_PATH || path.startsWith(`${GITHUB_PATH}/`))) {
+      try {
+        return await handleGithub(req, res, email, cfg, admin, router, path)
+      } catch (err) {
+        console.error(`access-gate: github-app: ${err.message}`)
+        return statusPage(req, res, 'failed')
+      }
+    }
     if (ours && !multi) return notFound(res)
     if (ours && (path === '/m' || path === '/m/')) {
       if (req.method !== 'GET') return notFound(res)
