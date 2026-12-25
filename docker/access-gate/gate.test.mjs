@@ -622,3 +622,35 @@ test('DR3: the gate shows fixed text for image_missing and keeps the form same-o
     assert.equal(got.text.includes('docker'), false, 'no Docker error text reaches the browser')
   } finally { close(); userd.close() }
 })
+
+test('DR10: the gate shows fixed text and 503 when userd cannot check the image (docker_unavailable)', async () => {
+  const { startTailnetGate, loginHeaders, listen } = await import('./platform-test.mjs')
+  const userd = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    const u = req.url ?? ''
+    const sendJson = (b, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)) }
+    if (u === '/whois') return sendJson({ id: 'uaaaaaaaaaaaa', teams: [], admin: false })
+    if (u === '/users/uaaaaaaaaaaaa/image') return sendJson({ error: 'docker_unavailable' }, 503)
+    return sendJson({})
+  })
+  const userdPort = await listen(userd)
+  const { port, close } = await startTailnetGate({ upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't' })
+  try {
+    const got = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1', port, path: '/m/workspaces', method: 'POST',
+        headers: { host: 'agent.example', origin: 'http://agent.example', 'content-type': 'application/x-www-form-urlencoded', ...loginHeaders('alice-test@example.com') },
+      }, (res) => {
+        let text = ''
+        res.on('data', (c) => { text += c })
+        res.on('end', () => resolve({ status: res.statusCode, text }))
+      })
+      req.on('error', reject)
+      req.end('action=image&image=ghcr.io/you/agent-os-dsh-coding%3A1')
+    })
+    // A valid name is never reported as "not valid" because Docker is slow.
+    assert.equal(got.status, 503)
+    assert.equal(got.text.trim(), "Couldn't check the image right now. Try again.")
+    assert.equal(got.text.includes('not valid'), false)
+  } finally { close(); userd.close() }
+})

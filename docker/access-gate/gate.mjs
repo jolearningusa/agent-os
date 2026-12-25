@@ -822,6 +822,8 @@ async function handleWorkspaces(req, res, email, router) {
             image_required: 'Enter an image reference.',
             image_missing: 'That image is not on this server. Ask the operator to load it.',
           }
+          // Docker slow or down: the reference was never judged (DR10).
+          if (got.json.error === 'docker_unavailable') return send(503, 'Couldn\'t check the image right now. Try again.')
           return send(got.status === 404 ? 404 : 400, messages[got.json.error] || 'That image reference is not valid.')
         }
       } else if (action === 'update') {
