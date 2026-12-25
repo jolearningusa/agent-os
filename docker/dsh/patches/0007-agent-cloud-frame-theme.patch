@@ -1,0 +1,122 @@
+diff --git a/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx b/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
+index 3b1a5575..773f1f8b 100644
+--- a/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
++++ b/packages/client/ui-brand-official/src/client/AgentCloudCatalog.tsx
+@@ -7,6 +7,7 @@
+ import { IconSkillOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
++import { AgentCloudFrame } from './AgentCloudFrame.tsx'
+ 
+ /** The sidebar row's label. */
+ export const CATALOG_LABEL = 'Skills, MCP & plugins'
+@@ -28,14 +29,5 @@ export function CatalogPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
+  * @returns the framed page, filling the panel.
+  */
+ export function CatalogPage() {
+-  return (
+-    <iframe
+-      src={CATALOG_URL}
+-      title={CATALOG_LABEL}
+-      // Same origin (the gate serves both); forms post back to the gate, and
+-      // "Open" links may leave the frame only on a click.
+-      sandbox="allow-forms allow-same-origin allow-top-navigation-by-user-activation"
+-      style={{ border: 0, width: '100%', height: '100%', display: 'block', background: 'transparent' }}
+-    />
+-  )
++  return <AgentCloudFrame src={CATALOG_URL} title={CATALOG_LABEL} />
+ }
+diff --git a/packages/client/ui-brand-official/src/client/AgentCloudFrame.tsx b/packages/client/ui-brand-official/src/client/AgentCloudFrame.tsx
+new file mode 100644
+index 00000000..80d52120
+--- /dev/null
++++ b/packages/client/ui-brand-official/src/client/AgentCloudFrame.tsx
+@@ -0,0 +1,60 @@
++/**
++ * One of the gate's own pages (/m/…) inside DSH's main area (agent-os). The
++ * page is served by the gate and has no scripts, so it cannot ask which theme
++ * the app shows; this frame names it in a cookie the gate reads. Spec:
++ * agent-os docs/dsh_specs/dsh-workspaces-specialists.md ("Framed page colors").
++ */
++import { useEffect, useRef, useState } from 'react'
++
++/** Cookie the gate reads; the path keeps it to the gate's pages. */
++export const THEME_COOKIE = 'agent_cloud_theme'
++
++/**
++ * The theme the app shows now, as DSH's theme presenter marks it on the body.
++ * @returns the resolved color scheme.
++ */
++function shownTheme(): 'dark' | 'light' {
++  return document.body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'
++}
++
++/**
++ * Tell the gate the current theme for its next page.
++ */
++function nameTheme(): void {
++  document.cookie = `${THEME_COOKIE}=${shownTheme()}; path=/m; samesite=strict`
++}
++
++/**
++ * A gate page filling the panel, reloaded in place when the theme changes.
++ * @param props - the page address and its accessible title.
++ * @returns the frame.
++ */
++export function AgentCloudFrame({ src, title }: { src: string, title: string }) {
++  const frame = useRef<HTMLIFrameElement>(null)
++  // The cookie must exist before the frame's first request.
++  useState(nameTheme)
++  useEffect(() => {
++    let shown = shownTheme()
++    const observer = new MutationObserver(() => {
++      if (shownTheme() === shown) return
++      shown = shownTheme()
++      nameTheme()
++      const page = frame.current?.contentWindow?.location
++      // Not reload(): that would repeat a form post.
++      page?.replace(page.pathname + page.search)
++    })
++    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
++    return () => observer.disconnect()
++  }, [])
++  return (
++    <iframe
++      ref={frame}
++      src={src}
++      title={title}
++      // Same origin (the gate serves both); forms post back to the gate, and
++      // "Open" links may leave the frame only on a click.
++      sandbox="allow-forms allow-same-origin allow-top-navigation-by-user-activation"
++      style={{ border: 0, width: '100%', height: '100%', display: 'block', background: 'transparent' }}
++    />
++  )
++}
+diff --git a/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx b/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx
+index 2496d285..ece9dec0 100644
+--- a/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx
++++ b/packages/client/ui-brand-official/src/client/AgentCloudMenu.tsx
+@@ -7,6 +7,7 @@
+ import { IconLayersOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
++import { AgentCloudFrame } from './AgentCloudFrame.tsx'
+ 
+ /** The sidebar row's label. */
+ export const MENU_LABEL = 'Agent Cloud'
+@@ -28,14 +29,5 @@ export function MenuPanelIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
+  * @returns the framed page, filling the panel.
+  */
+ export function MenuPage() {
+-  return (
+-    <iframe
+-      src={MENU_URL}
+-      title={MENU_LABEL}
+-      // Same origin (the gate serves both); forms post back to the gate, and
+-      // "Open" links may leave the frame only on a click.
+-      sandbox="allow-forms allow-same-origin allow-top-navigation-by-user-activation"
+-      style={{ border: 0, width: '100%', height: '100%', display: 'block', background: 'transparent' }}
+-    />
+-  )
++  return <AgentCloudFrame src={MENU_URL} title={MENU_LABEL} />
+ }

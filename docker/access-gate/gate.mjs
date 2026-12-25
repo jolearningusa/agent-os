@@ -551,7 +551,7 @@ ${groupRows.flatMap((r) => [rowHtml(r, false), ...(r.children ?? []).map((child)
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Your conversations · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:60rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328}main{max-width:60rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.25rem;flex-wrap:wrap}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
 nav.links{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
 a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff}
@@ -563,7 +563,8 @@ td.t{font-weight:500}td.f{color:#59636e;font-family:ui-monospace,monospace;font-
 tr.nest td{background:#f6f8fa}tr.nest td.t{padding-left:2.6rem;font-weight:400}
 .branch{display:inline-block;width:1.15rem;margin-right:.2rem;color:#59636e;font-weight:400}
 .src{margin-left:.5rem;font-size:.7rem;color:#59636e;border:1px solid #d0d7de;border-radius:1rem;padding:0 .4rem;font-weight:400}
-.empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}</style></head>
+.empty{background:#fff;padding:2rem;border-radius:.75rem;text-align:center;color:#59636e}
+${pageColors(req)}</style></head>
 <body><main><header><div><h1>Your conversations</h1><p class="sub">${rows.length} ${rows.length === 1 ? 'conversation' : 'conversations'}, grouped by workspace. Open Agent Cloud and pick one in the sidebar to continue it.</p></div>
 ${manageNav(embed, '/m/conversations')}</header>
 ${body}</main>
@@ -710,7 +711,7 @@ ${extras}
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Workspaces · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.25rem;flex-wrap:wrap}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
 nav.links{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
 a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff}
@@ -722,7 +723,8 @@ button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;backgr
 .skills{margin-top:1rem;border-top:1px solid #eef0f2;padding-top:.8rem}.skills h3{font-size:.95rem;margin:.6rem 0 .4rem}
 .skills ul{list-style:none;margin:0;padding:0}.skills li{display:flex;justify-content:space-between;gap:.8rem;align-items:flex-start;padding:.45rem 0;border-bottom:1px solid #f3f4f6}
 .name{font-weight:600}.slug{margin-left:.4rem;font-size:.75rem;color:#59636e}.d{margin:.15rem 0 0;color:#59636e;font-size:.85rem}
-.state{margin-right:.4rem;font-size:.8rem}.state.on{color:#116329}.state.off{color:#59636e}textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}</style></head>
+.state{margin-right:.4rem;font-size:.8rem}.state.on{color:#116329}.state.off{color:#59636e}textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}
+${pageColors(req)}</style></head>
 <body><main><header><div><h1>Workspaces</h1><p class="sub">Projects under your Agent Cloud folder. Title, icon, color, default specialist, skills, plugins and tools are saved in each workspace. List <code>memory</code> under Tools to give this workspace layered notes.</p></div>
 ${manageNav(embed, '/m/workspaces')}</header>
 ${notice ? `<p class="notice">${escapeHtml(notice)}</p>` : ''}
@@ -931,7 +933,7 @@ function specialistsPage(req, res, specialists, workspaces = []) {
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Specialists · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.25rem;flex-wrap:wrap}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.25rem 0 0}
 nav.links{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
 a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}a.btn{background:#1f2328;color:#fff}a.lnk{color:#1f2328;border:1px solid #d0d7de;background:#fff}
@@ -939,7 +941,8 @@ a.btn,a.lnk{text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-s
 .top h2{margin:0;font-size:1.1rem}
 label{display:block;margin:.45rem 0;color:#59636e;font-size:.85rem}input,select,textarea{display:block;width:100%;margin-top:.2rem;padding:.4rem .5rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit;box-sizing:border-box}
 button{margin-top:.4rem;padding:.45rem .8rem;border:0;border-radius:.4rem;background:#1f2328;color:#fff;font:inherit}
-.err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty,.d{color:#59636e}</style></head>
+.err{color:#9a3412;background:#fff7ed;padding:.5rem .7rem;border-radius:.4rem}.later,.empty,.d{color:#59636e}
+${pageColors(req)}</style></head>
 <body><main><header><div><h1>Specialists</h1><p class="sub">A specialist is the role a thread runs as. Saving writes specialist.&lt;name&gt;.yaml. The preset applies the next time Agent Cloud starts. List <code>memory</code> under Tools to give that role layered notes.</p></div>
 ${manageNav(embed, '/m/specialists')}</header>
 ${cards}
@@ -1194,6 +1197,25 @@ const SECTIONS = [
 /** True when Agent Cloud shows the page inside its own window (no navigation of ours). */
 export const embedded = (req) => new URL(req.url, 'http://gate').searchParams.get('embed') === '1'
 
+/** Cookie (path /m) in which Agent Cloud names its current theme for framed pages. */
+export const THEME_COOKIE = 'agent_cloud_theme'
+
+/**
+ * Colors of a page under /m/. A framed page sits on Agent Cloud's own
+ * background, so it must use Agent Cloud's theme, not the computer's: the two
+ * can differ, and near-white text then lands on white. It is see-through only
+ * when it has the colors for that theme; otherwise it paints its own
+ * background. `dark` holds the page's dark rules, if it has any.
+ */
+export function pageColors(req, dark = '') {
+  const named = embedded(req) ? cookieValue(req.headers.cookie, THEME_COOKIE) : undefined
+  const light = 'body{background:#f6f7f9}'
+  const darkRules = `body{color:#e6edf3;background:#0d1117}${dark}`
+  if (named === 'light') return ':root{color-scheme:light}body{background:transparent}'
+  if (named === 'dark' && dark) return `:root{color-scheme:dark}${darkRules}body{background:transparent}`
+  return dark ? `${light}@media (prefers-color-scheme:dark){${darkRules}}` : light
+}
+
 /** Team Publishing forms for teams this person maintains. */
 function publishPanel(self, maintainerTeams, published) {
   if (!maintainerTeams.length) return ''
@@ -1408,6 +1430,9 @@ function confirmPage(req, res, { action, source, plugin, name, commit, review })
 <p><a href="${self}">Back to catalog</a></p></body></html>\n`)
 }
 
+/** Dark colors of the catalog page. */
+const CATALOG_DARK = 'ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off,.chip{background:#21262d;color:#8b949e}.m,.pager,.pager a{color:#8b949e}form.search input,form.search select{background:#0d1117;color:#e6edf3;border-color:#30363d}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}form.publish{background:#161b22;border-color:#30363d}form.publish label{color:#c9d1d9}form.publish input,form.publish select,form.publish textarea{background:#0d1117;color:#e6edf3;border-color:#30363d}.name,.pub,h1,h2{color:#e6edf3}button:hover{background:#21262d}'
+
 /** The person's catalog: an HTML page for a browser, JSON otherwise. */
 export function catalogPage(req, res, { entries, enabled, teams = [], maintainerTeams = [], published = {}, requests = [], admin = false, adminView = {}, discover }) {
   if (!(req.headers.accept ?? '').includes('text/html')) {
@@ -1444,7 +1469,7 @@ export function catalogPage(req, res, { entries, enabled, teams = [], maintainer
   const nav = embed ? '' : '<nav><a href="/m/">All pages</a><a href="/m/conversations">Conversations</a><a class="btn" href="/">Open Agent Cloud</a></nav>'
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Skills, MCP &amp; plugins · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0;line-height:1.45}
 nav{display:flex;gap:.5rem}nav a{color:#1f2328;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;border:1px solid #d0d7de;white-space:nowrap;background:#fff}nav a.btn{background:#1f2328;color:#fff;border-color:#1f2328}
 section{margin-bottom:1.75rem}h2{font-size:1rem;margin:0;display:flex;align-items:center;gap:.5rem}.count{font-size:.75rem;color:#59636e;background:#eef0f2;border-radius:1rem;padding:0 .5rem;font-weight:600}
@@ -1461,7 +1486,7 @@ li form{display:inline-flex;margin-left:.4rem}
 .m{margin:.3rem 0 0;color:#59636e;font-size:.8rem}.m a{color:inherit}.chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:0 0 .6rem}.chip{font-size:.75rem;color:#424a53;background:#eef0f2;border-radius:1rem;padding:.1rem .6rem}
 form.search{display:flex;gap:.5rem;margin:0 0 .75rem;width:100%}form.search input{flex:1;font:inherit;padding:.4rem .6rem;border:1px solid #d0d7de;border-radius:.45rem}form.search select{font:inherit;padding:.35rem;border:1px solid #d0d7de;border-radius:.45rem}
 .pager{display:flex;gap:1rem;justify-content:center;align-items:center;font-size:.85rem;color:#59636e;margin:.75rem 0 0}.pager a{color:#1f2328}
-@media (prefers-color-scheme: dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}ul,nav a,button{background:#161b22;border-color:#30363d;color:#e6edf3}li{border-color:#21262d}.d{color:#c9d1d9}.sub,.blurb,.slug,.tier,.fixed,.note{color:#8b949e}.count,.off,.chip{background:#21262d;color:#8b949e}.m,.pager,.pager a{color:#8b949e}form.search input,form.search select{background:#0d1117;color:#e6edf3;border-color:#30363d}.on{background:#033a16;color:#7ee787}.none{border-color:#30363d}}</style></head>
+${pageColors(req, CATALOG_DARK)}</style></head>
 <body><main><header><div><h1>Skills, MCP &amp; plugins</h1><p class="sub">What the platform catalog offers your agents. Switch a skill off to keep it out of your agents' skill list.</p></div>
 ${nav}</header>
 ${groups}
@@ -1664,16 +1689,20 @@ export function manageIndex(req, res, role) {
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Manage · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328}main{max-width:52rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0}
 a.btn{background:#1f2328;color:#fff;text-decoration:none;padding:.5rem .9rem;border-radius:.5rem;white-space:nowrap}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));gap:1rem}.card{display:block;background:#fff;border:1px solid #e5e8eb;border-radius:.75rem;padding:1rem 1.1rem;text-decoration:none;color:inherit}
-.card:hover{border-color:#8c959f}.h{display:block;font-weight:600;margin-bottom:.3rem}.p{color:#59636e;font-size:.9rem;line-height:1.4}</style></head>
+.card:hover{border-color:#8c959f}.h{display:block;font-weight:600;margin-bottom:.3rem}.p{color:#59636e;font-size:.9rem;line-height:1.4}
+${pageColors(req)}</style></head>
 <body><main><header><div><h1>Manage Agent Cloud</h1><p class="sub">Your pages beside Agent Cloud.</p></div>${embed ? '' : '<a class="btn" href="/">Open Agent Cloud</a>'}</header>
 <div class="grid">${cards}</div></main></body></html>\n`)
 }
 
 // ---- admin page: /m/admin/users (docs/dsh_specs/dsh-login.md, G5) ----------
+
+/** Dark colors of the users page. */
+const USERS_DARK = 'table,ul,button,input{background:#161b22;border-color:#30363d;color:#e6edf3}th,.sub{color:#8b949e}td,li{border-color:#21262d}.links a{color:#58a6ff}button:hover{border-color:#8b949e}.err{background:#3d1418;color:#ffa198}'
 
 /** Render the users and domains from authd. Exported for tests. */
 export function usersPage(req, res, data, role, status = 200) {
@@ -1702,14 +1731,14 @@ export function usersPage(req, res, data, role, status = 200) {
   })
   res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Users · Agent Cloud</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="/favicon.ico">
-<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328;background:${embed ? 'transparent' : '#f6f7f9'}}main{max-width:60rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
+<style>body{font:15px system-ui,sans-serif;margin:0;color:#1f2328}main{max-width:60rem;margin:${embed ? '1.5rem' : '2.5rem'} auto;padding:0 1.25rem}
 header{margin-bottom:1.5rem}h1{font-size:1.4rem;margin:0}.sub{color:#59636e;margin:.35rem 0 0}h2{font-size:1.1rem;margin:2rem 0 .75rem}
 table{border-collapse:collapse;width:100%;background:#fff;border:1px solid #e5e8eb;border-radius:.6rem;overflow:hidden}th,td{text-align:left;padding:.5rem .7rem;border-bottom:1px solid #eef0f2}th{color:#59636e;font-weight:600}td.a{white-space:nowrap}td.a form,li form{display:inline-block;margin-right:.35rem}
 button{font:inherit;font-size:.85rem;padding:.3rem .55rem;border:1px solid #d0d7de;border-radius:.4rem;background:#fff;cursor:pointer}button:hover{border-color:#8c959f}
 form.invite,form.domain{margin:.75rem 0;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}input{padding:.4rem .55rem;border:1px solid #d0d7de;border-radius:.4rem;font:inherit}
 ul{list-style:none;padding:0;margin:0;background:#fff;border:1px solid #e5e8eb;border-radius:.6rem}li{display:flex;justify-content:space-between;align-items:center;padding:.5rem .7rem;border-bottom:1px solid #eef0f2}li.none{color:#59636e}
 .links{margin-bottom:1rem}.links a{margin-right:1rem;color:#0969da}.err{background:#ffebe9;color:#cf222e;padding:.6rem .8rem;border-radius:.4rem;margin-bottom:1rem}
-@media(prefers-color-scheme:dark){body{color:#e6edf3;background:${embed ? 'transparent' : '#0d1117'}}table,ul,button,input{background:#161b22;border-color:#30363d;color:#e6edf3}th,.sub{color:#8b949e}td,li{border-color:#21262d}.links a{color:#58a6ff}}</style></head>
+${pageColors(req, USERS_DARK)}</style></head>
 <body><main>${manageNav(embed, ADMIN_PATH, role)}${data?.error ? `<p class="err">${escapeHtml(data.error)}</p>` : ''}
 <header><div><h1>Users &amp; access</h1><p class="sub">Signed-in people and the domains allowed to join. Changes take effect immediately.</p></div></header>
 <h2>People</h2><table><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last signed in</th><th></th></tr></thead><tbody>${rows}</tbody></table>
