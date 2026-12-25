@@ -90,6 +90,28 @@ remain releasable.
    not the place to discover failures. Do not skip, mute, or weaken checks,
    and do not add a Ruff per-file ignore to make a change pass. Tooling and
    how to read the coverage report are in `docs/design/quality-gate.md`.
+   While iterating on a change, run only the affected test module or file,
+   and loop the whole `make check` or a flaky test only when you have a
+   reason to (for example, after a failure you cannot explain). Do not
+   repeat a passing suite several times to look for an intermittent
+   failure: if a test fails once and passes on the rerun, report it with the
+   run and the failing assertion, and fix or file it, instead of retrying
+   until it passes.
+   - Node tests: `node --test docker/platform/coding.test.mjs`, or
+     `node --test --test-name-pattern="DR10" docker/access-gate/gate.test.mjs`
+     for one test. `docker/platform/platform.test.mjs` contains a single
+     15 s cache wait, so it is the only slow Node file; it is already run
+     in parallel with the others by the Python suite (`tests/test_platform_services.py`).
+   - Python tests: `python -m unittest tests.test_dsh_docker tests.test_access_gate`
+     for the modules you touched. To run the whole Python suite faster, split
+     the modules into a few `python -m unittest` processes in parallel (one
+     process per group of module names, each a single `subprocess`/shell job,
+     not a serial loop), then rerun only the modules that failed. Never pass
+     the same output files (`coverage.json`, `htmlcov/`) to parallel runs.
+   - A test that starts a Node server on an ephemeral port and signs in
+     through the fake authd (`loginHeaders` / `startTailnetGate`) can fail
+     with 403 or 501 when the machine is loaded: run it alone before
+     suspecting your change.
 7. Before every push, check whether the branch PR has already merged. Never
    push onto merged history; restart remaining work on a fresh branch from
    updated `main`. Fetch and rebase on latest `origin/main`, run `make check`
