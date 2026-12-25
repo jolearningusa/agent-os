@@ -150,7 +150,10 @@ when the catalog checkout contains it. `userd` may hold `CATALOGD_TOKEN` for
 `catalogd`, but it does not put that variable in the person's container. It
 bind-mounts a directory at `/run/agent-os/catalog-secret` whose `token`
 file holds the bearer, and the entrypoint unlinks that file after a
-loopback forwarder has read it. See
+loopback forwarder has read it. Only the platform images (`USERD_IMAGE`,
+`USERD_IMAGE_DEV`) get this bind; a person-chosen custom image never does,
+because its entrypoint is not ours (see
+[Custom coding image](dsh-coding-image.md)). See
 [Catalog harness plugin in the web profile](dsh-workspaces-specialists.md#catalog-harness-plugin-in-the-web-profile).
 
 ### Ollama on the GPU

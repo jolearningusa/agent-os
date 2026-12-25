@@ -34,14 +34,24 @@ PR 164 (`50fc3de`, 2026-12-24) landed a first picker before this spec:
   exposes `GET`/`POST /users/:id/image`.
 - Precedence is chosen image, then `dsh-dev` when the person has a coding
   workspace, then the slim image. The change applies at the next start.
-- The reference is validated as a Docker image name. `userd` does not inspect
-  labels, does not require the image to be present, does not pull, and does
-  not refuse an image that is not derived from the DSH base.
+- The reference is validated as a Docker image name. `userd` only checks that
+  the image is present on the host at save (`image_missing`); it does not
+  inspect labels, does not pull, and does not refuse an image that is not
+  derived from the DSH base.
+
+PR 164's review corrections (DR1–DR8) landed in a follow-up PR: the catalog
+admin token is no longer bound into custom images, a ready node host keeps
+its `n_…` id through the gate, save refuses an image not on the host, a
+failed container is replaced after an image switch, the Image card marks the
+current option and posts each field from its own form, a revoked device can
+be replaced, a damaged `nodes.json` keeps the last good state, and the
+contract `ARG`s no longer split the shared build cache.
 
 That picker is the UI this spec keeps. The remaining slices close the
-contract, presence, start-failure and deploy gaps below. Until those slices
-land, a person can name an image that is not an Agent OS DSH image, and
-`userd` will try to start it with that person's home and workspace mounted.
+contract, start-failure and deploy gaps below. Until those slices
+land, a person can name an image that is on the host but is not an Agent OS
+DSH image, and `userd` will try to start it with that person's home and
+workspace mounted.
 
 ## Scope and non-goals
 
@@ -274,10 +284,17 @@ built them without labels, that is a platform bug, not a person error.
 ### `HostConfig` (unchanged)
 
 Whatever image starts, `userd` still sets: person's home and workspace
-binds, optional catalog and catalog-token binds, CPU/memory/pids limits,
-`CapDrop: ALL`, `no-new-privileges`, the current seccomp exception, one
-network per person, health check, restart `on-failure`. The image cannot
+binds, optional catalog bind (read-only, for every image), CPU/memory/pids
+limits, `CapDrop: ALL`, `no-new-privileges`, the current seccomp exception,
+one network per person, health check, restart `on-failure`. The image cannot
 add binds, devices, or `Privileged`.
+
+The catalog **token** bind (`DSH_CATALOG_TOKEN_FILE`, the `catalogd` admin
+token) is only bound for the platform images `USERD_IMAGE` and
+`USERD_IMAGE_DEV`: only our entrypoint (`dsh-catalog.mjs prepare`) reads and
+deletes it before DSH starts. A custom image has its own entrypoint and could
+keep the token, so it never gets it. Trade-off: catalog plugin calls from a
+custom image do not work until a per-person `catalogd` token exists.
 
 ## Limits
 

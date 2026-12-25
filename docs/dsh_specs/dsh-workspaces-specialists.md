@@ -411,7 +411,9 @@ When the mounted catalog checkout contains that bundle,
 4. The plugin config and the DSH process environment never receive
    `CATALOGD_TOKEN`. `userd` holds that token and bind-mounts a per-person
    directory at `/run/agent-os/catalog-secret` (not under the home or the
-   workspace) with the bearer in `token`, mode `0600`. The prepare step
+   workspace) with the bearer in `token`, mode `0600` — only for the
+   platform images, never for a person-chosen custom image
+   ([Custom coding image](dsh-coding-image.md)). The prepare step
    reads that file and unlinks it. The mount is a directory because Docker
    treats a bind-mounted file as a mount point, and unlinking a mount point
    fails, which would leave the bearer readable. The prepare step then
