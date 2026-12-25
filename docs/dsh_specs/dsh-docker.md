@@ -107,11 +107,20 @@ Screenshots on DSH 0.3.0-rc.4 (2026-12-19): [home](img/dsh-0.3.0-rc4-home.png),
 - The container runs as the unprivileged `node` user with all Linux
   capabilities dropped and `no-new-privileges`.
 - DSH runs each agent shell command under bubblewrap. Docker's default
-  seccomp filter and masked `/proc` paths block bubblewrap, and DSH's Landlock
-  helper is not built for linux-arm64, so the service sets
+  seccomp filter and masked `/proc` paths block bubblewrap, so the service sets
   `seccomp:unconfined` and `systempaths=unconfined` (user decision
-  2026-12-12). Under bubblewrap, commands can write only `/workspace` and temp
-  areas; the DSH install is read-only. The container is the outer boundary.
+  2026-12-12). Under either sandbox runner, commands can write only
+  `/workspace` and temp areas; the DSH install is read-only. The container is
+  the outer boundary.
+- On a Linux host with AppArmor (the Ubuntu home server), Docker's
+  `docker-default` profile also blocks bubblewrap's mounts
+  (`bwrap: Failed to make / slave: Permission denied`). DSH then falls back to
+  its Landlock runner, `landlock-run`, which needs no mounts and no change to
+  the AppArmor profile. DSH's `pnpm run build` does not build it, so the
+  Dockerfile compiles it from the pinned source
+  (`native/system/packages/entry/src/main.c`). Docker Desktop has no AppArmor,
+  so bubblewrap still works there. Landlock limits file writes like bubblewrap
+  does, but it does not give commands their own process list.
 - No secrets in the repository: `.env` and `.local/docker/` are gitignored.
 
 ## Failure modes
@@ -122,6 +131,7 @@ Screenshots on DSH 0.3.0-rc.4 (2026-12-19): [home](img/dsh-0.3.0-rc4-home.png),
 | No IPv4 address found | Entrypoint exits with a message asking for `DSH_BIND_HOST`. |
 | Port 3080 in use on the Mac | `docker compose up` fails; set `DSH_PORT`. |
 | DSH not serving (5xx or no answer on `/`) | Healthcheck marks the container `unhealthy`; `restart: unless-stopped` restarts it if the process exits. |
+| Neither bubblewrap nor Landlock works | DSH refuses every agent command, and the chat's Environment panel says "Git information could not be read". No unconfined fallback. |
 | Ollama not running on the Mac | DSH reports a provider connection error in the chat. |
 
 ## Acceptance criteria
@@ -135,6 +145,9 @@ Screenshots on DSH 0.3.0-rc.4 (2026-12-19): [home](img/dsh-0.3.0-rc4-home.png),
   address.
 - AC-6: Inside the container, the bubblewrap probe exits 0, a write to
   `/workspace` succeeds, and a write to `/opt/dsh` fails as read-only.
+- AC-7: With Docker's default AppArmor profile on Ubuntu, where the bubblewrap
+  probe fails, `landlock-run --probe` exits 0 and a command run by DSH can
+  write `/workspace` but not `/opt/dsh`.
 - AC-4: A chat sent through the UI with Ollama on the Mac gets a reply, and a
   session file appears under `DSH_HOME_DIR` on the Mac.
 - AC-5: `docker compose down` stops the container; the host folders keep the
