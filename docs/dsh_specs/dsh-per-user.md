@@ -199,6 +199,7 @@ DSH.
 | Failure | Behavior |
 |---|---|
 | First visit, or after an idle stop | The gate shows "Starting your workspace…", which reloads every 2 s (11 to 17 s on the server today). API calls get `503 {error: workspace_starting}`. |
+| Many requests at once while the DSH is stopped (one page load) | They share one check per person, so the container is created once. A request never removes the container another one just started. |
 | `USERD_MAX_RUNNING` reached | "The server is busy" page, `capacity_full` |
 | DSH crashes 3 times | "Your workspace could not start" for 60 s, then the next visit retries |
 | A person's container vanishes mid-session | "Lost connection to your workspace", reload. The gate forgets its cached route. |
