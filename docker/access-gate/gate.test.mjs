@@ -11,12 +11,25 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
-  adminClient, clientIp, createAuthRateLimiter, dshCookieName, headerName, isAuthRateLimitedPath,
-  isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start, userdRouter, usersPage,
+  adminClient, clientIp, createAuthRateLimiter, dshCookieName, dshLoginNonce, headerName,
+  isAuthRateLimitedPath, isFunnelRequest, manageIndex, readDshSecret, rewriteCookies, start,
+  userdRouter, usersPage,
 } from './gate.mjs'
 
 const SESSION_COOKIE = '__Host-agentos_session'
 const tokenHash = (token) => createHash('sha256').update(token).digest('hex')
+const DAY_MS = 24 * 60 * 60 * 1000
+const fixedNonce = Buffer.alloc(16, 1).toString('base64url')
+
+const dshCookiePayload = (cookieHeader, authority) => {
+  const name = dshCookieName(authority)
+  const pair = String(cookieHeader ?? '').split(';').map((s) => s.trim())
+    .find((s) => s.startsWith(`${name}=`))
+  assert.ok(pair, `missing DSH cookie ${name}`)
+  const [version, body] = pair.slice(name.length + 1).split('.')
+  assert.equal(version, 'v1')
+  return JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
+}
 
 test('GATE_AUTH other than platform is refused', () => {
   const gateFile = join(dirname(fileURLToPath(import.meta.url)), 'gate.mjs')
@@ -48,7 +61,7 @@ test('reads the DSH browser-session secret, not other records', () => {
 
 test('replaces browser-sent v1 DSH cookies, keeps v2 and others', () => {
   const name = dshCookieName('agent.example')
-  const out = rewriteCookies(`a=1; ${name}=v1.forged.sig; dsh-auth-x=v2.peer.sig`, 'agent.example', secret)
+  const out = rewriteCookies(`a=1; ${name}=v1.forged.sig; dsh-auth-x=v2.peer.sig`, 'agent.example', secret, fixedNonce)
   assert.match(out, /^a=1; dsh-auth-x=v2\.peer\.sig; dsh-auth-/)
   assert.ok(!out.includes('forged'))
   const value = out.split(`${name}=`)[1]
@@ -57,7 +70,33 @@ test('replaces browser-sent v1 DSH cookies, keeps v2 and others', () => {
   assert.equal(sig, createHmac('sha256', secret).update(body).digest('base64url'))
   const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
   assert.equal(payload.authority, 'agent.example')
+  assert.equal(payload.nonce, fixedNonce)
   assert.ok(payload.expiresAt > Date.now())
+})
+
+test('DSH cookie nonce and expiry are stable within one login and UTC day', () => {
+  const now = Date.UTC(2026, 0, 1, 10)
+  const later = now + 2 * 60 * 1000
+  const nextDay = now + DAY_MS
+  const publicNonce = dshLoginNonce(secret, 'public', 'session-token', now)
+  const tailnetNonce = dshLoginNonce(secret, 'tailnet', 'ann@example.com', now)
+  assert.equal(Buffer.from(publicNonce, 'base64url').length, 16)
+  assert.equal(dshLoginNonce(secret, 'public', 'session-token', later), publicNonce)
+  assert.equal(dshLoginNonce(secret, 'public', 'session-token', nextDay), publicNonce)
+  assert.notEqual(dshLoginNonce(secret, 'public', 'other-session', now), publicNonce)
+  assert.equal(dshLoginNonce(secret, 'tailnet', 'ann@example.com', later), tailnetNonce)
+  assert.notEqual(dshLoginNonce(secret, 'tailnet', 'ann@example.com', nextDay), tailnetNonce)
+  assert.throws(() => dshLoginNonce(secret, 'public', '', now), /login identity/i)
+  assert.throws(() => dshLoginNonce(secret, 'tailnet', '', now), /login identity/i)
+  const first = dshCookiePayload(rewriteCookies('', 'agent.example', secret, publicNonce, now), 'agent.example')
+  const second = dshCookiePayload(rewriteCookies('', 'agent.example', secret, publicNonce, later), 'agent.example')
+  assert.equal(first.nonce, publicNonce)
+  assert.equal(second.nonce, publicNonce)
+  assert.equal(first.expiresAt, second.expiresAt)
+  assert.equal(first.expiresAt, Math.floor(now / DAY_MS) * DAY_MS + 2 * DAY_MS)
+  assert.notEqual(first.issuedAt, second.issuedAt)
+  const next = dshCookiePayload(rewriteCookies('', 'agent.example', secret, publicNonce, nextDay), 'agent.example')
+  assert.equal(next.expiresAt, first.expiresAt + DAY_MS)
 })
 
 // ---- GATE_AUTH=platform (docs/dsh_specs/dsh-login.md, slice G1) ------------
@@ -110,13 +149,17 @@ test('platform mode: tailnet entrance asks authd; public entrance ignores forged
     assert.equal(headers['x-agent-os-user'], 'ann@example.com')
     assert.equal(Object.keys(headers).some((h) => h.startsWith('tailscale-')), false)
     assert.ok(headers.cookie.includes(`${dshCookieName('agent.example')}=v1.`))
+    const firstDsh = dshCookiePayload(headers.cookie, 'agent.example')
+    assert.equal(firstDsh.nonce, dshLoginNonce(secret, 'tailnet', 'ann@example.com'))
     assert.deepEqual({ ...asked[0], name: undefined }, { path: '/identities/tailscale', auth: 'Bearer authd-token', login: 'ann@example.com', name: undefined })
     assert.equal(asked[0].name, 'Ann')
     // Who am I, for the account menu.
     const me = await call(tailnetPort, { 'tailscale-user-login': 'ann@example.com' }, '/m/api/me')
     assert.deepEqual(JSON.parse(me.body), { email: 'ann@example.com', name: 'Ann Example', entrance: 'tailnet', sign_out: null })
     // Cached: a second request does not ask authd again.
-    assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'ann@example.com' })).status, 200)
+    const cached = await call(tailnetPort, { 'tailscale-user-login': 'ann@example.com' })
+    assert.equal(cached.status, 200)
+    assert.equal(dshCookiePayload(JSON.parse(cached.body).headers.cookie, 'agent.example').nonce, firstDsh.nonce)
     assert.equal(asked.length, 1)
     // Unknown login, tagged device (no header), malformed login.
     assert.equal((await call(tailnetPort, { 'tailscale-user-login': 'stranger@gmail.com' })).status, 403)
@@ -163,7 +206,7 @@ test('Tailscale-User-Name decoding', () => {
 
 test('cookies: platform cookies are stripped before DSH', () => {
   const out = rewriteCookies(
-    `a=1; ${SESSION_COOKIE}=v1.secret; agentos_oauth=signed; dsh-auth-x=v2.peer`, 'agent.example', secret
+    `a=1; ${SESSION_COOKIE}=v1.secret; agentos_oauth=signed; dsh-auth-x=v2.peer`, 'agent.example', secret, fixedNonce
   )
   assert.ok(out.includes('a=1') && out.includes('dsh-auth-x=v2.peer'))
   assert.ok(!out.includes('secret') && !out.includes('signed'))
@@ -234,12 +277,16 @@ test('platform public entrance: session cookie, login redirect, /__auth proxy an
     assert.equal(headers['x-agent-os-user'], 'ann@example.com')
     assert.ok(!String(headers.cookie).includes(SESSION_COOKIE))
     assert.ok(headers.cookie.includes(`${dshCookieName('agent.example')}=v1.`))
+    const firstDsh = dshCookiePayload(headers.cookie, 'agent.example')
+    assert.equal(firstDsh.nonce, dshLoginNonce(secret, 'public', GOOD))
     // authd got the hash, never the raw token.
     const resolve = asked.find((a) => a.path === '/sessions/resolve')
     assert.deepEqual(JSON.parse(resolve.body), { token_hash: tokenHash(GOOD) })
     // Cached: a second request does not ask authd again.
     const before = asked.filter((a) => a.path === '/sessions/resolve').length
-    assert.equal((await call({ cookie: `${SESSION_COOKIE}=${GOOD}` })).status, 200)
+    const cached = await call({ cookie: `${SESSION_COOKIE}=${GOOD}` })
+    assert.equal(cached.status, 200)
+    assert.equal(dshCookiePayload(JSON.parse(cached.body).headers.cookie, 'agent.example').nonce, firstDsh.nonce)
     assert.equal(asked.filter((a) => a.path === '/sessions/resolve').length, before)
     // Bad cookie: 401, no DSH.
     assert.equal((await call({ cookie: `${SESSION_COOKIE}=${'b'.repeat(43)}` })).status, 401)

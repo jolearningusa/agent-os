@@ -10,11 +10,12 @@
 //   the email to a person id, starts that person's container on demand and
 //   hands the gate its browser-session secret.
 //
-// For an accepted request the gate replaces any DSH browser cookie with a
-// fresh one it signs with DSH's own browser-session secret (read-only from
-// DSH's home), so DSH treats the browser as logged in. Requests that do not
-// come through the gate (the loopback port) still need DSH's token. No
-// dependencies beyond Node itself.
+// For an accepted request the gate replaces any DSH browser cookie with one it
+// signs with DSH's own browser-session secret (read-only from DSH's home), so
+// DSH treats the browser as logged in. The signed cookie carries a stable login
+// nonce and a stable expiry for the UTC day, so repeated requests do not create
+// a new DSH login record each time. Requests that do not come through the gate
+// (the loopback port) still need DSH's token. No dependencies beyond Node itself.
 import { createHash, createHmac } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import http from 'node:http'
@@ -276,16 +277,43 @@ export function readDshSecret(yamlText) {
 
 export const dshCookieName = (authority) => `dsh-auth-${b64url(createHash('sha256').update(authority).digest())}`
 
-/** A DSH v1 browser-session cookie value for this authority, valid for one day. */
-export function dshCookieValue(authority, secret, now = Date.now()) {
-  const payload = { version: 1, authority, issuedAt: now, expiresAt: now + 24 * 60 * 60 * 1000 }
+const DSH_COOKIE_DAY_MS = 24 * 60 * 60 * 1000
+const DSH_LOGIN_NONCE_BYTES = 16
+
+/**
+ * Stable 16-byte nonce for one authenticated browser login, so DSH's device
+ * credential journal does not grow on every request. Public logins keep one
+ * nonce for their platform session; tailnet logins rotate it each UTC day.
+ */
+export function dshLoginNonce(secret, entrance, identity, now = Date.now()) {
+  if (entrance !== 'public' && entrance !== 'tailnet') {
+    throw new Error(`access-gate: unknown DSH login entrance ${JSON.stringify(entrance)}`)
+  }
+  if (typeof identity !== 'string') throw new Error('access-gate: DSH login identity is required')
+  const normalized = entrance === 'tailnet' ? identity.trim().toLowerCase() : identity
+  if (normalized.length === 0) throw new Error('access-gate: DSH login identity is required')
+  const day = entrance === 'tailnet' ? `\0${Math.floor(now / DSH_COOKIE_DAY_MS)}` : ''
+  return b64url(createHmac('sha256', secret)
+    .update('agent-os/dsh-login-nonce\0')
+    .update(entrance)
+    .update('\0')
+    .update(normalized)
+    .update(day)
+    .digest().subarray(0, DSH_LOGIN_NONCE_BYTES))
+}
+
+/** A DSH v1 browser-session cookie value for this authority, keeping the login
+ *  nonce and expiry stable for the UTC day. */
+export function dshCookieValue(authority, secret, nonce, now = Date.now()) {
+  const expiresAt = Math.floor(now / DSH_COOKIE_DAY_MS) * DSH_COOKIE_DAY_MS + 2 * DSH_COOKIE_DAY_MS
+  const payload = { version: 1, authority, issuedAt: now, expiresAt, nonce }
   const body = b64url(Buffer.from(JSON.stringify(payload), 'utf8'))
   return `v1.${body}.${b64url(createHmac('sha256', secret).update(body).digest())}`
 }
 
-/** Drop browser-sent DSH v1 cookies and add the gate's; keep other cookies.
+/** Drop browser-sent DSH v1 cookies and add the gate's with the login nonce; keep other cookies.
  *  Platform cookies are never forwarded to DSH (spec "Boundaries"). */
-export function rewriteCookies(cookieHeader, authority, secret) {
+export function rewriteCookies(cookieHeader, authority, secret, nonce, now = Date.now()) {
   const kept = (cookieHeader ?? '').split(';').map((s) => s.trim()).filter((s) => {
     if (!s) return false
     const name = s.slice(0, s.indexOf('=')).trim()
@@ -294,7 +322,7 @@ export function rewriteCookies(cookieHeader, authority, secret) {
     // Keep DSH's own v2 (API peer) cookies, which DSH mints after login.
     return s.slice(s.indexOf('=') + 1).startsWith('v2.')
   })
-  kept.push(`${dshCookieName(authority)}=${dshCookieValue(authority, secret)}`)
+  kept.push(`${dshCookieName(authority)}=${dshCookieValue(authority, secret, nonce, now)}`)
   return kept.join('; ')
 }
 
@@ -320,10 +348,14 @@ function needsLogin(req, res) {
   }
 }
 
-function forwardHeaders(req, email, secret) {
+function forwardHeaders(req, email, secret, entrance, now = Date.now()) {
+  const identity = entrance === 'public'
+    ? cookieValue(req.headers.cookie, SESSION_COOKIE)
+    : email
+  const nonce = dshLoginNonce(secret, entrance, identity ?? '', now)
   const headers = { ...req.headers }
   // The DSH listener is plain HTTP, so its cookie audience is the bare Host.
-  headers.cookie = rewriteCookies(req.headers.cookie, req.headers.host ?? '', secret)
+  headers.cookie = rewriteCookies(req.headers.cookie, req.headers.host ?? '', secret, nonce, now)
   headers['x-agent-os-user'] = email
   delete headers['cf-access-jwt-assertion']
   for (const name of Object.keys(headers)) if (name.startsWith('tailscale-')) delete headers[name]
@@ -2189,12 +2221,20 @@ export function start(cfg = config()) {
       return statusPage(req, res, 'failed')
     }
     if (to.state !== 'ready') return statusPage(req, res, to.state)
+    let headers
+    try {
+      headers = forwardHeaders(req, email, to.secret, entrance)
+    } catch (err) {
+      console.error(`access-gate: cannot mint DSH login cookie: ${err.message}`)
+      res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+      return res.end('Unauthorized\n')
+    }
     const upstream = http.request({
       host: to.host,
       port: cfg.upstreamPort,
       method: req.method,
       path: req.url,
-      headers: forwardHeaders(req, email, to.secret),
+      headers,
     }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers)
       up.pipe(res)
@@ -2208,9 +2248,10 @@ export function start(cfg = config()) {
   }
 
   const onUpgrade = async (req, socket, head) => {
+    const entrance = entranceOf(req)
     let email, to
     try {
-      email = await authenticate(req, cfg, entranceOf(req))
+      email = await authenticate(req, cfg, entrance)
       if (!email.startsWith('deny:')) to = await target(email)
     } catch {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
@@ -2229,7 +2270,14 @@ export function start(cfg = config()) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nConnection: close\r\n\r\n')
       return
     }
-    const headers = forwardHeaders(req, email, to.secret)
+    let headers
+    try {
+      headers = forwardHeaders(req, email, to.secret, entrance)
+    } catch (err) {
+      console.error(`access-gate: cannot mint DSH login cookie: ${err.message}`)
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+      return
+    }
     // While a socket is open the person is active, even with no HTTP requests.
     const beat = multi ? setInterval(() => router.activity(to.id), 60000) : undefined
     const upstream = net.connect(cfg.upstreamPort, to.host, () => {
