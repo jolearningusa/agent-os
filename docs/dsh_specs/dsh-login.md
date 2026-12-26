@@ -101,6 +101,18 @@ authd ─► postgres (database agentos_auth, role authd)
   person's email. `authd` reuses the registry's ids so folders and containers
   keep their names.
 
+**DSH browser-cookie identity.** The gate still mints the DSH v1 browser
+cookie itself. The cookie carries a 16-byte `nonce` and an expiry fixed for
+the UTC day (start of day plus two days), so repeated requests for a login
+keep one DSH login identity and do not rewrite DSH's device-credential
+journal. The nonce is an HMAC-SHA256 of the login identity under the person's
+DSH browser-session secret: `__Host-agentos_session` on the public entrance,
+and the verified tailnet email plus the UTC day on the tailnet entrance.
+The raw session cookie is still stripped and never forwarded. The gate may
+still re-sign the cookie on each request; only the nonce and expiry need to
+stay stable. If the authenticated identity is missing, the gate fails closed
+rather than minting an unbound cookie.
+
 ## The two entrances
 
 The gate opens one listener per entrance. Each listener accepts exactly one
@@ -311,13 +323,18 @@ tailnet-only deployment (G1 staging) can run without them.
 - AC-8: The database stores no raw session token, OAuth code or Google token;
   `authd` logs contain none of them.
 - AC-9: `authd` restarts and Postgres restarts keep users and sessions.
+- AC-10: Repeated requests for one public session, or for one tailnet login
+  within one UTC day, reach DSH with the same login `nonce` and `expiresAt`;
+  a different public session changes the nonce, and the next UTC day advances
+  tailnet's nonce and every login's expiry.
 
 ## Verification
 
 Unit and HTTP tests run against a fake Google (local JWKS and token endpoint)
 and a throwaway Postgres in CI (`services: postgres:17`). Staging checks AC-6
 and AC-9 on the real tailnet; the live site checks AC-1, AC-3 and AC-5 with a
-real Google account and screenshots of the login page.
+real Google account and screenshots of the login page. The gate's Node tests
+check AC-7 and AC-10.
 
 ## Rollout and rollback
 
