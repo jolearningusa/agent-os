@@ -1045,37 +1045,6 @@ test('CI1: dsh-dev and the slim default are checked or skipped as the spec says'
   assert.equal(noFloor.docker.containers.get(`dsh-${bob.id}`).Config.Image, 'agent-os-dsh-dev:test')
 })
 
-test('parallel requests of one page load start a coding container once, even while Docker is slow', async () => {
-  const { docker, userd, usersDir } = fixture()
-  const email = 'nia11-coding@example.com'
-  const id = userd.registry.create(email)
-  createWorkspace({ home: join(usersDir, id, 'home'), workspaceRoot: join(usersDir, id, 'workspace'), title: 'Code', kind: 'coding' })
-  const pause = (ms) => new Promise((r) => setTimeout(r, ms))
-  const calls = []
-  for (const name of ['createContainer', 'startContainer', 'removeContainer']) {
-    const real = docker[name].bind(docker)
-    docker[name] = async (...args) => { calls.push(name); return real(...args) }
-  }
-  const inspect = docker.inspectImage.bind(docker)
-  docker.inspectImage = async (ref) => { await pause(60); return inspect(ref) }
-
-  const requests = []
-  for (let i = 0; i < 6; i++) {
-    requests.push(userd.ensure(email))
-    await pause(10) // later requests arrive while the first still waits for Docker
-  }
-  assert.deepEqual(await Promise.all(requests), Array(6).fill({ id, state: 'starting' }))
-  await pause(200)
-  assert.deepEqual(calls, ['createContainer', 'startContainer'], 'created once, never removed')
-  assert.equal((await userd.state(id)).state, 'starting', 'the one container is left running')
-
-  // The shared check ends with its requests: a later visit looks at the container again.
-  docker.containers.delete(`dsh-${id}`)
-  assert.equal((await userd.ensure(email)).state, 'starting')
-  await pause(200)
-  assert.deepEqual(calls.slice(2), ['createContainer', 'startContainer'])
-})
-
 test('CI1: inspectDshImage never throws and never pulls', async () => {
   const calls = []
   const docker = {
@@ -1086,4 +1055,107 @@ test('CI1: inspectDshImage never throws and never pulls', async () => {
   assert.deepEqual(await inspectDshImage(docker, 'here:1', 1), { contract: 1, id: 'sha256:here:1' })
   assert.deepEqual((await inspectDshImage({ inspectImage: async () => { throw new Error('boom') } }, 'x:1', 1)).error, 'docker_unavailable')
   assert.deepEqual(calls, [['inspect', 'gone:1'], ['inspect', 'here:1']])
+})
+
+/**
+ * A fake Docker API whose calls yield between steps, the way the real one
+ * does over the socket, so that concurrent userd calls can interleave.
+ */
+function tickingDocker() {
+  const containers = new Map()
+  const networks = new Map()
+  const tick = () => new Promise((r) => setImmediate(r))
+  const copies = []
+  return {
+    containers,
+    copies,
+    health: 'healthy',
+    async inspectContainer(name) {
+      await tick()
+      const c = containers.get(name)
+      return c ? { ...c, State: { ...c.State, Health: { Status: this.health } } } : undefined
+    },
+    async listContainers(labels) {
+      await tick()
+      const [k, v] = labels[0].split('=')
+      return [...containers.values()].filter((c) => c.Config.Labels[k] === v)
+        .map((c) => ({ Labels: c.Config.Labels, State: c.State.Running ? 'running' : 'exited' }))
+    },
+    async createContainer(name, config) {
+      await tick()
+      copies.push(name)
+      containers.set(name, { Name: name, Config: { ...config }, HostConfig: config.HostConfig, State: { Running: false } })
+    },
+    async startContainer(name) {
+      await tick()
+      containers.get(name).State = { Running: true, StartedAt: new Date().toISOString() }
+    },
+    async stopContainer(name) { containers.get(name).State.Running = false },
+    async removeContainer(name) { await tick(); containers.delete(name) },
+    async inspectNetwork(name) { await tick(); return networks.get(name) },
+    async createNetwork(name) { await tick(); networks.set(name, { Name: name, Containers: {} }) },
+    async removeNetwork(name) { networks.delete(name) },
+    async connectNetwork(net, container) { networks.get(net).Containers[container] = { Name: container } },
+    async disconnectNetwork(net, container) { delete networks.get(net)?.Containers[container] },
+    async inspectImage(ref) {
+      await tick()
+      return dshImage(ref)
+    },
+  }
+}
+
+function tickingFixture(overrides = {}) {
+  const usersDir = mkdtempSync(join(tmpdir(), 'coding-userd-'))
+  const docker = tickingDocker()
+  const logs = []
+  const userd = createUserd({
+    token: 't', usersDir, image: 'agent-os-dsh:test', imageDev: 'agent-os-dsh-dev:test',
+    maxRunning: 2, idleMs: 60000, cpus: 1, memoryMb: 512, pids: 64, attach: [],
+    modelProxyUrl: 'http://p', modelProxySecret: 's', publicUrl: '', trustedHosts: '', allowedEmails: [],
+    usageFile: '', ollamaModel: '', ollamaContext: '16384', catalogDir: '', ...overrides,
+  }, docker, (line) => logs.push(line))
+  return { userd, docker, usersDir, logs }
+}
+
+test('concurrent /ensure calls for a stopped person start one container, not one per request', async () => {
+  // The browser sends several requests at once when Agent Cloud is stopped
+  // (the page and its API calls). Each one that gets past the in-flight check
+  // runs start(), which removes the container another start just created.
+  const { userd, docker, usersDir } = tickingFixture()
+  // A coding workspace: this person also starts from the checked dsh-dev image.
+  const first = await userd.ensure('nina-coding@example.com')
+  await new Promise((r) => setTimeout(r, 20))
+  const { id } = first
+  await userd.stop(id)
+  createWorkspace({ home: join(usersDir, id, 'home'), workspaceRoot: join(usersDir, id, 'workspace'), title: 'Code', kind: 'coding' })
+  docker.copies.length = 0
+
+  const got = await Promise.all([
+    userd.ensure('nina-coding@example.com'),
+    userd.ensure('nina-coding@example.com'),
+    userd.ensure('nina-coding@example.com'),
+    userd.ensure('nina-coding@example.com'),
+  ])
+  await new Promise((r) => setTimeout(r, 50))
+  assert.deepEqual(got.map((r) => r.state), ['starting', 'starting', 'starting', 'starting'])
+  assert.deepEqual(docker.copies, [`dsh-${id}`], 'one container is created for one start')
+  assert.equal(docker.containers.has(`dsh-${id}`), true, 'the container that was created is still there')
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'agent-os-dsh-dev:test')
+  assert.equal(docker.containers.get(`dsh-${id}`).State.Running, true)
+})
+
+test('concurrent /ensure calls for a stopped person on a custom image start one container', async () => {
+  const { userd, docker } = tickingFixture()
+  const id = userd.registry.create('omar-coding@example.com')
+  userd.setUserImage(id, 'custom:v1')
+  const results = await Promise.all([
+    userd.ensure('omar-coding@example.com'),
+    userd.ensure('omar-coding@example.com'),
+    userd.ensure('omar-coding@example.com'),
+  ])
+  await new Promise((r) => setTimeout(r, 50))
+  assert.deepEqual(results.map((r) => r.state), ['starting', 'starting', 'starting'])
+  assert.deepEqual(docker.copies, [`dsh-${id}`], 'one container is created for one start')
+  assert.equal(docker.containers.size, 1, 'and it survives')
+  assert.equal(docker.containers.get(`dsh-${id}`).Config.Image, 'custom:v1')
 })
