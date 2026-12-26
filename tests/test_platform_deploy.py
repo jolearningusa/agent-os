@@ -298,60 +298,152 @@ if __name__ == "__main__":
 
 
 RESTART = ROOT / "scripts" / "platform" / "restart-stale-user-dsh.sh"
+# Fake docker CLI for CI3. Each container below has an image LABEL (written by
+# userd at start, agent-os.image) and/or a running image id, the way Docker
+# reports them:
+#   dsh-alice   live slim person, label agent-os-dsh:local, old id      -> removed after a slim rebuild
+#   dsh-bob     live person, label agent-os-staging-dsh:local, old id   -> untouched (another stack's image)
+#   dsh-staging live staging person (agent-os.stack=agent-os-staging),   -> removed only by a staging deploy
+#               old staging build
+#   dsh-carol   live slim person on the current slim build             -> kept
+#   dsh-code    live coding person, dsh-dev label, old dev id          -> removed when dev changed
+#   dsh-custom  live person on a custom image, old id                  -> kept even if its tag moved
+#   dsh-legacy  live slim person from before the label existed (no     -> removed via its image name
+#               agent-os.image label), old slim id
+#   dsh-named   live person with no label, started from an image whose  -> kept
+#               tag the deploy does not rebuild (custom:1)
+#   dsh-noboth  no label and no image name (Docker shows a digest)     -> kept
 FAKE_DOCKER = """#!/usr/bin/env bash
-# Fake docker CLI: two live people on the old image, one on the current one,
-# and one staging person (label agent-os.stack) on an old image.
 echo "$*" >> "$LOG"
 case "$1 $2" in
-  "image inspect") [ -n "$CURRENT" ] && echo "$CURRENT" || exit 1 ;;
-  "ps -a") printf 'dsh-alice\\ndsh-bob\\ndsh-carol\\nagent-os-staging-dsh-dave\\n' ;;
-  "inspect -f")
-    case "$3" in
-      *agent-os.stack*) case "$4" in agent-os-staging-dsh-dave) echo agent-os-staging ;; dsh-bob) echo agent-os ;; *) echo ;; esac ;;
-      *) case "$4" in dsh-carol) echo "$CURRENT" ;; *) echo sha256:old ;; esac ;;
+  "image inspect")
+    case "${@: -1}" in
+      agent-os-dsh:local) echo "$SLIM" ;;
+      agent-os-dsh-dev:local) echo "$DEV" ;;
+      agent-os-staging-dsh:local) echo "$STAGING" ;;
+      *) exit 1 ;;
     esac ;;
+  "ps -a") printf 'dsh-alice\\ndsh-bob\\ndsh-carol\\ndsh-code\\ndsh-custom\\ndsh-legacy\\ndsh-named\\ndsh-noboth\\nagent-os-staging-dsh-erin\\n' ;;
   "rm -f") ;;
+  "inspect -f")
+    fmt="$3"; name="$4"
+    case "$fmt" in
+      *"agent-os.stack"*) case "$name" in
+          agent-os-staging-dsh-erin) echo agent-os-staging ;;
+          dsh-legacy|dsh-custom|dsh-named|dsh-noboth) echo ;;
+          *) echo agent-os ;;
+        esac ;;
+      *"agent-os.image"*) case "$name" in
+          dsh-alice|dsh-carol|dsh-legacy) echo agent-os-dsh:local ;;
+          dsh-bob|agent-os-staging-dsh-erin) echo agent-os-staging-dsh:local ;;
+          dsh-code) echo agent-os-dsh-dev:local ;;
+          dsh-custom) echo custom-dsh:1 ;;
+          *) echo "" ;;
+        esac ;;
+      "{{.Image}}") case "$name" in
+          dsh-alice|dsh-legacy) echo sha256:old-slim ;;
+          dsh-bob|agent-os-staging-dsh-erin) echo sha256:old-staging ;;
+          dsh-carol) echo "$SLIM" ;;
+          dsh-code) echo sha256:old-dev ;;
+          dsh-custom) echo sha256:old-custom ;;
+          dsh-named) echo sha256:old-custom-tag ;;
+          dsh-noboth) echo sha256:digest-only ;;
+        esac ;;
+      "{{.Config.Image}}") case "$name" in
+          dsh-legacy) echo agent-os-dsh:local ;;
+          dsh-named) echo custom:1 ;;
+          *) echo "" ;;
+        esac ;;
+      *) echo "unexpected inspect format: $fmt" >&2; exit 9 ;;
+    esac ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 """
 
 
 class RestartStaleUserDshTest(unittest.TestCase):
-    def run_script(self, current, *args):
+    IDS = {
+        # dev id is deliberately different from every container id: a second
+        # pass that compared dsh-dev containers to the slim/current image
+        # would have removed dsh-custom and dsh-named (the old CI3 bug).
+        "SLIM": "sha256:new-slim",
+        "DEV": "sha256:new-dev",
+        "STAGING": "sha256:new-staging",
+    }
+
+    def run_script(self, *args, ok=True, **ids):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "docker"
             fake.write_text(FAKE_DOCKER, encoding="utf-8")
             fake.chmod(0o755)
             log = Path(tmp) / "log"
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), CURRENT=current)
-            out = subprocess.run(["bash", str(RESTART), *args], check=True, capture_output=True, text=True, env=env).stdout
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LOG=str(log), **{k: ids[k] if k in ids else self.IDS[k] for k in self.IDS})
+            result = subprocess.run(["bash", str(RESTART), *args], capture_output=True, text=True, env=env)
             calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-            return out, calls
+            return result, calls
 
-    def test_removes_only_containers_on_an_old_image(self):
-        out, calls = self.run_script("sha256:new")
-        removed = [c for c in calls if c.startswith("rm -f")]
-        self.assertEqual(removed, ["rm -f dsh-alice", "rm -f dsh-bob"])
-        self.assertIn("2 on an old image removed, 1 already current", out)
+    def removed(self, calls):
+        return [c for c in calls if c.startswith("rm -f")]
+
+    def test_removes_only_containers_on_an_older_build_of_their_own_platform_image(self):
+        result, calls = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Slim was rebuilt (alice, legacy) and dsh-dev was rebuilt (code).
+        # carol is current; custom, named, noboth and the staging person stay.
+        self.assertEqual(self.removed(calls), ["rm -f dsh-alice", "rm -f dsh-code", "rm -f dsh-legacy"])
+        self.assertIn("3 on an old build removed, 5 left alone or already current", result.stdout)
+        self.assertNotIn("agent-os-staging-dsh-erin", result.stdout, "a live deploy never touches staging containers")
         self.assertIn("image inspect -f {{.Id}} agent-os-dsh:local", calls)
+        self.assertIn("image inspect -f {{.Id}} agent-os-dsh-dev:local", calls)
+
+    def test_custom_image_survives_when_only_the_slim_image_changed(self):
+        # The slim tag was rebuilt but dsh-dev was not (current equals the
+        # containers' build): dsh-dev containers are kept, the stale custom
+        # image is kept, and only the slim containers on the old build go.
+        result, calls = self.run_script(DEV="sha256:old-dev")
+        self.assertEqual(self.removed(calls), ["rm -f dsh-alice", "rm -f dsh-legacy"], result.stdout)
+
+    def test_one_platform_image_rebuilt_leaves_containers_on_the_other_alone(self):
+        # Only dsh-dev was rebuilt (different tag): the slim containers on its
+        # current build and every custom image must stay.
+        result, calls = self.run_script(SLIM="sha256:old-slim")
+        self.assertEqual(self.removed(calls), ["rm -f dsh-code"], result.stdout)
+
+    def test_custom_image_survives_even_if_its_tag_now_points_somewhere_else(self):
+        # A person's custom tag is rebuilt by someone else: the container on
+        # custom-dsh:1 is not rebuilt by the platform, so it is not touched.
+        result, calls = self.run_script()
+        self.assertNotIn("rm -f dsh-custom", result.stdout)
+        self.assertNotIn("rm -f dsh-named", result.stdout)
 
     def test_staging_touches_only_its_own_stack(self):
-        out, calls = self.run_script("sha256:new", "agent-os-staging-dsh:local", "agent-os-staging")
-        removed = [c for c in calls if c.startswith("rm -f")]
-        self.assertEqual(removed, ["rm -f agent-os-staging-dsh-dave"])
-        self.assertIn("1 on an old image removed, 0 already current", out)
+        result, calls = self.run_script("agent-os-staging")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.removed(calls), ["rm -f agent-os-staging-dsh-erin"], result.stdout)
+        self.assertNotIn("dsh-bob", result.stdout, "another stack's labeled container is never touched")
+        self.assertIn("image inspect -f {{.Id}} agent-os-staging-dsh:local", calls)
+        # The staging stack's default images never include the live stack's.
+        self.assertFalse([c for c in calls if c.startswith("image inspect") and " agent-os-dsh" in c])
 
     def test_missing_image_removes_nothing(self):
-        out, calls = self.run_script("")
-        self.assertFalse([c for c in calls if c.startswith("rm")])
-        self.assertIn("nothing to do", out)
+        result, calls = self.run_script(SLIM="", DEV="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.removed(calls), [], result.stdout)
+        self.assertIn("0 on an old build removed, 8 left alone or already current", result.stdout)
 
-    def test_deploy_runs_it_after_compose_up_in_multiuser_only(self):
+    def test_refuses_an_image_name_from_another_stack(self):
+        result, calls = self.run_script("agent-os", "agent-os-dsh:local", "agent-os-staging-dsh:local")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not a platform image of stack agent-os", result.stderr)
+        self.assertEqual([c for c in calls if c.startswith("rm")], [])
+
+    def test_deploy_runs_it_once_per_stack_after_compose_up_in_multiuser_only(self):
         text = SCRIPT.read_text(encoding="utf-8")
         up = text.index("docker compose up -d --build")
         call = text.index("restart-stale-user-dsh.sh")
         self.assertLess(up, call)
         self.assertIn("if has_profile multiuser; then", text[up:call])
+        self.assertEqual(text.count("restart-stale-user-dsh.sh"), 1, "one call judges each container by its own image")
 
 
 class DeployRunsCheckedOutScriptTest(unittest.TestCase):

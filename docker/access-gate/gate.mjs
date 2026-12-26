@@ -826,6 +826,9 @@ async function handleWorkspaces(req, res, email, router) {
           const messages = {
             image_required: 'Enter an image reference.',
             image_missing: 'That image is not on this server. Ask the operator to load it.',
+            image_not_dsh: 'That image is not an Agent OS DSH image.',
+            image_needs_upgrade: 'That image is too old for this platform. Rebuild it from the current DSH base.',
+            image_missing_tools: 'That image needs git and gh for a coding workspace.',
           }
           // Docker slow or down: the reference was never judged (DR10).
           if (got.json.error === 'docker_unavailable') return send(503, 'Couldn\'t check the image right now. Try again.')

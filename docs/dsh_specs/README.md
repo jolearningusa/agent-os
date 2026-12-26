@@ -59,7 +59,7 @@ Status: Draft · Owner: <agent or person> · Related: <links>
 | [Staging copy of the platform, deployed by GitHub](dsh-staging.md) | Accepted |
 | [Workspaces, specialists and the plugin catalog](dsh-workspaces-specialists.md) | Draft (W0 + W5 overlay + W1 + W2 workspace skills + W3 specialists + W4 delegation + W6 layered memory) |
 | [Coding workspaces (OpenCode-style coding environment)](dsh-coding-workspace.md) | Draft (CW1: dev image, coding manifest, coding bundles patch, image choice; CW2 without clone: coding forms, AGENTS.md, toolchain detection; CW3: coder/planner/reviewer catalog specialists, guard permission table; CW4 connector: GitHub App, Plugins page Connect; clone/picker and CW4a admin page still open) |
-| [Custom coding image: a person chooses the Docker image their Agent Cloud starts from](dsh-coding-image.md) | Draft |
+| [Custom coding image: a person chooses the Docker image their Agent Cloud starts from](dsh-coding-image.md) | Draft (CI1 contract check at save and start; CI3 stale restart) |
 | [DSH status: show whether a person's Agent Cloud is running](dsh-status.md) | Draft |
 | [Our own login: Google, Tailscale and a user database](dsh-login.md) | Draft |
 | [Public Google sign-in over Tailscale Funnel, without Cloudflare](dsh-public-login.md) | Draft (P1–P4 code) |

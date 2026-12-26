@@ -549,12 +549,15 @@ class DshCodingWorkspaceCw1Test(unittest.TestCase):
     def test_deploy_restarts_coding_containers_when_dsh_dev_changed(self):
         text = (ROOT / "scripts" / "platform" / "deploy.sh").read_text(encoding="utf-8")
         multiuser = text[text.index("if has_profile multiuser; then"):]
-        self.assertIn('restart-stale-user-dsh.sh" "$(stack_name)-dsh:local" "$(stack_name)"', multiuser)
-        self.assertIn('docker image inspect "$(stack_name)-dsh-dev:local"', multiuser)
-        self.assertLess(
-            multiuser.index('restart-stale-user-dsh.sh" "$(stack_name)-dsh:local"'),
-            multiuser.index('restart-stale-user-dsh.sh" "$(stack_name)-dsh-dev:local"'),
+        # One call for the stack: it judges each container by the image it was
+        # started from (the script's own defaults are <stack>-dsh:local and
+        # <stack>-dsh-dev:local), so deploy no longer inspects the dev image
+        # itself or makes a second pass for it (CI3).
+        self.assertEqual(
+            multiuser.count('bash "$dir/scripts/platform/restart-stale-user-dsh.sh" "$(stack_name)"'), 1
         )
+        self.assertNotIn('restart-stale-user-dsh.sh" "$(stack_name)-dsh-dev:local"', multiuser)
+        self.assertNotIn('docker image inspect "$(stack_name)-dsh-dev:local"', multiuser)
 
 
 class DshCodingWorkspaceCw4Test(unittest.TestCase):

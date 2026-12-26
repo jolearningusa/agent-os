@@ -21,6 +21,7 @@ import http from 'node:http'
 import { join } from 'node:path'
 import { TOKEN_DIR, TOKEN_FILE } from './dsh-catalog.mjs'
 import { dockerClient } from './docker-api.mjs'
+import { inspectDshImage } from './image-contract.mjs'
 import { nestConversations } from './delegation.mjs'
 import { conversationIndex } from './sessions.mjs'
 import { hasBearer, modelToken, readBody, sendJson, USER_ID_RE } from './tokens.mjs'
@@ -427,6 +428,9 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     }
   }
 
+  /** Images the start check skips: only the slim default, which has no coding tools by design. */
+  const startChecked = (image) => image !== cfg.image
+
   /** Set (or clear) the signed-in person's image choice. Never starts a container. */
   function setUserImage(id, image) {
     let chosen = null
@@ -671,6 +675,18 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   }
 
   async function start(id) {
+    // CI1: the image must still be on the host and meet the contract before
+    // anything is removed or created. A refused image fails the start; the
+    // person's saved choice is left alone and nothing falls back to another image.
+    const image = imageFor(id)
+    if (startChecked(image)) {
+      const checked = await inspectDshImage(docker, image, minContractVersion)
+      if (checked.error) {
+        const err = new Error(`${checked.error}: ${image}`)
+        err.code = checked.error
+        throw err
+      }
+    }
     const net = networkName(id)
     if (!await docker.inspectNetwork(net)) {
       await docker.createNetwork(net, { 'agent-os.role': 'user-net', 'agent-os.stack': stack, 'agent-os.user': id })
@@ -841,6 +857,19 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     const switched = now.state === 'failed' && now.image && now.image !== imageFor(id)
     if ((now.state === 'failed' && !switched) || Date.now() - (failedAt.get(id) ?? 0) < 60000) {
       return { id, state: 'failed' }
+    }
+    // CI1: a saved choice that was deleted, replaced or downgraded since it
+    // was saved is refused here, before any container work, with the code
+    // (never a silent fallback). `failed` is kept too, so callers that only
+    // read `state` still see a failed start.
+    const wanted = imageFor(id)
+    if (startChecked(wanted)) {
+      const checked = await inspectDshImage(docker, wanted, minContractVersion)
+      if (checked.error === 'docker_unavailable') {
+        log(`userd: image check for ${id} failed: ${checked.reason}`)
+        return { id, state: 'failed', error: 'docker_unavailable' }
+      }
+      if (checked.error) return { id, state: 'failed', error: checked.error }
     }
     if (now.state === 'stale') {
       // Same person, same slot: replace without a capacity check.
@@ -1304,13 +1333,14 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
           // Refuse before saving, so a missing image never replaces a working choice (DR3).
           const ref = body.image === undefined ? {} : imageReference(body.image)
           if (ref.image) {
-            let found
-            try { found = await docker.inspectImage(ref.image) } catch (err) {
-              // Docker slow or down: not the person's mistake (DR10).
-              log(`userd: image check for ${id} failed: ${err.message}`)
+            // Present on the host, contract labels, floor (CI1). A Docker error
+            // is not the person's mistake (DR10).
+            const checked = await inspectDshImage(docker, ref.image, minContractVersion)
+            if (checked.error === 'docker_unavailable') {
+              log(`userd: image check for ${id} failed: ${checked.reason}`)
               return sendJson(res, 503, { error: 'docker_unavailable' })
             }
-            if (!found) return sendJson(res, 400, { error: 'image_missing' })
+            if (checked.error) return sendJson(res, 400, { error: checked.error })
           }
           const out = setUserImage(id, body.image)
           return sendJson(res, out.error ? 400 : 200, out)

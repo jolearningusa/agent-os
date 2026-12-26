@@ -623,6 +623,43 @@ test('DR3: the gate shows fixed text for image_missing and keeps the form same-o
   } finally { close(); userd.close() }
 })
 
+test('CI1: the gate shows fixed text for image_not_dsh and image_needs_upgrade, never Docker text', async () => {
+  const { startTailnetGate, loginHeaders, listen } = await import('./platform-test.mjs')
+  const answer = { error: 'image_not_dsh' }
+  const userd = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    const u = req.url ?? ''
+    const sendJson = (b, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(b)) }
+    if (u === '/whois') return sendJson({ id: 'uaaaaaaaaaaaa', teams: [], admin: false })
+    if (u === '/users/uaaaaaaaaaaaa/image') return sendJson({ error: answer.error, detail: 'docker: oci runtime error' }, 400)
+    return sendJson({})
+  })
+  const userdPort = await listen(userd)
+  const { port, close } = await startTailnetGate({ upstreamHost: 'unused', upstreamPort: 1, userdUrl: `http://127.0.0.1:${userdPort}`, userdToken: 't' })
+  const post = () => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port, path: '/m/workspaces', method: 'POST',
+      headers: { host: 'agent.example', origin: 'http://agent.example', 'content-type': 'application/x-www-form-urlencoded', ...loginHeaders('alice-test@example.com') },
+    }, (res) => {
+      let text = ''
+      res.on('data', (c) => { text += c })
+      res.on('end', () => resolve({ status: res.statusCode, text: text.trim() }))
+    })
+    req.on('error', reject)
+    req.end('action=image&image=alice-dsh-coding%3A1')
+  })
+  try {
+    assert.deepEqual(await post(), { status: 400, text: 'That image is not an Agent OS DSH image.' })
+    answer.error = 'image_needs_upgrade'
+    assert.deepEqual(await post(), { status: 400, text: 'That image is too old for this platform. Rebuild it from the current DSH base.' })
+    answer.error = 'image_missing_tools'
+    assert.deepEqual(await post(), { status: 400, text: 'That image needs git and gh for a coding workspace.' })
+    // Unknown codes never echo Docker text or look like a malformed name.
+    answer.error = 'something_new'
+    assert.deepEqual(await post(), { status: 400, text: 'That image reference is not valid.' })
+  } finally { close(); userd.close() }
+})
+
 test('DR10: the gate shows fixed text and 503 when userd cannot check the image (docker_unavailable)', async () => {
   const { startTailnetGate, loginHeaders, listen } = await import('./platform-test.mjs')
   const userd = http.createServer(async (req, res) => {
