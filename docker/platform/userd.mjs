@@ -269,6 +269,7 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
   const activity = new Map() // id -> last gateway activity (ms)
   const starting = new Map() // id -> promise
   const failedAt = new Map() // id -> ms of the last failed start
+  const ensuring = new Map() // id -> the ensure() check in progress
   const byocNodes = new Map() // node id -> node state; file-backed below
 
   const stack = cfg.stack ?? DEFAULT_STACK
@@ -846,6 +847,18 @@ export function createUserd(cfg, docker = dockerClient(cfg.dockerSocket), log = 
     // Never create or start a platform container for it, and never swap its image.
     const node = nodeOf(id)
     if (node) return asNodeHost(node)
+    // A page load sends many requests at once. They share one check, so only
+    // one of them can decide to start (and first remove) the container.
+    let job = ensuring.get(id)
+    if (!job) {
+      job = ensurePlatform(id).finally(() => ensuring.delete(id))
+      ensuring.set(id, job)
+    }
+    return job
+  }
+
+  /** The platform-host part of ensure(). Call it only through ensure(), one at a time per person. */
+  async function ensurePlatform(id) {
     if (starting.has(id)) return { id, state: 'starting' }
     const now = await state(id)
     if (now.state === 'ready') {

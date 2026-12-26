@@ -1045,6 +1045,37 @@ test('CI1: dsh-dev and the slim default are checked or skipped as the spec says'
   assert.equal(noFloor.docker.containers.get(`dsh-${bob.id}`).Config.Image, 'agent-os-dsh-dev:test')
 })
 
+test('parallel requests of one page load start a coding container once, even while Docker is slow', async () => {
+  const { docker, userd, usersDir } = fixture()
+  const email = 'nia11-coding@example.com'
+  const id = userd.registry.create(email)
+  createWorkspace({ home: join(usersDir, id, 'home'), workspaceRoot: join(usersDir, id, 'workspace'), title: 'Code', kind: 'coding' })
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+  const calls = []
+  for (const name of ['createContainer', 'startContainer', 'removeContainer']) {
+    const real = docker[name].bind(docker)
+    docker[name] = async (...args) => { calls.push(name); return real(...args) }
+  }
+  const inspect = docker.inspectImage.bind(docker)
+  docker.inspectImage = async (ref) => { await pause(60); return inspect(ref) }
+
+  const requests = []
+  for (let i = 0; i < 6; i++) {
+    requests.push(userd.ensure(email))
+    await pause(10) // later requests arrive while the first still waits for Docker
+  }
+  assert.deepEqual(await Promise.all(requests), Array(6).fill({ id, state: 'starting' }))
+  await pause(200)
+  assert.deepEqual(calls, ['createContainer', 'startContainer'], 'created once, never removed')
+  assert.equal((await userd.state(id)).state, 'starting', 'the one container is left running')
+
+  // The shared check ends with its requests: a later visit looks at the container again.
+  docker.containers.delete(`dsh-${id}`)
+  assert.equal((await userd.ensure(email)).state, 'starting')
+  await pause(200)
+  assert.deepEqual(calls.slice(2), ['createContainer', 'startContainer'])
+})
+
 test('CI1: inspectDshImage never throws and never pulls', async () => {
   const calls = []
   const docker = {
