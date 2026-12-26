@@ -395,6 +395,7 @@ the gate shows the matching page and does not fall back to slim or
 | Probe fails | `/ensure` fails with `image_missing_tools` (CI2). |
 | Docker create fails | Existing `failed` start path; image name in the `userd` log. |
 | Person has a running container and saves a new image | Running container unchanged. Next start uses the new image. |
+| Several requests at once for a stopped person (custom image or `dsh-dev`) | One start only: the other requests wait for the first one's checks and get `starting` or its result. The section check and the start are shared, so no request removes the container another just created (fix after PR 177; see [Per-person DSH](dsh-per-user.md)). |
 | Deploy rebuilds `dsh` or `dsh-dev` | Restart only containers whose image id is the old platform image they were started from. A custom image the deploy did not rebuild stays. `restart-stale-user-dsh.sh` takes the stack's platform images (`<stack>-dsh:local` and `<stack>-dsh-dev:local`) and for each container decides by the image name it was started from. Containers on any other image (custom images, images of another stack) are never removed. (CI3 fixed the old script, whose second call with `dsh-dev` removed every container not on `dsh-dev`, including slim and custom ones.) |
 | Person is a node host | Platform image choice unused. |
 
@@ -433,6 +434,9 @@ AC-1 through AC-5 and AC-8 are partly covered by PR 164's tests and the
 follow-up DR tests. CI1 adds AC-6 at save and at start (labels, floor) and
 AC-11 (stale restarts). AC-7 (git/gh probe), AC-9 (docker inspect of a
 started custom container) and AC-12 (screenshot of the Image card) are CI2.
+The concurrent-`/ensure` fix (after PR 177) is covered by
+`coding.test.mjs`: several `/ensure` calls at once for a stopped person on a
+custom image and on `dsh-dev` create one container.
 
 ## Verification
 

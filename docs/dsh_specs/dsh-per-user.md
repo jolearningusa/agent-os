@@ -91,6 +91,16 @@ A new person's home gets a `storages/workspace.json` with one workspace,
 persistent folder (the old shared DSH's only workspace was `/home/node`, which
 a container restart wipes).
 
+**One start per person.** `POST /ensure` calls for the same person that
+arrive while a start is being set up share that one start: the first request
+does the checks and starts the container; the others wait for those checks
+and get the same answer (`starting` if a start began, or the first request's
+result). A second `start()` never runs for the same person, so a page that
+sends several requests at once (or a reload) cannot remove and recreate the
+container that was just started. This holds for every image: slim, `dsh-dev`,
+and a custom image. `GET /users` and `/browser-secret` report `starting` for
+a container that is being created.
+
 #### Where workspaces live
 
 `/workspace` is the project home: every workspace is a folder in it (or
@@ -199,7 +209,7 @@ DSH.
 | Failure | Behavior |
 |---|---|
 | First visit, or after an idle stop | The gate shows "Starting your workspace…", which reloads every 2 s (11 to 17 s on the server today). API calls get `503 {error: workspace_starting}`. |
-| Many requests at once while the DSH is stopped (one page load) | They share one check per person, so the container is created once. A request never removes the container another one just started. |
+| Several requests at once for a stopped person | One start only (slim, `dsh-dev` or a custom image). The others wait for its checks and get `starting` or its result; no container is created twice. |
 | `USERD_MAX_RUNNING` reached | "The server is busy" page, `capacity_full` |
 | DSH crashes 3 times | "Your workspace could not start" for 60 s, then the next visit retries |
 | A person's container vanishes mid-session | "Lost connection to your workspace", reload. The gate forgets its cached route. |
@@ -236,6 +246,10 @@ DSH.
   person's next visit (state `starting`), and its home is kept.
 - AC-11: The sidebar's new/open folder dialog opens in `/workspace`, shows
   the folders there, creates new ones there, and refuses any path outside it.
+- AC-12: Several `POST /ensure` calls at once for a stopped person start one
+  container (one create in the Docker API, the container still there when
+  all answers arrive), both on `dsh-dev` for a coding workspace and on a
+  custom image; all callers get `starting`.
 
 ## Verification
 
